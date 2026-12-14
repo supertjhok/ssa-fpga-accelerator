@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
+
+# Build products (bitstreams, Vivado/Vitis output, compiled kernels)
+synth/reports/
+*.bit
+*.ltx
+*.dcp
+*.jou
+*.log
+*.str
+.Xil/
+vivado*.backup.*
+*.dll
+*.exp
+*.lib
+*.so
+*.o
+*.elf
+
+# Simulation output
+sim_build/
+*.vcd
+*.fst
+*.wdb
+xsim.dir/
+
+# LaTeX intermediates
+*.aux
+*.nav
+*.out
+*.snm
+*.toc
+
+# Copyrighted source PDFs stay outside the repo (see refs/README.md)
+refs/*.pdf
