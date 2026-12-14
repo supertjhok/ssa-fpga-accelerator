@@ -30,7 +30,7 @@ typedef struct {
 } SegPoly;
 
 typedef struct {
-    int W, Mc, count_bits, Ft;
+    int W, Mc, count_bits, Ft, Hm, Wsel, Wtau;
     int64_t T_int;
     SegPoly ln1p, inv1p;
     int64_t ln2;
@@ -66,10 +66,13 @@ static Model load(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) die("cannot open model");
     char tag[32]; int ver;
-    if (fscanf(f, "%31s %d", tag, &ver) != 2 || strcmp(tag, "LANE_A") || ver != 1) die("not a LANE_A 1 file");
+    if (fscanf(f, "%31s %d", tag, &ver) != 2 || strcmp(tag, "LANE_A") || ver != 3) die("not a LANE_A 3 file");
     Model m;
     m.W = (int)read_i64(f); m.Mc = (int)read_i64(f); m.count_bits = (int)read_i64(f); m.Ft = (int)read_i64(f);
     m.T_int = read_i64(f);
+    m.Hm = (int)read_i64(f);
+    m.Wsel = (int)read_i64(f);
+    m.Wtau = (int)read_i64(f);
     read_segpoly(f, &m.ln1p, &m.ln2);
     read_segpoly(f, &m.inv1p, NULL);
     m.M = (int)read_i64(f); m.N = (int)read_i64(f);
@@ -135,6 +138,11 @@ static inline int bitlen128(u128 v) {
     if (hi) return 128 - __builtin_clzll(hi);
     return lo ? 64 - __builtin_clzll(lo) : 0;
 }
+static inline u128 round_sig(u128 h, int bits) {    /* round half up to `bits` significant bits */
+    if (bits <= 0) return h;
+    int s = bitlen128(h) - bits;
+    return s > 0 ? ((h + ((u128)1 << (s - 1))) >> s) << s : h;
+}
 static inline i128 rshift_round(i128 v, int s) {   /* s >= 1 */
     return (v + ((i128)1 << (s - 1))) >> s;
 }
@@ -143,7 +151,7 @@ static inline i128 segpoly(const SegPoly *p, uint64_t X) {
     uint64_t t = (X >> (p->xin - p->k - p->D)) & (((uint64_t)1 << p->D) - 1);
     const i128 *c = p->c + (size_t)s * (p->degree + 1);
     i128 acc = c[p->degree];
-    for (int i = p->degree - 1; i >= 0; --i) acc = c[i] + rshift_round(acc * (i128)t, p->k + p->D);
+    for (int i = p->degree - 1; i >= 0; --i) acc = c[i] + rshift_round(acc * (i128)t, p->D);
     return p->G > 0 ? rshift_round(acc, p->G) : acc;
 }
 static inline i128 neglog(const Model *m, uint64_t U) {
@@ -182,6 +190,7 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
                 h = m->rn[2 * j] == 1 ? (u128)(uint64_t)v : (v < 2 ? 0 : ((u128)(uint64_t)v * (uint64_t)(v - 1)) >> 1);
             }
             if (m->nr[j] && x[m->rs[2 * j]] < 0) h = 0;  /* never reached for valid models */
+            h = round_sig(h, m->Hm);
             P[j] = (u128)(uint64_t)m->C[j] * h;
             if (P[j]) {
                 int e = bitlen128(P[j]) + m->ce[j];
@@ -203,7 +212,7 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
         int n;
         i128 R = recip(m, A0, &n);
         int sh = m->Ft - FL - FR - (n - 1) + W - E;
-        i128 prod = L * R;                      /* L >= 0, R > 0 */
+        i128 prod = (i128)(round_sig((u128)L, m->Wtau) * round_sig((u128)R, m->Wtau));   /* L >= 0, R > 0 */
         i128 tau;
         if (sh >= 0) {
             if (prod != 0 && bitlen128((u128)prod) + sh >= 126) break;   /* beyond any T_end */
@@ -214,7 +223,14 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
         }
         if ((i128)t + tau >= (i128)m->T_int) break;
         if (tau == 0) st->stalls++;
-        uint64_t target = (uint64_t)(((u128)next64(r) * A0) >> 64);
+        uint64_t r2 = next64(r), target;
+        if (m->Wsel > 0) {
+            int n0 = 64 - __builtin_clzll(A0);
+            int ssel = n0 > m->Wsel ? n0 - m->Wsel : 0;
+            target = (uint64_t)((((u128)(r2 >> (64 - m->Wsel)) * (A0 >> ssel)) >> m->Wsel) << ssel);
+        } else {
+            target = (uint64_t)(((u128)r2 * A0) >> 64);
+        }
         uint64_t acc = 0;
         int mu = M - 1;
         for (int j = 0; j < M; ++j) { acc += A[j]; if (acc > target) { mu = j; break; } }

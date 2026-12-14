@@ -56,7 +56,10 @@ GPU = [
 def cases():
     for model, T, k1, k20, methods in CPU:
         for meth in methods:
-            for th, K in ((1, k1), (20, k20)):
+            # Direct's linear search is O(M): on networks of thousands of reactions it is never the
+            # best method, so it gets a 10x smaller ensemble there (runs otherwise take 10-20 min).
+            shrink = 10 if meth == "Direct" and model in ("egfr_net",) else 1
+            for th, K in ((1, max(1, k1 // shrink)), (20, max(20, k20 // shrink))):
                 label = f"julia/{model}/{meth}/t{th}/K{K}"
                 cmd = [JULIA, f"--project={ROOT / 'stage0' / 'julia'}", "-t", str(th), str(RUN_SSA),
                        str(net(model)), meth, str(T), str(K), "time", "1"]

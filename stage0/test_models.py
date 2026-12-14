@@ -15,6 +15,10 @@
   "0.5*kf" (BioNetGen's symmetry factor), so the canonical constant is c_f = kf: an engine that gets the
   A + A convention wrong is off by a factor of 2 in c_f and fails the check.
 
+Stress versions for the precision study (large counts, so rounding in the datapath can show):
+- isomerisation_big: n = 100000 (h ~ 2^17).
+- dimerisation_big:  n_tot = 4000 (C(A, 2) ~ 2^20); exact law again by detailed balance.
+
 Writes the .net files into third_party/converted/tests and prints the exact moments as JSON.
 """
 from __future__ import annotations
@@ -113,22 +117,62 @@ end groups
 """
 
 
-def dimerisation_exact() -> dict:
-    """Stationary law of b (number of B); A = n_tot - 2b. Canonical c_f = kf (see module doc)."""
-    bmax = DIM_NTOT // 2
-    w = [1.0]
+def dimerisation_exact(kf: float = None, kr: float = None, ntot: int = None) -> dict:
+    """Stationary law of b (number of B); A = n_tot - 2b. Canonical c_f = kf (see module doc).
+    Computed in log space, so large n_tot does not overflow."""
+    kf, kr, ntot = kf or DIM_KF, kr or DIM_KR, ntot or DIM_NTOT
+    bmax = ntot // 2
+    lw = [0.0]
     for b in range(bmax):
-        a = DIM_NTOT - 2 * b
-        fwd = DIM_KF * a * (a - 1) / 2          # c_f * C(A, 2)
-        rev = DIM_KR * (b + 1)                  # c_r * (B + 1)
-        w.append(w[-1] * fwd / rev)
+        a = ntot - 2 * b
+        fwd = kf * a * (a - 1) / 2              # c_f * C(A, 2)
+        rev = kr * (b + 1)                      # c_r * (B + 1)
+        lw.append(lw[-1] + math.log(fwd / rev) if fwd > 0 else -math.inf)
+    top = max(lw)
+    w = [math.exp(v - top) for v in lw]
     z = sum(w)
     p = [x / z for x in w]
-    mA = sum(pi * (DIM_NTOT - 2 * b) for b, pi in enumerate(p))
-    vA = sum(pi * (DIM_NTOT - 2 * b - mA) ** 2 for b, pi in enumerate(p))
+    mA = sum(pi * (ntot - 2 * b) for b, pi in enumerate(p))
+    vA = sum(pi * (ntot - 2 * b - mA) ** 2 for b, pi in enumerate(p))
     mB = sum(pi * b for b, pi in enumerate(p))
     vB = sum(pi * (b - mB) ** 2 for b, pi in enumerate(p))
     return {"mean": [mA, mB], "var": [vA, vB]}
+
+
+def _dim_net(kf: float, kr: float, ntot: int) -> str:
+    return f"""begin parameters
+    1 kf {kf}
+    2 kr {kr}
+end parameters
+begin species
+    1 A() {ntot}
+    2 B() 0
+end species
+begin reactions
+    1 1,1 2 0.5*kf
+    2 2 1,1 kr
+end reactions
+"""
+
+
+def _iso_net(kf: float, kb: float, n: int) -> str:
+    a0 = round(n * kb / (kf + kb))
+    return f"""begin parameters
+    1 kf {kf}
+    2 kb {kb}
+end parameters
+begin species
+    1 A() {a0}
+    2 B() {n - a0}
+end species
+begin reactions
+    1 1 2 kf
+    2 2 1 kb
+end reactions
+"""
+
+
+BIG_N, BIGD_KF, BIGD_KR, BIGD_NTOT = 100_000, 0.001, 1.0, 4000
 
 
 def main() -> int:
@@ -138,6 +182,8 @@ def main() -> int:
     (OUT / "two_stage.net").write_text(TWO_STAGE)
     (OUT / "telegraph.net").write_text(TELEGRAPH)
     (OUT / "isomerisation.net").write_text(ISOMERISATION)
+    (OUT / "isomerisation_big.net").write_text(_iso_net(KF, KB, BIG_N))
+    (OUT / "dimerisation_big.net").write_text(_dim_net(BIGD_KF, BIGD_KR, BIGD_NTOT))
     m, p_mean = KR / GR, KP / GP * KR / GR
     piso = KB / (KF + KB)
     D = KA / (KA + GA)
@@ -149,6 +195,9 @@ def main() -> int:
         "telegraph": {"mean": [1 - D, D], "var": [D * (1 - D), D * (1 - D)], "t_relax": 1 / (KA + GA)},
         "isomerisation": {"mean": [NISO * piso, NISO * (1 - piso)],
                           "var": [NISO * piso * (1 - piso)] * 2, "t_relax": 1 / (KF + KB)},
+        "isomerisation_big": {"mean": [BIG_N * piso, BIG_N * (1 - piso)],
+                              "var": [BIG_N * piso * (1 - piso)] * 2, "t_relax": 1 / (KF + KB), "stress": True},
+        "dimerisation_big": {**dimerisation_exact(BIGD_KF, BIGD_KR, BIGD_NTOT), "t_relax": 1.0, "stress": True},
     }
     (OUT / "exact.json").write_text(json.dumps(exact, indent=1))
     print(json.dumps(exact))

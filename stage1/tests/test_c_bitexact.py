@@ -25,9 +25,10 @@ CASES = [
 
 
 @pytest.mark.skipif(not EXE.exists(), reason="build stage1/c/lane_a.exe first")
+@pytest.mark.parametrize("hm,wsel,wtau", [(0, 0, 0), (8, 20, 16)])
 @pytest.mark.parametrize("net,T,n", CASES, ids=[c[0].stem for c in CASES])
-def test_c_matches_python(tmp_path, net, T, n):
-    cfg = LaneConfig()
+def test_c_matches_python(tmp_path, net, T, n, hm, wsel, wtau):
+    cfg = LaneConfig(Hm=hm, Wsel=wsel, Wtau=wtau)
     m = CompiledModel.from_net_file(net)
     f = tmp_path / "model.txt"
     f.write_text(export_text(m, cfg, T))

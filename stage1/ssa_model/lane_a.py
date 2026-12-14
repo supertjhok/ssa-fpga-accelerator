@@ -4,8 +4,10 @@ propensities recomputed every event, integer arithmetic only.
 Per trajectory the hardware holds: counts x (count_bits each), time t (64-bit fixed point, Ft
 fractional bits), and a xoroshiro128** state. One event, exactly as computed here:
 
- 1. Propensities. For each reaction j:  P_j = C_j * h_j(x), an exact integer, where
+ 1. Propensities. For each reaction j:  P_j = C_j * h_j(x), an integer, where
       h_j = 1 | x_a | x_a * x_b | x_a (x_a - 1) / 2,
+    optionally rounded to Hm significant bits (half up) before the multiply, so that one DSP
+    (25 x 18) can form P_j. Hm = 0 keeps h_j exact.
     and c_j = C_j * 2^ce_j, with C_j an Mc-bit mantissa (top bit set).
     So a_j = P_j * 2^ce_j exactly, up to the rounding of c_j to Mc bits.
  2. Shared exponent. E = max_j (bitlen(P_j) + ce_j) over P_j > 0. Each A_j is P_j * 2^(W - E + ce_j),
@@ -19,6 +21,10 @@ fractional bits), and a xoroshiro128** state. One event, exactly as computed her
     - If t + tau >= T_end the trajectory ends with its current state. tau == 0 counts as a stall.
  4. Selection. r2 = next64(). target = floor(r2 * A0 / 2^64), in [0, A0). mu is the first j whose
     prefix sum A_0 + ... + A_j exceeds target. Exact given the A_j.
+    With Wsel > 0 the multiply uses only the top Wsel bits of r2 and of A0 (a Wsel x Wsel multiplier):
+      s = max(0, bitlen(A0) - Wsel);  target = ((r2 >> (64 - Wsel)) * (A0 >> s) >> Wsel) << s.
+    Each reaction's selection probability then changes by at most about 2^-(Wsel-1).
+    With Wtau > 0 the waiting-time product uses L and R rounded to Wtau significant bits.
  5. Update: x += net stoichiometry of mu; t += tau.
 
 Draw order per event is fixed: r1 (time), then r2 (selection). When the trajectory ends at step 3,
@@ -46,6 +52,9 @@ class LaneConfig:
     W: int = 52                 # propensity alignment width (bits of the largest A_j)
     Mc: int = 24                # rate-constant mantissa bits
     count_bits: int = 32
+    Hm: int = 0                 # significant bits kept in h_j (round half up); 0 = exact
+    Wsel: int = 0               # bits of r and of A0 used by the selection multiply; 0 = 64 x full
+    Wtau: int = 0               # significant bits of L and R in the waiting-time product; 0 = full
     Ft: int | None = None       # time fraction bits; None: as many as fit T_end in 63 bits
     neglog: NegLog = field(default_factory=NegLog)
     recip: Recip = field(default_factory=Recip)
@@ -84,6 +93,16 @@ class CompiledModel:
     @classmethod
     def from_net_file(cls, path: str | Path, Mc: int = 24) -> "CompiledModel":
         return cls.from_network(bngnet.read_net(Path(path)), Mc)
+
+
+def round_sig(h: int, bits: int) -> int:
+    """h rounded half up to `bits` significant bits (0: unchanged)."""
+    if bits <= 0:
+        return h
+    s = h.bit_length() - bits
+    if s <= 0:
+        return h
+    return ((h + (1 << (s - 1))) >> s) << s
 
 
 def _h(reac: tuple, x: list[int]) -> int:
@@ -125,7 +144,7 @@ def simulate(model: CompiledModel, cfg: LaneConfig, stream: Stream, T_end: float
     cmax = (1 << cfg.count_bits) - 1
     while max_events is None or st.events < max_events:
         # 1. propensities
-        P = [model.C[j] * _h(model.reac[j], x) for j in range(M)]
+        P = [model.C[j] * round_sig(_h(model.reac[j], x), cfg.Hm) for j in range(M)]
         E = None
         for j in range(M):
             if P[j] > 0:
@@ -152,14 +171,19 @@ def simulate(model: CompiledModel, cfg: LaneConfig, stream: Stream, T_end: float
         L = cfg.neglog(U)
         R, n = cfg.recip(A0)
         sh = Ft - FL - FR - (n - 1) + W - E
-        prod = L * R
+        prod = round_sig(L, cfg.Wtau) * round_sig(R, cfg.Wtau)
         tau = prod << sh if sh >= 0 else (prod + (1 << (-sh - 1))) >> (-sh)
         if t + tau >= T_int:
             break
         if tau == 0:
             st.stalls += 1
         # 4. selection
-        target = (stream.next64() * A0) >> 64
+        r2 = stream.next64()
+        if cfg.Wsel > 0:
+            ssel = max(0, A0.bit_length() - cfg.Wsel)
+            target = (((r2 >> (64 - cfg.Wsel)) * (A0 >> ssel)) >> cfg.Wsel) << ssel
+        else:
+            target = (r2 * A0) >> 64
         acc = 0
         mu = M - 1
         for j in range(M):
@@ -201,8 +225,8 @@ def export_text(model: CompiledModel, cfg: LaneConfig, T_end: float) -> str:
     """Everything the C copy needs, as whitespace-separated integers (and a few names).
 
     Layout:
-      LANE_A 1
-      W Mc count_bits Ft T_int
+      LANE_A 3
+      W Mc count_bits Ft T_int Hm Wsel Wtau
       neglog: xin k degree D F G ln2  then 2^k rows of (degree+1) coefficients
       recip:  xin k degree D F G      then 2^k rows of (degree+1) coefficients
       M N, x0 (N values)
@@ -210,7 +234,7 @@ def export_text(model: CompiledModel, cfg: LaneConfig, T_end: float) -> str:
     """
     Ft = cfg.Ft if cfg.Ft is not None else 62 - max(1, math.ceil(math.log2(T_end + 1)))
     T_int = int(round(T_end * (1 << Ft)))
-    out = ["LANE_A 1", f"{cfg.W} {cfg.Mc} {cfg.count_bits} {Ft} {T_int}"]
+    out = ["LANE_A 3", f"{cfg.W} {cfg.Mc} {cfg.count_bits} {Ft} {T_int} {cfg.Hm} {cfg.Wsel} {cfg.Wtau}"]
     for unit, extra in ((cfg.neglog.ln1p, [cfg.neglog.ln2]), (cfg.recip.inv1p, [])):
         out.append(" ".join(map(str, [unit.xin, unit.k, unit.degree, unit.D, unit.F, unit.G, *extra])))
         out += [" ".join(map(str, c)) for c in unit.coefs]

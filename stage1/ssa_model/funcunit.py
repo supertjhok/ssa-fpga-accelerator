@@ -4,9 +4,11 @@ SegPoly approximates g(x) on [0, 1). Its input is an integer X of `xin` bits (x 
 - The top k bits select one of 2^k segments.
 - The next D bits form t, and delta = t * 2^-(k+D) is the offset within the segment. Bits below
   these are dropped.
-- Horner evaluation in integers, all coefficients scaled by 2^(F+G):
-      acc = C_d;  acc = C_i + round(acc * t / 2^(k+D))  for i = d-1 .. 0
-  The result is rounded to F fractional bits. G guard bits absorb the intermediate roundings.
+- Horner evaluation in integers. Coefficient i is stored at its own scale 2^(F+G-i*k): the term
+  c_i * delta^i is below 2^(-i*k), so the low i*k bits of c_i never matter. Each step is then
+      acc = C_d;  acc = C_i + round(acc * t / 2^D)  for i = d-1 .. 0
+  and the result is rounded to F fractional bits. G guard bits absorb the intermediate roundings.
+  Higher-order coefficients are narrower: about 45, 36, 28 bits for F = 40, k = 8, degree 2.
 This is the structure of Lee et al. (2006): segment LUT plus a short polynomial. Each multiply is
 at most (coefficient width) x D bits, which sets the DSP count.
 
@@ -48,7 +50,7 @@ class SegPoly:
         if self.k + self.D > self.xin:
             self.D = self.xin - self.k
         nseg, h = 1 << self.k, 2.0 ** -self.k
-        sc = 2.0 ** (self.F + self.G)
+        S = self.F + self.G
         n = max(4 * (self.degree + 1), 16)
         nodes = 0.5 * h * (1 - np.cos(np.pi * (np.arange(n) + 0.5) / n))      # Chebyshev on [0, h)
         self.coefs = []
@@ -56,7 +58,7 @@ class SegPoly:
             x0 = s * h
             y = np.array([self.func(x0 + d) for d in nodes])
             p = np.polynomial.polynomial.polyfit(nodes, y, self.degree)       # p[i] * delta^i
-            self.coefs.append([int(round(c * sc)) for c in p])
+            self.coefs.append([int(round(c * 2.0 ** (S - i * self.k))) for i, c in enumerate(p)])
 
     def __call__(self, X: int) -> int:
         s = X >> (self.xin - self.k)
@@ -64,7 +66,7 @@ class SegPoly:
         c = self.coefs[s]
         acc = c[self.degree]
         for i in range(self.degree - 1, -1, -1):
-            acc = c[i] + _rshift_round(acc * t, self.k + self.D)
+            acc = c[i] + _rshift_round(acc * t, self.D)
         return _rshift_round(acc, self.G)
 
     def lut_bits(self) -> int:
