@@ -124,9 +124,13 @@ def main() -> int:
     ap.add_argument("--min-wall", type=float, default=10.0,
                     help="warn if the run is shorter than this (s); the counters update about every 1 ms "
                          "but short runs are dominated by start-up")
-    ap.add_argument("--max-idle-w", type=float, default=20.0,
+    ap.add_argument("--max-idle-w", type=float, default=40.0,
                     help="refuse to run if idle CPU package power exceeds this (W): other work is running")
     ap.add_argument("--force", action="store_true", help="run even if the machine is not idle")
+    ap.add_argument("--wait-quiet", type=float, default=0.0,
+                    help="keep re-measuring idle for up to this long (s) until it is below --max-idle-w")
+    ap.add_argument("--post-idle", type=float, default=5.0,
+                    help="idle measurement after the run (s), to catch background bursts")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
     a = ap.parse_args()
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
@@ -139,12 +143,16 @@ def main() -> int:
         nv = Nvml()
         meters["gpu_board"] = nv
 
-    # Idle baseline.
+    # Idle baseline (repeated until quiet, if --wait-quiet).
     time.sleep(1.0)
-    e0, t0 = _read(meters), time.perf_counter()
-    time.sleep(a.idle)
-    e1, t1 = _read(meters), time.perf_counter()
-    idle_w = {k: (e1[k] - e0[k]) / (t1 - t0) for k in meters}
+    deadline = time.perf_counter() + a.wait_quiet
+    while True:
+        e0, t0 = _read(meters), time.perf_counter()
+        time.sleep(a.idle)
+        e1, t1 = _read(meters), time.perf_counter()
+        idle_w = {k: (e1[k] - e0[k]) / (t1 - t0) for k in meters}
+        if idle_w["cpu_pkg"] <= a.max_idle_w or a.force or time.perf_counter() > deadline:
+            break
     if idle_w["cpu_pkg"] > a.max_idle_w and not a.force:
         print(f"[energy] refused: idle CPU package power {idle_w['cpu_pkg']:.1f} W > {a.max_idle_w} W; "
               "something else is running (use --force to measure anyway)", file=sys.stderr)
@@ -194,6 +202,14 @@ def main() -> int:
         window = "markers"
     wall = te - ts
 
+    post_w = None
+    if a.post_idle > 0:
+        time.sleep(1.0)
+        p0, tp0 = _read(meters), time.perf_counter()
+        time.sleep(a.post_idle)
+        p1, tp1 = _read(meters), time.perf_counter()
+        post_w = {k: round((p1[k] - p0[k]) / (tp1 - tp0), 3) for k in meters}
+
     sys.stdout.write(out_text)
     sys.stderr.write(err_text)
     rep = _last_json(out_text)
@@ -207,6 +223,9 @@ def main() -> int:
         "wall_s": round(wall, 3),
         "idle_s": round(t1 - t0, 3),
         "idle_w": {k: round(v, 3) for k, v in idle_w.items()},
+        "post_idle_w": post_w,
+        # a background burst shows up as idle power that changed across the run
+        "idle_unsteady": bool(post_w and abs(post_w["cpu_pkg"] - idle_w["cpu_pkg"]) > 10.0),
         "gross_j": {k: round(ee[k] - es[k], 3) for k in meters},
         "net_j": {k: round(ee[k] - es[k] - idle_w[k] * wall, 3) for k in meters},
         "gpu_temp_c": [temp0, nv.temp_c()] if nv else None,
@@ -226,7 +245,7 @@ def main() -> int:
     a.out.parent.mkdir(parents=True, exist_ok=True)
     with a.out.open("a", encoding="utf-8") as f:
         f.write(json.dumps(rec) + "\n")
-    summary = {k: rec[k] for k in ("label", "returncode", "window", "wall_s", "idle_w", "gross_j", "net_j")}
+    summary = {k: rec[k] for k in ("label", "returncode", "window", "wall_s", "idle_w", "post_idle_w", "idle_unsteady", "gross_j", "net_j")}
     for k in ("events_per_s", "nj_per_event_gross", "nj_per_event_net"):
         if k in rec:
             summary[k] = rec[k]

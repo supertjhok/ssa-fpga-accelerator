@@ -75,10 +75,18 @@ ensemble sizes not yet tuned.
 | BCR | 100 | 2.36 × 10⁸ | about 10 M events/s on one thread (RSSACR, while counting, on a loaded machine) |
 | fceri_gamma2 | 10 | 8.7 × 10³ | per-trajectory set-up dominates; needs a much longer T |
 
-**Open discrepancy.** At a steady 2.36 × 10⁶ events per time unit, the published Catalyst RSSACR
-run of BCR (T = 15,996 in 428 s, one core) would be about 88 M events/s, which is implausible. Either
-the event rate falls after an early transient, or the published setup differs. A counting run to
-T = 1,000 is checking this.
+**BCR's event rate decays after a transient** (resolves most of an apparent discrepancy).
+- T = 100: 2.36 × 10⁸ events per trajectory, an average of 2.4 × 10⁶ events per time unit.
+- T = 1,000: 7.56 × 10⁸ events per trajectory (4 trajectories, range 7.52–7.59 × 10⁸). From T = 100
+  to 1,000 the rate is therefore about 5.8 × 10⁵ events per time unit, 4× lower.
+- At a steady 2.4 × 10⁶ per unit, the published Catalyst RSSACR run (T = 15,996 in 428 s, one core)
+  would have meant an implausible 88 M events/s. With the decay, its event count is at most about
+  9.5 × 10⁹, which gives at most about 22 M events/s on one core.
+- Our counting runs give about 8.4 M events/s per thread. They carry the counting callback and ran
+  on a loaded machine, so the remaining gap of up to 2.6× is for the quiet-machine timed run to
+  settle.
+- Consequence for the benchmark: J/event on BCR depends on the time window. The protocol must
+  either fix the window (the published T = 15,996) or report the early and late phases separately.
 
 **RSSALib speed.** About 2 × 10⁶ events/s per thread on multistate, roughly 8× slower than
 JumpProcesses. It is a correctness and algorithm-statistics reference (acceptance, bound updates),

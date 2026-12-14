@@ -3,6 +3,13 @@
 (bngnet.py, and each engine's propensity convention) is under test.
 
 - birth_death:   0 -> A (k_b), A -> 0 (g). Stationary law Poisson(k_b/g): mean = var = k_b/g.
+- two_stage:     0 -> M (kr), M -> 0 (gr), M -> M + P (kp), P -> 0 (gp). M ~ Poisson(kr/gr);
+  <P> = (kp/gp) <M>; protein Fano factor 1 + kp/(gr + gp) (thesis eqs. 7.16-7.19 are its limits;
+  general form Thattai & van Oudenaarden 2001).
+- telegraph:     Off -> On (ka), On -> Off (ga), one gene. On-fraction D = ka/(ka + ga) (thesis eq. 7.15).
+- isomerisation: A -> B (kf), B -> A (kb), A + B = n. A ~ Binomial(n, kb/(kf + kb)).
+  two_stage, telegraph and isomerisation start at their stationary means, so a few relaxation times
+  of burn-in suffice.
 - dimerisation:  2A -> B, B -> 2A, closed (A + 2B = n_tot). The stationary law follows from detailed
   balance, so mean and variance of A are exact. In the .net file the 2A -> B rate is written as
   "0.5*kf" (BioNetGen's symmetry factor), so the canonical constant is c_f = kf: an engine that gets the
@@ -35,6 +42,55 @@ end reactions
 begin groups
     1 A 1
 end groups
+"""
+
+KR, GR, KP, GP = 10.0, 1.0, 4.0, 0.2
+TWO_STAGE = f"""begin parameters
+    1 kr {KR}
+    2 gr {GR}
+    3 kp {KP}
+    4 gp {GP}
+end parameters
+begin species
+    1 M() {int(KR / GR)}
+    2 P() {int(KP / GP * KR / GR)}
+end species
+begin reactions
+    1 0 1 kr
+    2 1 0 gr
+    3 1 1,2 kp
+    4 2 0 gp
+end reactions
+"""
+
+KA, GA = 1.0, 3.0
+TELEGRAPH = f"""begin parameters
+    1 ka {KA}
+    2 ga {GA}
+end parameters
+begin species
+    1 Off() 1
+    2 On() 0
+end species
+begin reactions
+    1 1 2 ka
+    2 2 1 ga
+end reactions
+"""
+
+KF, KB, NISO = 1.0, 2.0, 100
+ISOMERISATION = f"""begin parameters
+    1 kf {KF}
+    2 kb {KB}
+end parameters
+begin species
+    1 A() {round(NISO * KB / (KF + KB))}
+    2 B() {NISO - round(NISO * KB / (KF + KB))}
+end species
+begin reactions
+    1 1 2 kf
+    2 2 1 kb
+end reactions
 """
 
 DIM_KF, DIM_KR, DIM_NTOT = 0.02, 1.0, 40
@@ -79,10 +135,20 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "birth_death.net").write_text(BIRTH_DEATH)
     (OUT / "dimerisation.net").write_text(DIMERISATION)
+    (OUT / "two_stage.net").write_text(TWO_STAGE)
+    (OUT / "telegraph.net").write_text(TELEGRAPH)
+    (OUT / "isomerisation.net").write_text(ISOMERISATION)
+    m, p_mean = KR / GR, KP / GP * KR / GR
+    piso = KB / (KF + KB)
+    D = KA / (KA + GA)
     exact = {
         # Trash is a placeholder species (never produced): mean = var = 0
         "birth_death": {"mean": [100.0, 0.0], "var": [100.0, 0.0], "t_relax": 1 / 0.1},
         "dimerisation": {**dimerisation_exact(), "t_relax": 1.0},
+        "two_stage": {"mean": [m, p_mean], "var": [m, p_mean * (1 + KP / (GR + GP))], "t_relax": 1 / GP},
+        "telegraph": {"mean": [1 - D, D], "var": [D * (1 - D), D * (1 - D)], "t_relax": 1 / (KA + GA)},
+        "isomerisation": {"mean": [NISO * piso, NISO * (1 - piso)],
+                          "var": [NISO * piso * (1 - piso)] * 2, "t_relax": 1 / (KF + KB)},
     }
     (OUT / "exact.json").write_text(json.dumps(exact, indent=1))
     print(json.dumps(exact))

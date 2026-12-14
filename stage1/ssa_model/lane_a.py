@@ -1,0 +1,227 @@
+"""Bit-exact reference model of a Design A lane (docs/design_space.md §3): direct method, all
+propensities recomputed every event, integer arithmetic only.
+
+Per trajectory the hardware holds: counts x (count_bits each), time t (64-bit fixed point, Ft
+fractional bits), and a xoroshiro128** state. One event, exactly as computed here:
+
+ 1. Propensities. For each reaction j:  P_j = C_j * h_j(x), an exact integer, where
+      h_j = 1 | x_a | x_a * x_b | x_a (x_a - 1) / 2,
+    and c_j = C_j * 2^ce_j, with C_j an Mc-bit mantissa (top bit set).
+    So a_j = P_j * 2^ce_j exactly, up to the rounding of c_j to Mc bits.
+ 2. Shared exponent. E = max_j (bitlen(P_j) + ce_j) over P_j > 0. Each A_j is P_j * 2^(W - E + ce_j),
+    truncated (floor). So 0 <= A_j < 2^W, a_j ~= A_j * 2^(E - W), and A0 = sum_j A_j < M * 2^W.
+    E is recomputed every event, so it can rise and fall (the lesson of FDFD_PE's stall).
+ 3. Waiting time.
+    - r1 = next64(). U = (r1 >> 11) + 1, in [1, 2^53]. L = -ln(U / 2^53) from the NegLog unit
+      (FL fractional bits).
+    - (R, n) = Recip(A0), so 1/A0 ~= R * 2^-FR * 2^-(n-1).
+    - tau = L * R * 2^(Ft - FL - FR - (n-1) + W - E), rounded to the time LSB.
+    - If t + tau >= T_end the trajectory ends with its current state. tau == 0 counts as a stall.
+ 4. Selection. r2 = next64(). target = floor(r2 * A0 / 2^64), in [0, A0). mu is the first j whose
+    prefix sum A_0 + ... + A_j exceeds target. Exact given the A_j.
+ 5. Update: x += net stoichiometry of mu; t += tau.
+
+Draw order per event is fixed: r1 (time), then r2 (selection). When the trajectory ends at step 3,
+r2 is not drawn.
+
+Statistics kept for the precision study: stalls; reactions with P_j > 0 truncated to A_j == 0;
+widths of h, P and A0; the range of E; counts that overflow count_bits or go negative.
+"""
+from __future__ import annotations
+
+import math
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .funcunit import NegLog, Recip
+from .xoroshiro import Stream, stream_states
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stage0"))
+import bngnet  # noqa: E402
+
+
+@dataclass
+class LaneConfig:
+    W: int = 52                 # propensity alignment width (bits of the largest A_j)
+    Mc: int = 24                # rate-constant mantissa bits
+    count_bits: int = 32
+    Ft: int | None = None       # time fraction bits; None: as many as fit T_end in 63 bits
+    neglog: NegLog = field(default_factory=NegLog)
+    recip: Recip = field(default_factory=Recip)
+
+
+@dataclass
+class CompiledModel:
+    name: str
+    species: list[str]
+    x0: list[int]
+    C: list[int]                # rate-constant mantissas
+    ce: list[int]               # exponents: c_j = C_j * 2^ce_j
+    reac: list[tuple]           # per reaction: () | ((s,1),) | ((s,1),(s2,1)) | ((s,2),)
+    net: list[list[tuple[int, int]]]
+    c_rel_err: list[float]
+
+    @classmethod
+    def from_network(cls, nw: "bngnet.Network", Mc: int) -> "CompiledModel":
+        C, ce, err, reac, net = [], [], [], [], []
+        for r in nw.reactions:
+            if r.order() > 2:
+                raise ValueError("Design A handles reactions of order <= 2")
+            m, e = math.frexp(r.c)                  # c = m * 2^e, m in [0.5, 1)
+            Cj = int(round(m * (1 << Mc)))
+            ej = e - Mc
+            if Cj == 1 << Mc:                       # rounding carried into the next binade
+                Cj >>= 1
+                ej += 1
+            C.append(Cj)
+            ce.append(ej)
+            err.append(abs(Cj * 2.0 ** ej - r.c) / r.c)
+            reac.append(tuple(sorted(r.reactants.items())))
+            net.append(sorted(r.net().items()))
+        return cls(nw.name, list(nw.species), list(nw.x0), C, ce, reac, net, err)
+
+    @classmethod
+    def from_net_file(cls, path: str | Path, Mc: int = 24) -> "CompiledModel":
+        return cls.from_network(bngnet.read_net(Path(path)), Mc)
+
+
+def _h(reac: tuple, x: list[int]) -> int:
+    if not reac:
+        return 1
+    if len(reac) == 2:
+        return x[reac[0][0]] * x[reac[1][0]]
+    s, n = reac[0]
+    v = x[s]
+    return v if n == 1 else v * (v - 1) >> 1
+
+
+@dataclass
+class TrajStats:
+    events: int = 0
+    stalls: int = 0
+    truncated_to_zero: int = 0
+    max_h_bits: int = 0
+    max_P_bits: int = 0
+    max_A0_bits: int = 0
+    E_min: int = 1 << 30
+    E_max: int = -(1 << 30)
+    count_overflow: int = 0
+    negative: int = 0
+    absorbed: bool = False
+    t_final: int = 0            # time (integer, Ft fraction bits) of the last event
+
+
+def simulate(model: CompiledModel, cfg: LaneConfig, stream: Stream, T_end: float,
+             max_events: int | None = None) -> tuple[list[int], TrajStats]:
+    """One trajectory to T_end. Returns (state at T_end, statistics)."""
+    Ft = cfg.Ft if cfg.Ft is not None else 62 - max(1, math.ceil(math.log2(T_end + 1)))
+    T_int = int(round(T_end * (1 << Ft)))
+    W, FL, FR = cfg.W, cfg.neglog.F, cfg.recip.F
+    x = list(model.x0)
+    t = 0
+    st = TrajStats()
+    M = len(model.C)
+    cmax = (1 << cfg.count_bits) - 1
+    while max_events is None or st.events < max_events:
+        # 1. propensities
+        P = [model.C[j] * _h(model.reac[j], x) for j in range(M)]
+        E = None
+        for j in range(M):
+            if P[j] > 0:
+                e = P[j].bit_length() + model.ce[j]
+                E = e if E is None or e > E else E
+        if E is None:
+            st.absorbed = True
+            break
+        # 2. shared exponent
+        A = []
+        for j in range(M):
+            p = P[j]
+            if p == 0:
+                A.append(0)
+                continue
+            sh = W - E + model.ce[j]
+            a = p << sh if sh >= 0 else p >> (-sh)
+            if a == 0:
+                st.truncated_to_zero += 1
+            A.append(a)
+        A0 = sum(A)
+        # 3. waiting time
+        U = (stream.next64() >> 11) + 1
+        L = cfg.neglog(U)
+        R, n = cfg.recip(A0)
+        sh = Ft - FL - FR - (n - 1) + W - E
+        prod = L * R
+        tau = prod << sh if sh >= 0 else (prod + (1 << (-sh - 1))) >> (-sh)
+        if t + tau >= T_int:
+            break
+        if tau == 0:
+            st.stalls += 1
+        # 4. selection
+        target = (stream.next64() * A0) >> 64
+        acc = 0
+        mu = M - 1
+        for j in range(M):
+            acc += A[j]
+            if acc > target:
+                mu = j
+                break
+        # 5. update
+        for s, d in model.net[mu]:
+            v = x[s] + d
+            if v < 0:
+                st.negative += 1
+            if v > cmax:
+                st.count_overflow += 1
+            x[s] = v
+        t += tau
+        st.events += 1
+        # statistics
+        st.max_P_bits = max(st.max_P_bits, max(P).bit_length())
+        st.max_A0_bits = max(st.max_A0_bits, A0.bit_length())
+        st.E_min, st.E_max = min(st.E_min, E), max(st.E_max, E)
+    st.t_final = t
+    return x, st
+
+
+def run_ensemble(model: CompiledModel, cfg: LaneConfig, T_end: float, ntraj: int, seed: int = 1,
+                 first: int = 0) -> tuple[list[list[int]], list[TrajStats]]:
+    """Trajectories first .. first+ntraj-1 (stream i = seed state jumped 2^64 * i)."""
+    states = stream_states(seed, first + ntraj)[first:]
+    finals, stats = [], []
+    for s0, s1 in states:
+        xf, st = simulate(model, cfg, Stream(s0, s1), T_end)
+        finals.append(xf)
+        stats.append(st)
+    return finals, stats
+
+
+def export_text(model: CompiledModel, cfg: LaneConfig, T_end: float) -> str:
+    """Everything the C copy needs, as whitespace-separated integers (and a few names).
+
+    Layout:
+      LANE_A 1
+      W Mc count_bits Ft T_int
+      neglog: xin k degree D F G ln2  then 2^k rows of (degree+1) coefficients
+      recip:  xin k degree D F G      then 2^k rows of (degree+1) coefficients
+      M N, x0 (N values)
+      per reaction: C ce nreac (s n)*nreac nnet (s d)*nnet
+    """
+    Ft = cfg.Ft if cfg.Ft is not None else 62 - max(1, math.ceil(math.log2(T_end + 1)))
+    T_int = int(round(T_end * (1 << Ft)))
+    out = ["LANE_A 1", f"{cfg.W} {cfg.Mc} {cfg.count_bits} {Ft} {T_int}"]
+    for unit, extra in ((cfg.neglog.ln1p, [cfg.neglog.ln2]), (cfg.recip.inv1p, [])):
+        out.append(" ".join(map(str, [unit.xin, unit.k, unit.degree, unit.D, unit.F, unit.G, *extra])))
+        out += [" ".join(map(str, c)) for c in unit.coefs]
+    out.append(f"{len(model.C)} {len(model.x0)}")
+    out.append(" ".join(map(str, model.x0)))
+    for j in range(len(model.C)):
+        r = [model.C[j], model.ce[j], len(model.reac[j])]
+        for s, n in model.reac[j]:
+            r += [s, n]
+        r.append(len(model.net[j]))
+        for s, d in model.net[j]:
+            r += [s, d]
+        out.append(" ".join(map(str, r)))
+    return "\n".join(out) + "\n"

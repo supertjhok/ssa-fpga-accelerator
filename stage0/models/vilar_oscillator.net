@@ -1,0 +1,55 @@
+# Vilar-Kueh-Barkai-Leibler circadian oscillator (PNAS 99:5988, 2002): 9 species, 16 reactions.
+# The small model of the GPU record in Vilar & Saiz (Adv. Sci. 2026), so it compares directly with it.
+# Parameters as commonly quoted from the 2002 paper (units: per hour, molecule counts, volume 1).
+# CHECK against the paper's Fig. 1 / table before quoting results from this model.
+# BioNetGen .net convention: no reaction here has a repeated reactant, so k = c.
+begin parameters
+    1 alphaA   50
+    2 alphaAp  500
+    3 alphaR   0.01
+    4 alphaRp  50
+    5 betaA    50
+    6 betaR    5
+    7 deltaMA  10
+    8 deltaMR  0.5
+    9 deltaA   1
+   10 deltaR   0.2
+   11 gammaA   1
+   12 gammaR   1
+   13 gammaC   2
+   14 thetaA   50
+   15 thetaR   100
+end parameters
+begin species
+    1 DA()   1
+    2 DAp()  0
+    3 DR()   1
+    4 DRp()  0
+    5 MA()   0
+    6 MR()   0
+    7 A()    0
+    8 R()    0
+    9 C()    0
+end species
+begin reactions
+    1 1,7 2 gammaA     # DA + A -> DA'
+    2 2 1,7 thetaA     # DA' -> DA + A
+    3 3,7 4 gammaR     # DR + A -> DR'
+    4 4 3,7 thetaR     # DR' -> DR + A
+    5 2 2,5 alphaAp    # DA' -> DA' + MA
+    6 1 1,5 alphaA     # DA -> DA + MA
+    7 4 4,6 alphaRp    # DR' -> DR' + MR
+    8 3 3,6 alphaR     # DR -> DR + MR
+    9 5 5,7 betaA      # MA -> MA + A
+   10 6 6,8 betaR      # MR -> MR + R
+   11 7,8 9 gammaC     # A + R -> C
+   12 9 8 deltaA      # C -> R
+   13 7 0 deltaA      # A -> 0
+   14 8 0 deltaR      # R -> 0
+   15 5 0 deltaMA     # MA -> 0
+   16 6 0 deltaMR     # MR -> 0
+end reactions
+begin groups
+    1 A  7
+    2 R  8
+end groups

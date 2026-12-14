@@ -48,3 +48,4 @@ third_party/
 *.lib
 stage0/java/build/
 stage0/results/*.tmp
+stage1/c/*.txt
