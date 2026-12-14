@@ -4,7 +4,8 @@ Goal: accelerate stochastic simulation of chemical reaction networks (Gillespie'
 exact and approximate variants) on the same Xilinx ZC706 board that runs the FDFD_PE vector EM
 solver, reusing that project's board infrastructure and working methods.
 
-**Status (2026-12-14):** started. Theory digest and literature survey written; no code yet.
+**Status (2026-12-14):** started. Theory digest, literature survey and design-space estimates
+written; no code yet. Next: stage 0 baselines (docs/design_space.md §7).
 
 ## Documents
 
@@ -12,6 +13,7 @@ solver, reusing that project's board infrastructure and working methods.
 |---|---|
 | [docs/thesis_notes.md](docs/thesis_notes.md) | The SSA theory from the 2009 thesis, read for hardware: model, CME → CLE → tau-leaping, algorithms, cost model then vs now, analytic test cases |
 | [docs/literature_survey.md](docs/literature_survey.md) | FPGA (and GPU/CPU/analog) SSA accelerators and algorithms since 2009, benchmark models, implications for this board |
+| [docs/design_space.md](docs/design_space.md) | Sizing of the candidate engines on the XC7Z045 (ensemble direct method, RSSA/SRSSA, MLMC), common blocks and formats, staged plan, open decisions |
 | [refs/README.md](refs/README.md) | Where the source documents are |
 
 ## The board

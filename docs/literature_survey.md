@@ -482,9 +482,14 @@ These are my inferences from the cited numbers and need resource estimation befo
 - RSSA's key property: bounds are recomputed only when a species leaves its fluctuation interval
   (900 update rounds in 10⁷ BCR steps). That turns the dependency-graph traffic which defeated
   DSD 2015 into rare DDR bursts.
-- Rough sizing, my arithmetic: BCR's dependency graph is about 24,388 × 546 ≈ 1.3 × 10⁷ edges.
-  That is about 200 Mb at 15 bits per edge, roughly 10× the on-chip BRAM. **Plain NRM/DM with an
-  on-chip dependency graph cannot hold BCR. RSSA with an off-chip graph can.**
+- Rough sizing, my arithmetic: BCR's dependency graph *expanded* reaction-to-reaction is about
+  24,388 × 546 ≈ 1.3 × 10⁷ edges, or about 200 Mb at 15 bits per edge. (546 is the average
+  number of propensity updates per firing, per the RSSA-CR paper; checked.)
+  - *Correction (2026-12-14, design_space.md §4):* that is the size of the expanded form only.
+    Stored factored, as reaction → changed species plus species → reactions that use it (at most
+    2M edges for elementary reactions), the same information is about 2 Mb and fits on chip.
+  - The real obstacle for DM/NRM on BCR is the **work**: about 546 propensity updates per event.
+    RSSA removes it.
 - The rejection loop gives variable latency. Use several independent trajectories per engine to
   hide it, as SRSSA shares bound structures across trajectories.
 - The target to beat is Catalyst RSSACR on one Xeon core: BCR to T = 15,996 in 428 s;
