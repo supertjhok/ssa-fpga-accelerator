@@ -38,3 +38,13 @@ xsim.dir/
 
 # Copyrighted source PDFs stay outside the repo (see refs/README.md)
 refs/*.pdf
+
+# Third-party sources and data, fetched by scripts (not ours to commit)
+third_party/
+
+# Stage-0 build outputs
+*.exe
+*.exp
+*.lib
+stage0/java/build/
+stage0/results/*.tmp

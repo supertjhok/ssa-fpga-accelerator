@@ -218,13 +218,32 @@ the best FPGA result and the GPU bar. It exercises every common block (RNG, `−
 refill, output path, host protocol). Design B's novelty, RSSA on an FPGA, which nobody has
 published, rides on those blocks.
 
-## 8. Decisions for the user
+## 8. Decisions (made 2026-12-14)
 
-1. **Which models matter most:** small gene circuits (Design A), large rule-based signalling
-   networks like BCR (Design B), or both?
-2. **Exact only, or approximate allowed?** Tau-leaping/MLMC (Design C) only matters if approximate
-   or bias-corrected answers are acceptable.
-3. **The claim to aim for:** raw throughput against GPUs (achievable only at small M), energy per
-   event, or large exact networks against the best CPU algorithms?
-4. **Use the ARM?** It suits the slow path and on-board statistics. In FDFD_PE it cost a separate
-   image (0x5A370208) and was 5–8 % slower end to end than the PC.
+1. **Model classes:** both, eventually. Start with one; stage 0 measures baselines for both, so
+   the choice can rest on data.
+2. **Approximate methods are acceptable.** Tau-leaping and MLMC (Design C) are in scope. Stage 0
+   therefore also records the CPU tau-leaping baselines.
+3. **The claim to aim for is energy per event.** Every baseline must be reported in joules per
+   event, measured the same way on each platform:
+   - CPU: RAPL package energy.
+   - GPU: NVML board energy, plus the CPU package while it drives the GPU.
+   - Board: the UCD90120A monitor (pwrmon), and the 12 V input where possible.
+4. **The ARM cores run everything between initialisation and readout.** The PC loads the model
+   and reads the results, and does nothing during a run, so the board's energy figure stands on
+   its own. The ARMs therefore own:
+   - slot refill and trajectory scheduling;
+   - the RSSA slow path, if fabric does not take it;
+   - on-board statistics.
+
+   The board image includes the PS, as 0x5A370208 does in FDFD_PE.
+
+   **The ARM side cannot be measured on board.** The UCD90120A monitor covers only the five
+   FPGA-side supplies (FDFD_PE `board_power_measured.md`). The ARM side (VCCPINT, VCCPAUX, PS
+   DDR3), the transceivers and the 12 V input are unmonitored, and pwrmon itself runs on ARM core 0.
+   A believable whole-board figure therefore needs a **DC power meter on the 12 V input**, which
+   was already FDFD_PE's open item 1.
+   - The UCD figure stays useful as a breakdown.
+   - pwrmon moves to core 1, or is dropped in favour of the meter.
+   - Board idle power (7.0 W on the five supplies; whole board estimated at 16–18 W while solving)
+     has to be part of the claim, not subtracted from it.

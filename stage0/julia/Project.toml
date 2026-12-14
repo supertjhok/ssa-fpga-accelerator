@@ -1,0 +1,5 @@
+[deps]
+Catalyst = "479239e8-5488-4da2-87a7-35f2df7eef83"
+JSON3 = "0f8b85d8-7281-11e9-16c2-39a750bddbf1"
+JumpProcesses = "ccbc3e58-028d-4f4c-8cd5-9ae44345cda5"
+ReactionNetworkImporters = "b4db0fb7-de2a-5028-82bf-5021f5cfa881"
