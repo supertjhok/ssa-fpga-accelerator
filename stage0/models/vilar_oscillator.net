@@ -1,7 +1,8 @@
 # Vilar-Kueh-Barkai-Leibler circadian oscillator (PNAS 99:5988, 2002): 9 species, 16 reactions.
 # The small model of the GPU record in Vilar & Saiz (Adv. Sci. 2026), so it compares directly with it.
-# Parameters as commonly quoted from the 2002 paper (units: per hour, molecule counts, volume 1).
-# CHECK against the paper's Fig. 1 / table before quoting results from this model.
+# Units: per hour, molecule counts, volume 1. Verified 2026-12-14: all 15 parameter values against the
+# paper's text (PMC122889), and the 16 reactions and initial state against BioModels BIOMD0000000035
+# (the paper's Eq. 1 is an image). C -> R at delta_A is the paper's own choice.
 # BioNetGen .net convention: no reaction here has a repeated reactant, so k = c.
 begin parameters
     1 alphaA   50
