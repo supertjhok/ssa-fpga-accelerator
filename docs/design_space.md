@@ -247,3 +247,19 @@ published, rides on those blocks.
    - pwrmon moves to core 1, or is dropped in favour of the meter.
    - Board idle power (7.0 W on the five supplies; whole board estimated at 16–18 W while solving)
      has to be part of the claim, not subtracted from it.
+
+## 9. Requirements added 2026-12-15 (after stage 2)
+
+Analysis in [model_interface.md](model_interface.md):
+- **SBML input**, matching COPASI's stochastic interpretation; COPASI on the same file is the
+  validation for every import. Results come back as time courses on an output grid (CSV or HDF5,
+  later SED-ML and COMBINE).
+- **No model is refused.** Non-mass-action rate laws, time-varying inputs, events and spatial
+  models are classified and mapped to lanes, the ARM slow path or PC solvers, and the split is
+  reported.
+- **Automatic method selection.** Exact, tau-leap, Langevin and moment methods (MFK, Gómez-Uribe
+  & Verghese 2007), at a user-set accuracy, decided at three levels: a moment pre-run at planning
+  time, a per-step leap test in the lane, and per-reaction partitioning. Approximate runs are
+  compared as energy per trajectory at a given accuracy.
+- **Open decision:** per-model bitstreams vs a configurable lane (M_max, N_max, propensity
+  programs). The next measurement is one out-of-context build of a configurable lane.
