@@ -1,0 +1,77 @@
+// Testbench: load every slot (counts X0, RNG stream from tb_init.hex), run until all slots are done,
+// dump each slot in the C copy's `traj` format:
+//   index events t_final stalls trunc0 neg ovf absorbed gapx x_0 .. x_{N-1}
+// Inputs: tb_init.hex, tb_first.txt (stream index of slot 0); output rtl_traj.txt. Plusargs can
+// override (+init= +out= +maxcycles=), but Windows .bat wrappers split arguments at '='.
+`timescale 1ns/1ps
+module tb_lane_a;
+    import lane_model_pkg::*;
+    logic clk = 0;
+    always #2.5 clk = ~clk;
+
+    logic run = 0, ld_we = 0;
+    logic [5:0] ld_slot = 0, rd_slot = 0;
+    logic [N*CB-1:0] ld_x, rd_x;
+    logic [127:0] ld_rng;
+    logic [63:0] rd_t;
+    logic [167:0] rd_stats;
+    logic rd_done, rd_absorbed, all_done;
+    logic [MC-1:0] cfg_c [M];
+    logic signed [9:0] cfg_ce [M];
+
+    lane_a dut (.clk, .run, .cfg_c, .cfg_ce, .cfg_ft(7'(FT_DEFAULT)), .cfg_tint(64'(TINT_DEFAULT)),
+                .ld_we, .ld_slot, .ld_x, .ld_rng, .rd_slot, .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed,
+                .all_done);
+
+    initial begin
+        string init_f, out_f;
+        int first, fd, rc;
+        longint unsigned maxcycles, cyc, s0, s1, events;
+        if (!$value$plusargs("init=%s", init_f)) init_f = "tb_init.hex";
+        if (!$value$plusargs("out=%s", out_f)) out_f = "rtl_traj.txt";
+        first = 0;                                  // index of slot 0's stream, from tb_first.txt
+        fd = $fopen("tb_first.txt", "r");
+        if (fd != 0) begin rc = $fscanf(fd, "%d", first); $fclose(fd); end
+        if (!$value$plusargs("maxcycles=%d", maxcycles)) maxcycles = 64'd100000000;
+        for (int j = 0; j < M; j++) begin
+            cfg_c[j] = MC'(C_DEFAULT[j]);
+            cfg_ce[j] = 10'(CE_DEFAULT[j]);
+        end
+        for (int i = 0; i < N; i++) ld_x[i*CB +: CB] = CB'(X0[i]);
+        fd = $fopen(init_f, "r");
+        if (fd == 0) $fatal(1, "cannot open %s", init_f);
+        repeat (4) @(posedge clk);
+        for (int k = 0; k < K_SLOTS; k++) begin
+            rc = $fscanf(fd, "%h %h\n", s0, s1);
+            if (rc != 2) $fatal(1, "tb_init.hex: line %0d", k);
+            @(negedge clk);
+            ld_we = 1; ld_slot = 6'(k); ld_rng = {s1, s0};
+        end
+        @(negedge clk) ld_we = 0;
+        $fclose(fd);
+        repeat (4) @(posedge clk);
+        @(negedge clk) run = 1;
+        cyc = 0;
+        while (!all_done && cyc < maxcycles) begin
+            @(posedge clk);
+            cyc++;
+        end
+        @(negedge clk) run = 0;
+        repeat (80) @(posedge clk);
+        if (!all_done) $display("TIMEOUT after %0d cycles", cyc);
+        fd = $fopen(out_f, "w");
+        events = 0;
+        for (int k = 0; k < K_SLOTS; k++) begin
+            rd_slot = 6'(k);
+            #1;
+            $fwrite(fd, "%0d %0d %0d %0d %0d %0d %0d %0d %0d", first + k, rd_stats[39:0], rd_t, rd_stats[71:40],
+                    rd_stats[103:72], rd_stats[119:104], rd_stats[135:120], rd_absorbed, rd_stats[167:136]);
+            for (int i = 0; i < N; i++) $fwrite(fd, " %0d", rd_x[i*CB +: CB]);
+            $fwrite(fd, "\n");
+            events += rd_stats[39:0];
+        end
+        $fclose(fd);
+        $display("RESULT cycles=%0d events=%0d events_per_cycle=%f", cyc, events, real'(events) / real'(cyc));
+        $finish;
+    end
+endmodule
