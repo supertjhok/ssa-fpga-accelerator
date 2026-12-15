@@ -120,6 +120,29 @@ def package(m: CompiledModel, cfg: LaneConfig, T_end: float, slots: int, m_max: 
     return "\n".join(L) + "\n"
 
 
+# Prebuilt configurable sizes (reactions, species), cheapest first: stage2/README.md "Size set".
+SIZES = [(16, 16), (24, 16), (32, 16)]
+
+
+def pick_size(m_real: int, n_real: int) -> tuple[int, int]:
+    """The smallest prebuilt configurable size that holds the model."""
+    for mm, nn in SIZES:
+        if m_real <= mm and n_real <= nn:
+            return mm, nn
+    raise SystemExit(f"model has {m_real} reactions x {n_real} species: larger than every prebuilt size "
+                     f"{SIZES}; use a per-model build (no --configurable)")
+
+
+def parse_configurable(v: list[str] | None, m_real: int, n_real: int) -> tuple[int, int]:
+    if not v:
+        return 0, 0
+    if v == ["auto"]:
+        return pick_size(m_real, n_real)
+    if len(v) != 2:
+        raise SystemExit("--configurable takes M_MAX N_MAX, or auto")
+    return int(v[0]), int(v[1])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("net")
@@ -127,19 +150,22 @@ def main() -> int:
     ap.add_argument("outdir", type=Path)
     ap.add_argument("--slots", type=int, default=64)
     ap.add_argument("--count-bits", type=int, default=17)
-    ap.add_argument("--configurable", nargs=2, type=int, metavar=("M_MAX", "N_MAX"), default=(0, 0),
-                    help="build a configurable lane of M_MAX reactions and N_MAX species")
+    ap.add_argument("--configurable", nargs="+", metavar="M_MAX N_MAX | auto", default=None,
+                    help="build a configurable lane of M_MAX reactions and N_MAX species; "
+                         "auto picks the smallest prebuilt size in SIZES")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--first", type=int, default=0)
     a = ap.parse_args()
     cfg = LaneConfig(count_bits=a.count_bits)
     m = CompiledModel.from_net_file(a.net)
     a.outdir.mkdir(parents=True, exist_ok=True)
-    (a.outdir / "lane_model_pkg.sv").write_text(package(m, cfg, a.T, a.slots, *a.configurable))
+    size = parse_configurable(a.configurable, len(m.C), len(m.x0))
+    (a.outdir / "lane_model_pkg.sv").write_text(package(m, cfg, a.T, a.slots, *size))
     states = stream_states(a.seed, a.first + a.slots)[a.first:]
     (a.outdir / "tb_first.txt").write_text(f"{a.first}\n")
     (a.outdir / "tb_init.hex").write_text("".join(f"{s0:016x} {s1:016x}\n" for s0, s1 in states))
-    print(f"{m.name}: M={len(m.C)} N={len(m.x0)} slots={a.slots} -> {a.outdir}")
+    print(f"{m.name}: M={len(m.C)} N={len(m.x0)} slots={a.slots}"
+          f"{f' configurable {size[0]}x{size[1]}' if size[0] else ''} -> {a.outdir}")
     return 0
 
 

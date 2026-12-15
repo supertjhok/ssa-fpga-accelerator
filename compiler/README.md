@@ -8,6 +8,7 @@ now accepts an `.xml` or `.sbml` file wherever it took a BioNetGen `.net`.
 |---|---|
 | [sbml_import.py](sbml_import.py) | SBML (Level 2 or 3, via python-libsbml) → `ImportedModel`: species, initial counts, lane channels, slow-path reactions, model features (rules, events), a per-reaction report and warnings. `python compiler/sbml_import.py MODEL.xml` prints the report |
 | [sbml_export.py](sbml_export.py) | Writes a `.net` model as SBML, in the stochastic style (items, falling-factorial laws, as in DSMTS) or the deterministic style (moles, concentrations, mass-action laws, as BioNetGen and COPASI export) |
+| [copasi_check.py](copasi_check.py) | Checks against COPASI (below); needs `pip install python-copasi copasi-basico` |
 | [tests/test_sbml.py](tests/test_sbml.py) | `python -m pytest compiler/tests` (set `SSA_SLOW=1` for the four large networks, about 20 min) |
 
 Requires `pip install python-libsbml` (5.22 used) and sympy.
@@ -29,7 +30,7 @@ Requires `pip install python-libsbml` (5.22 used) and sympy.
   whose exponents equal the reactant stoichiometry (k·A² for 2A → …) is read as mass action,
   k·A(A−1)…. That is the form the modeller meant for the master equation. The importer warns, and
   `--literal` keeps the extra lower-order term as a second channel instead. COPASI's own reading
-  of such laws still has to be confirmed (see "Not yet checked").
+  of such laws agrees (see "Against COPASI").
 - **Constant and boundary species** fold into the rate constants.
 - **Nothing is refused.** Order-3 laws, laws with negative terms, rational laws (Michaelis–Menten,
   Hill), general expressions, explicit time dependence, rules, events and variable compartments
@@ -53,9 +54,32 @@ Requires `pip install python-libsbml` (5.22 used) and sympy.
   non-integer power, time-dependent, order-3 and signed laws.
 - **Speed:** about 1.3 ms per reaction (egfr_net, 3,749 reactions, 5 s).
 
+## Against COPASI (2026-12-15, COPASI 4.49.313 via python-copasi / basico)
+
+[copasi_check.py](copasi_check.py) `convention | reexport | stats`:
+
+- **COPASI's propensity convention, measured.** On 2A → 0 with A(0) = 10, where the readings give
+  exactly known, clearly different means, COPASI's direct method multiplies *every* law by
+  (A−1)/A per stoichiometry-2 substrate, whatever form the law is written in (20,000 trajectories:
+  within 0.7 σ of that reading, 10–30 σ from the literal ones). So:
+  - deterministic-form laws (k·A², k·[A]²·V, what COPASI and BioNetGen export): COPASI and this
+    importer agree — both give mass action k·A(A−1);
+  - laws already written for counts (DSMTS-style k·P·(P−1)/2): COPASI computes k·(P−1)²/2, this
+    importer the law as written, which is what DSMTS defines. On DSMTS 003 at T = 10, COPASI's P
+    mean is 52.54 ± 0.04, an independent SSA gives 52.57 for COPASI's reading and 52.21 for the
+    DSMTS one, and the lane gives 52.22.
+  - `--convention copasi` reproduces COPASI's reading when wanted (such laws usually gain
+    negative terms and go to the slow path).
+- **Re-export:** all 14 benchmark models, written by us in both styles, loaded by COPASI and
+  written back by COPASI (SBML L2V4, its own unit definitions), import to tables identical to the
+  `.net` (relative error ≤ 2 × 10⁻¹⁵).
+- **Statistics:** COPASI direct-method ensembles (4,000; 20,000 for the two closest cases) vs
+  the stage-1 C lane (200,000–400,000) from the same SBML file, means and variances of every
+  species: dimerisation, two-stage, telegraph, birth–death, multistate, Vilar, DSMTS 004 all
+  |z| ≤ 1.9 (28 species, 56 tests). DSMTS 003 differs, by the convention above.
+
 ## Not yet checked
 
-- Agreement with COPASI and BioNetGen on the same files: exports from BioNetGen (`writeSBML`) and
-  COPASI's stochastic results. Neither tool is installed here.
+- BioNetGen's own SBML export (`writeSBML`); BioNetGen is not installed.
 - The full DSMTS suite (about 40 models with published means and variances); only 4 are local.
 - SED-ML input, and output files (HDF5 or CSV time courses), which need the lane's output grid.

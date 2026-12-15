@@ -172,9 +172,27 @@ shell. Events/s at 200 MHz. For comparison, the best GPU does 1.8 × 10⁹ event
 - A middle course: a few configurable sizes (for example 16 × 8, 24 × 12, 32 × 16) as prebuilt
   bitstreams, with the planner picking the smallest that fits.
 
+## Size set (2026-12-15)
+
+Decision: a few prebuilt configurable sizes, plus per-model builds as a fast mode.
+`gen_model.py` / `sim.py --configurable auto` pick the smallest size in `gen_model.SIZES` that holds
+the model; a model larger than all of them needs a per-model build (or, later, a Design B lane).
+
+| Size (reactions × species) | WNS at 200 MHz | LUT | DSP | BRAM | Dynamic power | Lanes (LUT-bound) | Events/s | nJ/event |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 × 16 | +0.42 ns | 18.0 k | 53 | 19.5 | 1.51 W | 10 | 2.0 × 10⁹ | 7.6 |
+| 24 × 16 | +0.28 ns | 24.8 k | 69 | 19.5 | 1.98 W | 7 | 1.4 × 10⁹ | 9.9 |
+| 32 × 16 | +0.28 ns | 32.8 k | 85 | 6.5 | 2.27 W | 5 | 1.0 × 10⁹ | 11.4 |
+
+- **Species are nearly free** (24 × 12 was 25.5 k LUT, 24 × 16 24.8 k: inside Vivado's run-to-run
+  spread), so every size takes 16 species; reactions set the cost, about 0.9 k LUT each.
+- Vilar (16 reactions) fits 16 × 16; multistate (18) takes 24 × 16. Bit-exact at the auto-picked
+  sizes: dimerisation, DSMTS 003 (SBML), Vilar, multistate.
+- Each size is one bitstream per board, built once; a new model needs only its tables.
+
 ## Next
 
-1. Decide per-model vs configurable vs a set of configurable sizes ([docs/model_interface.md](../docs/model_interface.md) §8).
+1. Multi-lane top for the size set: loader for the tables, readout, per-lane model selection.
 2. Stage 3: lanes behind the FDFD shell. Command FSM, slot refill, output path, ARM-side control,
    board power measurement. This is the step the energy claim needs.
 3. A multi-lane top: 14 multistate lanes, or 16 Vilar, sharing configuration and a readout

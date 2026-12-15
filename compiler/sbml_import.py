@@ -15,12 +15,17 @@ Classification of a(n), per reaction:
   - exception, the deterministic form: a single monomial a * prod n_i^e_i whose exponents equal the
     reactant stoichiometry (k*A^2 for 2A -> ...) is read as mass action, a * prod n_i(n_i-1)..., the
     form the modeller meant for the chemical master equation. Warned; --literal turns it off;
+  - --convention copasi instead reproduces COPASI's stochastic methods (measured with
+    compiler/copasi_check.py): every law, whatever its form, is multiplied by
+    prod_i (n_i-1)...(n_i-m_i+1) / n_i^(m_i-1) for a substrate of stoichiometry m_i. That agrees
+    with the default on k*A^2 but reads a DSMTS-style k*A*(A-1) as k*(A-1)^2;
   - everything else is kept, classified and handed to the slow path (ARM): order 3+, polynomials
     with negative terms, rational laws (Michaelis-Menten, Hill), general expressions, explicit time
     dependence, rules and events. Nothing is refused; the report says where each reaction goes.
 
 Usage:
-    python compiler/sbml_import.py MODEL.xml [--substance-units item|mole|declared] [--literal]
+    python compiler/sbml_import.py MODEL.xml [--substance-units item|mole|declared]
+                                             [--literal | --convention default|literal|copasi]
                                              [--json OUT.json]
 """
 from __future__ import annotations
@@ -259,7 +264,16 @@ def _falling_terms(poly: sp.Poly) -> dict[tuple[int, ...], float]:
 
 
 # ---- the importer -----------------------------------------------------------------------------
-def import_sbml(path: str | Path, substance_units: str = "declared", literal: bool = False) -> ImportedModel:
+CONVENTIONS = ("default", "literal", "copasi")
+
+
+def import_sbml(path: str | Path, substance_units: str = "declared", literal: bool = False,
+                convention: str = "default") -> ImportedModel:
+    if convention not in CONVENTIONS:
+        raise ValueError(f"convention must be one of {CONVENTIONS}")
+    if literal:
+        convention = "literal"
+    literal = convention != "default"
     doc = libsbml.readSBMLFromFile(str(path))
     errs = [doc.getError(i) for i in range(doc.getNumErrors())
             if doc.getError(i).getSeverity() >= libsbml.LIBSBML_SEV_ERROR]
@@ -386,7 +400,16 @@ def import_sbml(path: str | Path, substance_units: str = "declared", literal: bo
             slow.append(SlowReaction(rid, "unsupported math", libsbml.formulaToL3String(kl.getMath()), net))
             report.append(ReactionReport(rid, "unsupported math", "ARM", 0, str(e)))
             continue
-        a = sp.nsimplify(sp.expand(law * sp.Float(F, 17)), rational=False) if False else sp.expand(law * sp.Float(F, 17))
+        a = sp.expand(law * sp.Float(F, 17))
+        if convention == "copasi" and stoich_ok:
+            # COPASI: law x prod (n-1)...(n-m+1)/n^(m-1) per substrate of multiplicity m
+            corr = sp.Integer(1)
+            for sid, m_ in react_st.items():
+                if m_ >= 2 and sid in index:
+                    n_ = syms[index[sid]]
+                    corr *= sp.Mul(*[(n_ - j) / n_ for j in range(1, m_)])
+            if corr != 1:
+                a = sp.expand(sp.cancel(a * corr))
         kind, engine, note = None, "lane", ""
         if not stoich_ok:
             kind, engine = "variable or non-integer stoichiometry", "ARM"
@@ -481,9 +504,12 @@ def main() -> int:
     ap.add_argument("sbml")
     ap.add_argument("--substance-units", choices=("declared", "item", "mole"), default="declared")
     ap.add_argument("--literal", action="store_true", help="take deterministic-form laws literally")
+    ap.add_argument("--convention", choices=CONVENTIONS, default="default",
+                    help="how a law maps to a propensity: default (literal, k*A^2 as mass action), "
+                         "literal, or copasi (COPASI's multiplicity correction on every law)")
     ap.add_argument("--json", type=Path)
     a = ap.parse_args()
-    im = import_sbml(a.sbml, a.substance_units, a.literal)
+    im = import_sbml(a.sbml, a.substance_units, a.literal, a.convention)
     print(im.summary())
     if a.json:
         a.json.write_text(json.dumps(im.to_json(), indent=1))

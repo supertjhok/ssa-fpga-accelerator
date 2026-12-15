@@ -147,3 +147,36 @@ def test_slow_path_classified(tmp_path, formula, kind):
     assert im.report[0].engine == "ARM"
     with pytest.raises(ValueError):
         im.lane_network()
+
+
+@pytest.mark.parametrize("law, conv, want", [
+    ("k * A^2", "default", {(2,): 1.0}),            # c for pattern {A: 2}: k * 2!
+    ("k * A^2", "copasi", {(2,): 1.0}),             # COPASI: A^2 * (A-1)/A = A(A-1)
+    ("k * A * (A - 1)", "default", {(2,): 1.0}),
+    ("k * A * (A - 1)", "copasi", {(2,): 1.0, (1,): -0.5, (0,): 0.5}),   # k (A-1)^2: slow path
+])
+def test_conventions(law, conv, want, tmp_path):
+    f = tmp_path / "dd.xml"
+    f.write_text(_dimer_decay(law))
+    im = import_sbml(f, convention=conv)
+    if any(v < 0 for v in want.values()):
+        assert not im.lane_ready and im.slow[0].kind == "polynomial with negative terms"
+    else:
+        assert [(tuple(c.reactants.values()), round(c.c, 12)) for c in im.channels] == [((2,), 1.0)]
+
+
+def _dimer_decay(law):
+    sys.path.insert(0, str(ROOT / "compiler"))
+    import libsbml
+    mathml = libsbml.writeMathMLToString(libsbml.parseL3Formula(law))
+    mathml = mathml[mathml.index("<math"):]
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2">
+ <model id="dd" substanceUnits="item" timeUnits="second" extentUnits="item">
+  <listOfCompartments><compartment id="c" size="1" constant="true" spatialDimensions="3"/></listOfCompartments>
+  <listOfSpecies><species id="A" compartment="c" initialAmount="10" hasOnlySubstanceUnits="true" boundaryCondition="false" constant="false"/></listOfSpecies>
+  <listOfParameters><parameter id="k" value="0.5" constant="true"/></listOfParameters>
+  <listOfReactions><reaction id="R" reversible="false"><listOfReactants><speciesReference species="A" stoichiometry="2" constant="true"/></listOfReactants>
+   <kineticLaw>{mathml}</kineticLaw></reaction></listOfReactions>
+ </model>
+</sbml>"""

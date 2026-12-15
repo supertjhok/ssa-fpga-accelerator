@@ -237,6 +237,10 @@ so, the 32 × 16 configurable array beats the GPU's 25–40 nJ/event. Options:
 - a few prebuilt configurable sizes, with per-model builds as a fast mode for long studies (my
   suggestion).
 
+**Decided 2026-12-15:** a set of prebuilt configurable sizes (16 × 16, 24 × 16, 32 × 16; 10, 7
+and 5 lanes), the planner picking the smallest that fits, with per-model builds as a fast mode.
+See stage2/README.md "Size set".
+
 ## 9. Suggested order of work
 
 1. **SBML importer to today's model IR** (done 2026-12-15, [compiler/](../compiler)) (mass-action only at first, everything else classified
