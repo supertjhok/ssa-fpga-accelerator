@@ -13,6 +13,8 @@ fractional bits), and a xoroshiro128** state. One event, exactly as computed her
  2. Shared exponent. E = max_j (bitlen(P_j) + ce_j) over P_j > 0. Each A_j is P_j * 2^(W - E + ce_j),
     truncated (floor). So 0 <= A_j < 2^W, a_j ~= A_j * 2^(E - W), and A0 = sum_j A_j < M * 2^W.
     E is recomputed every event, so it can rise and fall (the lesson of FDFD_PE's stall).
+    Guard: with Emin the smallest bitlen(P_j) + ce_j over P_j > 0, an event with E - Emin > W - 20
+    counts in gap_exceeded: some propensity kept fewer than 20 bits (relative error > 2^-20).
  3. Waiting time.
     - r1 = next64(). U = (r1 >> 11) + 1, in [1, 2^53]. L = -ln(U / 2^53) from the NegLog unit
       (FL fractional bits).
@@ -132,6 +134,7 @@ class TrajStats:
     negative: int = 0
     absorbed: bool = False
     t_final: int = 0            # time (integer, Ft fraction bits) of the last event
+    gap_exceeded: int = 0       # events where a nonzero propensity kept < 20 bits (E - Emin > W - 20)
 
 
 def simulate(model: CompiledModel, cfg: LaneConfig, stream: Stream, T_end: float,
@@ -148,14 +151,17 @@ def simulate(model: CompiledModel, cfg: LaneConfig, stream: Stream, T_end: float
     while max_events is None or st.events < max_events:
         # 1. propensities
         P = [model.C[j] * round_sig(_h(model.reac[j], x), cfg.Hm) for j in range(M)]
-        E = None
+        E = Emin = None
         for j in range(M):
             if P[j] > 0:
                 e = P[j].bit_length() + model.ce[j]
                 E = e if E is None or e > E else E
+                Emin = e if Emin is None or e < Emin else Emin
         if E is None:
             st.absorbed = True
             break
+        if E - Emin > cfg.W - 20:
+            st.gap_exceeded += 1
         # 2. shared exponent
         A = []
         for j in range(M):

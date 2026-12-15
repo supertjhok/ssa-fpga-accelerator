@@ -25,10 +25,10 @@ CASES = [
 
 
 @pytest.mark.skipif(not EXE.exists(), reason="build stage1/c/lane_a.exe first")
-@pytest.mark.parametrize("hm,wsel,wtau", [(0, 0, 0), (8, 20, 16)])
+@pytest.mark.parametrize("w,hm,wsel,wtau", [(48, 0, 0, 0), (24, 8, 20, 16)])
 @pytest.mark.parametrize("net,T,n", CASES, ids=[c[0].stem for c in CASES])
-def test_c_matches_python(tmp_path, net, T, n, hm, wsel, wtau):
-    cfg = LaneConfig(Hm=hm, Wsel=wsel, Wtau=wtau)
+def test_c_matches_python(tmp_path, net, T, n, w, hm, wsel, wtau):
+    cfg = LaneConfig(W=w, Hm=hm, Wsel=wsel, Wtau=wtau)
     m = CompiledModel.from_net_file(net)
     f = tmp_path / "model.txt"
     f.write_text(export_text(m, cfg, T))
@@ -40,6 +40,8 @@ def test_c_matches_python(tmp_path, net, T, n, hm, wsel, wtau):
     for i in range(n):
         st = stats[i]
         want = [first + i, st.events, st.t_final, st.stalls, st.truncated_to_zero, st.negative,
-                st.count_overflow, int(st.absorbed), *finals[i]]
+                st.count_overflow, int(st.absorbed), st.gap_exceeded, *finals[i]]
         got = [int(v) for v in out[i].split()]
         assert got == want, f"trajectory {first + i}"
+    if w == 24 and "multistate" in str(net):
+        assert sum(st.gap_exceeded for st in stats) > 0   # the guard does fire at a narrow W

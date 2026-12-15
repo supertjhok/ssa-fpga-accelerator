@@ -7,7 +7,7 @@
  *
  * Usage:
  *   lane_a MODEL.txt SEED FIRST NTRAJ MODE [THREADS]
- *     MODE traj    : one line per trajectory: index events t_final stalls trunc0 neg ovf absorbed x...
+ *     MODE traj    : one line per trajectory: index events t_final stalls trunc0 neg ovf absorbed gapx x...
  *     MODE moments : JSON with per-species mean, variance, 4th central moment and totals
  * Build: gcc -O2 -fopenmp -o lane_a.exe lane_a.c
  */
@@ -173,6 +173,7 @@ typedef struct {
     int absorbed;
     int64_t maxcount;   /* largest species count reached (summary only) */
     int maxgap;         /* max over events of (largest - smallest) nonzero propensity binade */
+    int64_t gapx;       /* events with a nonzero propensity below 20 kept bits: E - Emin > W - 20 */
 } Stats;
 
 static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uint64_t *A) {
@@ -204,6 +205,7 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
         }
         if (!haveE) { st->absorbed = 1; break; }
         if (E - Emin > st->maxgap) st->maxgap = E - Emin;
+        if (E - Emin > m->W - 20) st->gapx++;
         uint64_t A0 = 0;
         for (int j = 0; j < M; ++j) {
             if (!P[j]) { A[j] = 0; continue; }
@@ -289,24 +291,26 @@ int main(int argc, char **argv) {
     if (traj_mode) {
         for (long i = 0; i < ntraj; ++i) {
             Stats *s = &S[i];
-            printf("%ld %lld %lld %lld %lld %lld %lld %d", first + i, (long long)s->events, (long long)s->t_final,
-                   (long long)s->stalls, (long long)s->trunc0, (long long)s->neg, (long long)s->ovf, s->absorbed);
+            printf("%ld %lld %lld %lld %lld %lld %lld %d %lld", first + i, (long long)s->events, (long long)s->t_final,
+                   (long long)s->stalls, (long long)s->trunc0, (long long)s->neg, (long long)s->ovf, s->absorbed,
+                   (long long)s->gapx);
             for (int q = 0; q < m.N; ++q) printf(" %lld", (long long)X[(size_t)i * m.N + q]);
             printf("\n");
         }
         return 0;
     }
-    long long ev = 0, stalls = 0, trunc0 = 0, neg = 0, ovf = 0, maxcount = 0;
+    long long ev = 0, stalls = 0, trunc0 = 0, neg = 0, ovf = 0, maxcount = 0, gapx = 0;
     int maxgap = 0;
     for (long i = 0; i < ntraj; ++i) {
         ev += S[i].events; stalls += S[i].stalls; trunc0 += S[i].trunc0; neg += S[i].neg; ovf += S[i].ovf;
         if (S[i].maxcount > maxcount) maxcount = S[i].maxcount;
         if (S[i].maxgap > maxgap) maxgap = S[i].maxgap;
+        gapx += S[i].gapx;
     }
     printf("{\"engine\":\"lane_a_c\",\"trajectories\":%ld,\"events\":%lld,\"sim_wall_s\":%.4f,\"events_per_s\":%.6g,"
            "\"stalls\":%lld,\"truncated_to_zero\":%lld,\"negative\":%lld,\"overflow\":%lld,"
-           "\"max_count\":%lld,\"max_gap_binades\":%d,\"mean\":[",
-           ntraj, ev, wall, ev / wall, stalls, trunc0, neg, ovf, maxcount, maxgap);
+           "\"max_count\":%lld,\"max_gap_binades\":%d,\"gap_exceeded\":%lld,\"mean\":[",
+           ntraj, ev, wall, ev / wall, stalls, trunc0, neg, ovf, maxcount, maxgap, gapx);
     int ns = m.N < 256 ? m.N : 256;
     double *mu = calloc(ns, sizeof(double));
     for (int q = 0; q < ns; ++q) {

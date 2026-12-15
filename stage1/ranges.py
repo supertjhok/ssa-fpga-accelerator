@@ -54,7 +54,7 @@ def main() -> int:
         finally:
             os.remove(path)
         keep = {k: r[k] for k in ("trajectories", "events", "events_per_s", "max_count", "max_gap_binades",
-                                  "truncated_to_zero", "overflow", "negative", "stalls")}
+                                  "truncated_to_zero", "overflow", "negative", "stalls", "gap_exceeded")}
         keep["count_bits_needed"] = int(r["max_count"]).bit_length()
         keep["T"] = T
         out[net.stem] = keep
