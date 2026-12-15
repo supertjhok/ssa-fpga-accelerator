@@ -92,6 +92,9 @@ def main() -> int:
     a = ap.parse_args()
     exact = json.loads((TESTS / "exact.json").read_text())
     configs = [("reference", dict(REFERENCE))]
+    rec = dict(W=32, Mc=17, Hm=24, Wsel=32, Wtau=24, nl_k=8, nl_deg=2, rc_k=8, rc_deg=2)
+    if not a.only or a.only in "recommended":
+        configs.append(("recommended", rec))
     for key, v in SWEEP:
         name = f"{key}={v}"
         if a.only and a.only not in name:

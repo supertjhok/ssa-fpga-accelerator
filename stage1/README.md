@@ -79,7 +79,7 @@ Whether the trimmed formats are statistically invisible is what precision.py mea
 
 **Validation at full size passes.** At the reference formats, all 7 exact-answer models pass with
 max |z| ≤ 2.2 over means and variances, with K = 20,000 trajectories each and about 10¹⁰ events in
-total ([results/precision.md](results/precision.md)). The large-count models resolve a mean to
+total ([results/precision_sweep.md](results/precision_sweep.md)). The large-count models resolve a mean to
 about 2 × 10⁻⁵ relative.
 
 **But the stationary test is weak.** It only catches errors of about 10⁻³ or larger:
@@ -134,12 +134,16 @@ Worst state-dependent |d| is 6 × 10⁻⁸ (from `Wtau`); the fixed rate-constan
 The cost is 47 DSP per lane for multistate and 37 for Vilar, i.e. 15 and 19 lanes in 720 DSPs
 (18 and 21 with 17-bit counts).
 
+**The recommended formats are now the `LaneConfig` defaults and are validated.**
+- At those defaults, C = Python still holds trajectory by trajectory, and all 7 exact-answer models
+  pass at K = 20,000 (max |z| 2.2; [results/precision.md](results/precision.md)).
+- Paired event counts move by at most 2.7 × 10⁻⁶ relative. That is two_stage, where Mc = 17 changes
+  the jump chain and the paths diverge.
+
 ## Next
 
-1. Set the recommended formats as the `LaneConfig` defaults and rerun validation and the C = Python
-   tests on them.
-2. Measure each benchmark model's propensity dynamic range and count ranges, so count width and
+1. Measure each benchmark model's propensity dynamic range and count ranges, so count width and
    W are checked per model, not assumed.
-3. A time-dependent exact test, e.g. birth–death relaxing from 0, whose mean
+2. A time-dependent exact test, e.g. birth–death relaxing from 0, whose mean
    100(1 − e^(−0.1 t)) is sensitive to waiting-time errors.
 4. Then stage 2: one lane in RTL, out-of-context synthesis, XSIM against `lane_a.exe` traces.
