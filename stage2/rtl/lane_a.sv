@@ -12,6 +12,13 @@
 // this slot's own write-back, which comes after both reads, changes its state. The late read ports
 // also serve the readout, so each slot memory has at most two read ports.
 //
+// Two builds from one source (package flag CONFIG):
+//   CONFIG = 0: per-model lane; reaction structure and stoichiometry are elaboration constants.
+//   CONFIG = 1: configurable lane for up to M reactions and N species; each reaction's type and
+//               reactant species come from cfg_rt/cfg_ra/cfg_rb, the stoichiometry from a table
+//               loaded through ld_d*. Unused reactions have C = 0 (propensity zero), unused
+//               species count zero. A new network then needs no new bitstream.
+//
 // Every pipeline stage is one short step (one adder, one compare-select, one mux level, one
 // multiplier stage); no stage chains several of them.
 `default_nettype none
@@ -24,6 +31,9 @@ module lane_a
     // rate constants (mantissa C_j, MC bits, top bit set; exponent ce_j) and time format
     input  wire  [MC-1:0]    cfg_c  [M],
     input  wire  signed [9:0] cfg_ce [M],
+    input  wire  [1:0]       cfg_rt [M],       // CONFIG = 1 only: 0 order-0, 1 x, 2 x*y, 3 x(x-1)/2
+    input  wire  [7:0]       cfg_ra [M],       //   reactant species
+    input  wire  [7:0]       cfg_rb [M],
     input  wire  [6:0]       cfg_ft,
     input  wire  [63:0]      cfg_tint,
     // slot load (only while the pipeline is empty): counts, RNG state {s1, s0}; clears t, stats
@@ -31,6 +41,10 @@ module lane_a
     input  wire  [5:0]       ld_slot,
     input  wire  [N*CB-1:0]  ld_x,
     input  wire  [127:0]     ld_rng,
+    // CONFIG = 1 only: stoichiometry table, one reaction (N signed bytes) per write
+    input  wire              ld_dwe,
+    input  wire  [7:0]       ld_daddr,
+    input  wire  [N*8-1:0]   ld_ddata,
     // slot readout (only while the pipeline is empty): registered, valid one cycle after rd_slot
     input  wire  [5:0]       rd_slot,
     output logic [N*CB-1:0]  rd_x,
@@ -61,7 +75,7 @@ module lane_a
     localparam int T_NLP = T_UX + SP;         // ln1p polynomial
     localparam int T_L   = T_NLP + 2;
     localparam int T_LM  = T_L + RL;          // L rounded to 24 bits
-    localparam int T_OP  = 2;                 // count-product operands
+    localparam int T_OP  = CONFIG ? 3 : 2;    // count-product operands (CONFIG: one more stage to select them)
     localparam int T_HP  = T_OP + LM;         // count product
     localparam int T_H   = T_HP + 1;          // h_j
     localparam int T_HM  = T_H + RL;          // h_j rounded
@@ -85,7 +99,7 @@ module lane_a
     localparam int T_D   = T_RM + 1;          // total time shift
     localparam int T_PR  = T_RM + LM;         // L * R
     localparam int T_BL  = T_PR + 1;
-    localparam int T_TAU = T_BL + 1;          // tau, big
+    localparam int T_TAU = T_BL + 2;          // tau, big (shift, then round)
     localparam int T_SUM = T_TAU + 1;         // t + tau
     localparam int T_BRK = T_SUM + 1;         // break decision, new counts, new RNG
     localparam int T_WB  = T_BRK;             // write-back at the end of this cycle
@@ -174,10 +188,57 @@ module lane_a
     // Specialised per reaction type at elaboration: order 0 needs no multiplier, order 1 uses the
     // count itself (CB <= 24 bits, so rounding leaves it unchanged), order 2 forms the count
     // product on one DSP and rounds it.
-    logic [N*CB-1:0] x_hm;
-    dly #(.W(N*CB), .N(T_HM - T_RD)) d_xhm (.clk(clk), .d(x1), .q(x_hm));   // order-1 operands
     logic [PW-1:0] Pv  [M];
     logic [6:0]    s_p [M];
+    if (CONFIG) begin : g_cfg
+        // every reaction gets the order-2 datapath; its type and operands are run-time inputs
+        localparam int SB = (N > 1) ? $clog2(N) : 1;
+        logic [CB-1:0] xs [N];
+        for (genvar i = 0; i < N; i++) begin : g_xs
+            assign xs[i] = x1[i*CB +: CB];
+        end
+        for (genvar j = 0; j < M; j++) begin : g_prop
+            logic [CB-1:0] xa, xb; logic [1:0] rt_a;
+            always_ff @(posedge clk) begin                     // T_OP - 1: select the operands
+                xa <= xs[cfg_ra[j][SB-1:0]];
+                xb <= xs[cfg_rb[j][SB-1:0]];
+                rt_a <= cfg_rt[j];
+            end
+            logic signed [CB:0] opa, opb; logic [1:0] rt_b;
+            always_ff @(posedge clk) begin                     // T_OP: form them
+                opa <= (rt_a == 0) ? (CB+1)'(1) : $signed({1'b0, xa});
+                case (rt_a)
+                    0, 1: opb <= (CB+1)'(1);
+                    2:    opb <= $signed({1'b0, xb});
+                    default: opb <= $signed({1'b0, xa}) - 1;
+                endcase
+                rt_b <= rt_a;
+            end
+            logic [1:0] rt_h;
+            dly #(.W(2), .N(T_HP - T_OP)) d_rt (.clk(clk), .d(rt_b), .q(rt_h));
+            logic signed [2*CB+1:0] hp;
+            mulp #(.A(CB + 1), .B(CB + 1), .STAGES(LM)) u_h (.clk(clk), .a(opa), .b(opb), .p(hp));
+            logic [HW-1:0] h;
+            always_ff @(posedge clk) h <= (rt_h == 3) ? HW'(hp >>> 1) : HW'(hp);
+            logic [23:0] hm; logic [6:0] hs;
+            if (HW > 24) begin : g_round
+                round_sig24 #(.IW(HW)) u_rh (.clk(clk), .v(h), .m(hm), .s(hs));
+            end else begin : g_exact
+                dly #(.W(24), .N(RL)) d_h (.clk(clk), .d(24'(h)), .q(hm));
+                assign hs = 7'd0;
+            end
+            logic signed [MC+25:0] p;
+            mulp #(.A(MC + 1), .B(25), .STAGES(LM)) u_p (.clk(clk), .a($signed({1'b0, cfg_c[j]})),
+                .b($signed({1'b0, hm})), .p(p));
+            assign Pv[j] = p[PW-1:0];
+            dly #(.W(7), .N(T_P - T_HM)) d_s (.clk(clk), .d(hs), .q(s_p[j]));
+        end
+    end else begin : g_fixed
+    // Specialised per reaction type at elaboration: order 0 needs no multiplier, order 1 uses the
+    // count itself (CB <= 24 bits, so rounding leaves it unchanged), order 2 forms the count
+    // product on one DSP and rounds it.
+    logic [N*CB-1:0] x_hm;
+    dly #(.W(N*CB), .N(T_HM - T_RD)) d_xhm (.clk(clk), .d(x1), .q(x_hm));   // order-1 operands
     for (genvar j = 0; j < M; j++) begin : g_prop
         if (RT[j] == 0) begin : g_o0
             logic [PW-1:0] p_r;
@@ -214,6 +275,7 @@ module lane_a
             assign Pv[j] = p[PW-1:0];
             dly #(.W(7), .N(T_P - T_HM)) d_s (.clk(clk), .d(hs), .q(s_p[j]));
         end
+    end
     end
 
     // e_j = bitlen(P_j) + s_j + ce_j; E = max, Emin = min over P_j > 0
@@ -384,22 +446,31 @@ module lane_a
     logic signed [13:0] dsum, dsum_d;
     always_ff @(posedge clk) dsum <= 14'(sL_d) + 14'(sR) + 14'(sht_d);
     dly #(.W(14), .N(T_PR - T_D)) d_d (.clk(clk), .d(dsum), .q(dsum_d));
+    // shift amounts and their cases prepared here, so the next stage is register -> shifter only
     logic [47:0] prod; logic [6:0] blp; logic signed [13:0] dd;
+    logic [5:0] shl, shr; logic neg_d, zl_d;
     always_ff @(posedge clk) begin
+        automatic int s = (-dsum_d > 49) ? 49 : int'(-dsum_d);
         prod <= lr[47:0];
         blp <= 7'(bitlen64({16'b0, lr[47:0]}));   // unsigned: a size cast of signed lr would sign-extend
         dd <= dsum_d;
+        neg_d <= (dsum_d < 0);
+        zl_d <= (dsum_d > 63);                    // left shift out of range: tau = 0
+        shl <= dsum_d[5:0];
+        shr <= 6'(s - 1);                         // used only when dsum_d < 0, so s >= 1
+    end
+    // two stages: the shift, then (right shifts only) the rounding increment
+    logic [63:0] tl, tr; logic neg_t, big_t;
+    always_ff @(posedge clk) begin
+        neg_t <= neg_d;
+        big_t <= !neg_d && (prod != 0) && (14'(blp) + dd >= 14'sd63);
+        tl <= (neg_d || zl_d) ? 64'd0 : (64'(prod) << shl);
+        tr <= neg_d ? (64'(prod) >> shr) : 64'd0;
     end
     logic [63:0] tau; logic big;
     always_ff @(posedge clk) begin
-        if (dd >= 0) begin
-            big <= (prod != 0) && (14'(blp) + dd >= 14'sd63);
-            tau <= (dd > 63) ? 64'd0 : (64'(prod) << dd);
-        end else begin
-            automatic int s = (-dd > 49) ? 49 : int'(-dd);
-            big <= 1'b0;
-            tau <= ((64'(prod) >> (s - 1)) + 64'd1) >> 1;
-        end
+        big <= big_t;
+        tau <= neg_t ? (tr + 64'd1) >> 1 : tl;
     end
 
     // ---- end of the event: time, break decision, counts, RNG; write-back -------------------------
@@ -415,11 +486,14 @@ module lane_a
     logic [N*CB-1:0] x_rd;
     logic [127:0]    rng_rd;
     logic [167:0]    st_rd;
+    logic            done_wb;
     always_ff @(posedge clk) begin
         t_rd <= t_mem[v_t ? slot_t : rd_slot];                // valid at T_TAU
         x_rd <= x_mem[v_x ? slot_x : rd_slot];                // valid at T_SUM
         rng_rd <= rng_mem[slot_x];
         st_rd <= st_mem[v_st ? slot_st : rd_slot];            // valid at T_BRK
+        done_wb <= done[slot_st];                             // safe a cycle early: only this slot's
+                                                              // own write-back changes it
         rd_done <= done[rd_slot];
         rd_absorbed <= absorbed_f[rd_slot];
     end
@@ -435,6 +509,25 @@ module lane_a
     end
     logic [7:0] mu_d;
     dly #(.W(8), .N(T_SUM - T_MU)) d_mu (.clk(clk), .d(mu), .q(mu_d));
+    // stoichiometry of the selected reaction, valid at T_SUM: a constant table, or (CONFIG) a
+    // loaded table read two cycles earlier
+    logic signed [7:0] dlt [N];
+    if (CONFIG) begin : g_dcfg
+        logic [N*8-1:0] dmem [M];
+        logic [7:0] mu_e;
+        logic [N*8-1:0] d_rd0, d_rd;
+        dly #(.W(8), .N(T_SUM - 2 - T_MU)) d_mue (.clk(clk), .d(mu), .q(mu_e));
+        always_ff @(posedge clk) begin                         // read, then a register: the table
+            if (ld_dwe) dmem[ld_daddr] <= ld_ddata;            // may sit in BRAM, whose clock-to-out
+            d_rd0 <= dmem[mu_e];                               // would otherwise share a cycle with
+            d_rd <= d_rd0;                                     // the count update
+        end
+        for (genvar i = 0; i < N; i++) begin : g_d
+            assign dlt[i] = d_rd[i*8 +: 8];
+        end
+    end else begin : g_dfix
+        always_comb for (int i = 0; i < N; i++) dlt[i] = 8'(DELTA[int'(mu_d) * N + i]);
+    end
     logic brk, stall_b;
     logic [63:0] t_new;
     logic [N*CB-1:0] x_new;
@@ -446,7 +539,7 @@ module lane_a
         stall_b <= stall_s;
         t_new <= tsum;
         for (int i = 0; i < N; i++) begin
-            automatic logic signed [CB+1:0] v = $signed({2'b00, x_rd[i*CB +: CB]}) + (CB+2)'(DELTA[int'(mu_d) * N + i]);
+            automatic logic signed [CB+1:0] v = $signed({2'b00, x_rd[i*CB +: CB]}) + (CB+2)'(dlt[i]);
             x_new[i*CB +: CB] <= v[CB-1:0];
             if (v < 0) nn++;
             if (v > $signed((CB+2)'((1 << CB) - 1))) no++;
@@ -468,7 +561,7 @@ module lane_a
             st_mem[ld_slot] <= 0;
             done[ld_slot] <= 1'b0;
             absorbed_f[ld_slot] <= 1'b0;
-        end else if (v_wb && !done[slot_wb]) begin
+        end else if (v_wb && !done_wb) begin
             automatic logic [39:0] ev = st_rd[39:0];
             automatic logic [31:0] stl = st_rd[71:40], tr0 = st_rd[103:72], gx = st_rd[167:136];
             automatic logic [15:0] ng = st_rd[119:104], ov = st_rd[135:120];

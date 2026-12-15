@@ -122,10 +122,61 @@ LUTRAM primitive, so it costs nothing.
 The delay lines could move to BRAM, about 900 LUTs per lane for about 14 BRAM tiles, if LUTs
 become binding again.
 
+## Configurable lane (2026-12-15)
+
+`gen_model.py --configurable M_MAX N_MAX` (also `sim.py`) builds the same RTL with `CONFIG = 1`:
+- each reaction's type and reactant species are run-time inputs (`cfg_rt`, `cfg_ra`, `cfg_rb`);
+- the stoichiometry is a table loaded through `ld_dwe` / `ld_daddr` / `ld_ddata`;
+- a model with fewer reactions or species is padded: zero rate constants, zero counts.
+
+A new network then needs only new tables, not a new bitstream. Every reaction gets the order-2
+datapath, plus a pipelined species selector for each operand.
+
+**Bit-exact:** 10 models in both builds (per-model and configurable 24 × 12), 3.18 × 10⁶ events,
+every field identical. The 10 include two SBML files (DSMTS 003 and 004) imported by
+[compiler/](../compiler).
+
+**Placed and routed at 200 MHz, final RTL (all four from the same source):**
+
+| Lane | WNS | LUT | DSP | BRAM | FF | Dynamic power (vectorless) | Lanes on XC7Z045 | Events/s | nJ/event (dynamic) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| per-model, multistate (18 × 9) | +0.39 ns | 14,519 | 46 | 4.5 | 11,393 | 1.09 W | 13 | 2.6 × 10⁹ | 5.4 |
+| per-model, Vilar (16 × 9) | +0.31 ns | 11,625 | 40 | 17.5 | 9,556 | 1.11 W | 16 | 3.2 × 10⁹ | 5.6 |
+| configurable 24 × 12 | +0.22 ns | 25,527 | 69 | 6 | 18,161 | 1.77 W | 7 | 1.4 × 10⁹ | 8.9 |
+| configurable 32 × 16 | +0.28 ns | 32,838 | 85 | 6.5 | 23,378 | 2.27 W | 5 | 1.0 × 10⁹ | 11.4 |
+
+Lanes on the XC7Z045: LUT-bound in every case, assuming 193 k LUTs and 720 DSPs remain after the
+shell. Events/s at 200 MHz. For comparison, the best GPU does 1.8 × 10⁹ events/s on multistate at
+25–40 nJ/event net.
+
+- **Cost of configurability.** The configurable lane is 1.8–2.3× the per-model lane: roughly
+  0.9 k LUT and 2 DSP per reaction slot. Most of it is what every slot needs anyway (alignment
+  shifter, prefix and compare, delay lines), plus the two species selectors and the second DSP
+  that a fixed order-0/1 reaction would not need.
+- **Vivado's memory choice varies between runs.** It sometimes puts the time, RNG and statistics
+  memories in BRAM and sometimes in LUTRAM; multistate measured 13.5 k LUT one run and 14.5 k the
+  next. A `ram_style` attribute would pin it, but the BRAM read paths are among the tighter ones.
+- **Timing fixes made while adding this,** each splitting one slow step:
+  - the stoichiometry-table read is registered twice;
+  - the write-back's done flag is read a cycle early;
+  - the waiting time is computed in three steps: shift amounts, then the shift, then the rounding
+    increment.
+
+  The pipeline is 52 stages, below K = 64.
+
+**Reading.**
+- Even the 32 × 16 configurable lane array (5 lanes) beats the GPU on energy per event by about
+  2–3×. A 24 × 12 array (7 lanes) almost matches the GPU's throughput.
+- Per-model builds keep about 2× in both throughput and energy, so they stay worth offering as a
+  "fast mode".
+- A middle course: a few configurable sizes (for example 16 × 8, 24 × 12, 32 × 16) as prebuilt
+  bitstreams, with the planner picking the smallest that fits.
+
 ## Next
 
-1. Stage 3: lanes behind the FDFD shell. Command FSM, slot refill, output path, ARM-side control,
+1. Decide per-model vs configurable vs a set of configurable sizes ([docs/model_interface.md](../docs/model_interface.md) §8).
+2. Stage 3: lanes behind the FDFD shell. Command FSM, slot refill, output path, ARM-side control,
    board power measurement. This is the step the energy claim needs.
-2. A multi-lane top: 14 multistate lanes, or 16 Vilar, sharing configuration and a readout
+3. A multi-lane top: 14 multistate lanes, or 16 Vilar, sharing configuration and a readout
    mux. This needs a full-chip place and route to confirm that 200 MHz holds when the device is
    about 90 % full.

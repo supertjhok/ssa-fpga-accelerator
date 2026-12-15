@@ -1,0 +1,61 @@
+# Model compiler: SBML in
+
+First part of the pipeline in [docs/model_interface.md](../docs/model_interface.md): SBML → model
+IR → lane channels. Every tool downstream (stage-1 C copy, `stage2/gen_model.py`, `stage2/sim.py`)
+now accepts an `.xml` or `.sbml` file wherever it took a BioNetGen `.net`.
+
+| File | What it is |
+|---|---|
+| [sbml_import.py](sbml_import.py) | SBML (Level 2 or 3, via python-libsbml) → `ImportedModel`: species, initial counts, lane channels, slow-path reactions, model features (rules, events), a per-reaction report and warnings. `python compiler/sbml_import.py MODEL.xml` prints the report |
+| [sbml_export.py](sbml_export.py) | Writes a `.net` model as SBML, in the stochastic style (items, falling-factorial laws, as in DSMTS) or the deterministic style (moles, concentrations, mass-action laws, as BioNetGen and COPASI export) |
+| [tests/test_sbml.py](tests/test_sbml.py) | `python -m pytest compiler/tests` (set `SSA_SLOW=1` for the four large networks, about 20 min) |
+
+Requires `pip install python-libsbml` (5.22 used) and sympy.
+
+## Semantics
+
+- **Propensity.** A kinetic law is a rate in substance units per time. Species symbols mean
+  amounts if `hasOnlySubstanceUnits`, concentrations (amount / compartment size) otherwise. The
+  propensity is the law taken literally at the molecule counts, times F molecules per substance
+  unit (1 for `item`, N_A for `mole`, scaled by the unit's multiplier and scale).
+- **Units.**
+  - SBML Level 2 with no units declared defaults to moles. That is often not what a model written
+    for stochastic simulation means, so the importer warns and offers `--substance-units item`.
+  - Level 3 leaves undeclared units undefined; the importer assumes items and warns.
+- **Lane channels.** A polynomial propensity is rewritten in the falling-factorial basis
+  Σ c_k Π C(n_i, k_i). Each positive term of order ≤ 2 becomes a channel firing the reaction's
+  stoichiometry. For a reversible reaction, negative terms become the reverse channel.
+- **Deterministic form.** One exception to the literal reading: a single monomial k·Π n_i^e_i
+  whose exponents equal the reactant stoichiometry (k·A² for 2A → …) is read as mass action,
+  k·A(A−1)…. That is the form the modeller meant for the master equation. The importer warns, and
+  `--literal` keeps the extra lower-order term as a second channel instead. COPASI's own reading
+  of such laws still has to be confirmed (see "Not yet checked").
+- **Constant and boundary species** fold into the rate constants.
+- **Nothing is refused.** Order-3 laws, laws with negative terms, rational laws (Michaelis–Menten,
+  Hill), general expressions, explicit time dependence, rules, events and variable compartments
+  are all imported, classified and listed as slow-path work. Only the lanes cannot run them yet;
+  the ARM slow path does not exist. `lane_network()` raises with the report in that case.
+
+## Checks (2026-12-15)
+
+- **DSMTS models** (independent SBML from the Discrete Stochastic Model Test Suite, copies in
+  RSSALib):
+  - 003 dimerisation imports to the expected tables; `k1·P·(P−1)/2` becomes c = k1.
+  - 001 birth–death and 002 immigration–death, run on the stage-1 C lane straight from SBML
+    (200,000 trajectories, T = 50), match the exact moments: means z = +0.15 and +0.28, variances
+    within 0.3 %.
+  - 003 and 004 run through the RTL lane bit-exactly against the C copy.
+- **Round trip** of all 12 benchmark `.net` models through both SBML styles: identical tables,
+  c to 1e-12 relative. For the Design A models the compiled 17-bit mantissas match bit for bit.
+  This is self-consistency (my exporter, my importer): it checks the unit and homodimer
+  arithmetic, not agreement with other tools.
+- **Classification** of reversible, homodimer (both readings), boundary-species, rational, Hill,
+  non-integer power, time-dependent, order-3 and signed laws.
+- **Speed:** about 1.3 ms per reaction (egfr_net, 3,749 reactions, 5 s).
+
+## Not yet checked
+
+- Agreement with COPASI and BioNetGen on the same files: exports from BioNetGen (`writeSBML`) and
+  COPASI's stochastic results. Neither tool is installed here.
+- The full DSMTS suite (about 40 models with published means and variances); only 4 are local.
+- SED-ML input, and output files (HDF5 or CSV time courses), which need the lane's output grid.

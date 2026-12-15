@@ -18,8 +18,11 @@ module tb_lane_a;
     logic rd_done, rd_absorbed, all_done;
     logic [MC-1:0] cfg_c [M];
     logic signed [9:0] cfg_ce [M];
+    logic [1:0] cfg_rt [M];
+    logic [7:0] cfg_ra [M], cfg_rb [M];
+    logic ld_dwe = 0; logic [7:0] ld_daddr = 0; logic [N*8-1:0] ld_ddata;
 
-    lane_a dut (.clk, .run, .cfg_c, .cfg_ce, .cfg_ft(7'(FT_DEFAULT)), .cfg_tint(64'(TINT_DEFAULT)),
+    lane_a dut (.clk, .run, .cfg_c, .cfg_ce, .cfg_rt, .cfg_ra, .cfg_rb, .ld_dwe, .ld_daddr, .ld_ddata, .cfg_ft(7'(FT_DEFAULT)), .cfg_tint(64'(TINT_DEFAULT)),
                 .ld_we, .ld_slot, .ld_x, .ld_rng, .rd_slot, .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed,
                 .all_done);
 
@@ -36,8 +39,20 @@ module tb_lane_a;
         for (int j = 0; j < M; j++) begin
             cfg_c[j] = MC'(C_DEFAULT[j]);
             cfg_ce[j] = 10'(CE_DEFAULT[j]);
+            cfg_rt[j] = 2'(RT[j]);
+            cfg_ra[j] = 8'(RA[j]);
+            cfg_rb[j] = 8'(RB[j]);
         end
         for (int i = 0; i < N; i++) ld_x[i*CB +: CB] = CB'(X0[i]);
+        if (CONFIG) begin                              // stoichiometry table
+            repeat (2) @(posedge clk);
+            for (int j = 0; j < M; j++) begin
+                @(negedge clk);
+                ld_dwe = 1; ld_daddr = 8'(j);
+                for (int i = 0; i < N; i++) ld_ddata[i*8 +: 8] = 8'(DELTA[j*N + i]);
+            end
+            @(negedge clk) ld_dwe = 0;
+        end
         fd = $fopen(init_f, "r");
         if (fd == 0) $fatal(1, "cannot open %s", init_f);
         repeat (4) @(posedge clk);
@@ -66,7 +81,7 @@ module tb_lane_a;
             @(negedge clk);                             // readout is registered
             $fwrite(fd, "%0d %0d %0d %0d %0d %0d %0d %0d %0d", first + k, rd_stats[39:0], rd_t, rd_stats[71:40],
                     rd_stats[103:72], rd_stats[119:104], rd_stats[135:120], rd_absorbed, rd_stats[167:136]);
-            for (int i = 0; i < N; i++) $fwrite(fd, " %0d", rd_x[i*CB +: CB]);
+            for (int i = 0; i < N_REAL; i++) $fwrite(fd, " %0d", rd_x[i*CB +: CB]);
             $fwrite(fd, "\n");
             events += rd_stats[39:0];
         end

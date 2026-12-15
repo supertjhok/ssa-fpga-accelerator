@@ -49,16 +49,19 @@ def main() -> int:
     ap.add_argument("T", type=float)
     ap.add_argument("--slots", type=int, default=64)
     ap.add_argument("--count-bits", type=int, default=17)
+    ap.add_argument("--configurable", nargs=2, type=int, metavar=("M_MAX", "N_MAX"), default=None)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--first", type=int, default=0)
     ap.add_argument("--build", type=Path, default=None)
     a = ap.parse_args()
     a.net = str(Path(a.net).resolve())
     name = Path(a.net).stem
-    build = a.build or HERE / "build" / f"{name}_T{a.T:g}_s{a.seed}_f{a.first}"
+    tag = f"_cfg{a.configurable[0]}x{a.configurable[1]}" if a.configurable else ""
+    build = a.build or HERE / "build" / f"{name}_T{a.T:g}_s{a.seed}_f{a.first}{tag}"
     build.mkdir(parents=True, exist_ok=True)
     run([sys.executable, str(HERE / "gen_model.py"), a.net, str(a.T), str(build), "--slots", str(a.slots),
-         "--seed", str(a.seed), "--first", str(a.first), "--count-bits", str(a.count_bits)], build)
+         "--seed", str(a.seed), "--first", str(a.first), "--count-bits", str(a.count_bits),
+         *(["--configurable", *map(str, a.configurable)] if a.configurable else [])], build)
     t0 = time.time()
     run([tool("xvlog"), "-sv", str(build / "lane_model_pkg.sv"), *map(str, RTL), str(TB)], build)
     run([tool("xelab"), "-debug", "off", "-O3", "tb_lane_a", "-s", "tb_sim"], build)

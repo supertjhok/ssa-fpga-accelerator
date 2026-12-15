@@ -221,16 +221,29 @@ An SBML-driven tool needs the configurable lane, or at least a fallback that run
 per-model build compiles. Per-model builds then become a "fast mode" for long studies of one
 model.
 
-**Next step:** one out-of-context build of a configurable lane at M_max = 32, N_max = 16 with
-mass-action only. Compare its LUTs, DSPs and clock with the per-model lanes, then decide.
+**Measured 2026-12-15** ([stage2/README.md](../stage2/README.md), configurable lane). All four
+builds are from one RTL source and placed and routed at 200 MHz.
+
+| Lane | LUT | DSP | Lanes | Events/s | nJ/event (dynamic, vectorless) |
+|---|---:|---:|---:|---:|---:|
+| per-model, multistate | 14.5 k | 46 | 13 | 2.6 × 10⁹ | 5.4 |
+| configurable 24 × 12 | 25.5 k | 69 | 7 | 1.4 × 10⁹ | 8.9 |
+| configurable 32 × 16 | 32.8 k | 85 | 5 | 1.0 × 10⁹ | 11.4 |
+
+Configurability costs about 2× in throughput and energy, about 0.9 k LUT per reaction slot. Even
+so, the 32 × 16 configurable array beats the GPU's 25–40 nJ/event. Options:
+- configurable only;
+- per-model only;
+- a few prebuilt configurable sizes, with per-model builds as a fast mode for long studies (my
+  suggestion).
 
 ## 9. Suggested order of work
 
-1. **SBML importer to today's model IR** (mass-action only at first, everything else classified
+1. **SBML importer to today's model IR** (done 2026-12-15, [compiler/](../compiler)) (mass-action only at first, everything else classified
    and reported). Check: export the existing benchmark models to SBML via BioNetGen or COPASI,
    import them, and require identical compiled tables; run COPASI on the same files for the
    statistics.
-2. **Cost the configurable lane** (§8).
+2. **Cost the configurable lane** (§8; done 2026-12-15).
 3. **Output-grid records** in the lane, and ARM-side reduction: needed for any real use, and
    shared with the time breakpoints.
 4. **Planner level 1** (MFK or moment pre-run, on the PC): format sizing and cost estimates. No

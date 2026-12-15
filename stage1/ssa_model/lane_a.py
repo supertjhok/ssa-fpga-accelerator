@@ -96,8 +96,15 @@ class CompiledModel:
 
     @classmethod
     def from_net_file(cls, path: str | Path, Mc: int | None = None) -> "CompiledModel":
-        """Mc defaults to LaneConfig's, so a model and a config built with defaults agree."""
-        return cls.from_network(bngnet.read_net(Path(path)), LaneConfig.Mc if Mc is None else Mc)
+        """A BioNetGen .net or an SBML file (.xml, .sbml; compiler/sbml_import.py). Mc defaults to
+        LaneConfig's, so a model and a config built with defaults agree."""
+        path = Path(path)
+        Mc = LaneConfig.Mc if Mc is None else Mc
+        if path.suffix.lower() in (".xml", ".sbml"):
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "compiler"))
+            from sbml_import import load_lane_network
+            return cls.from_network(load_lane_network(path), Mc)
+        return cls.from_network(bngnet.read_net(path), Mc)
 
 
 def round_sig(h: int, bits: int) -> int:
