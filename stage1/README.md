@@ -16,6 +16,7 @@ small-network class chosen to start with.
 | [ssa_model/funcunit.py](ssa_model/funcunit.py) | Segmented-polynomial function units: `−ln u` and `1/A` (Lee et al. 2006 structure). Segments, degree and widths are parameters. |
 | [c/lane_a.c](c/lane_a.c) | C copy, bit-identical, OpenMP over trajectories. Reads the model and tables written by `lane_a.export_text`. Build: `gcc -O2 -fopenmp -o lane_a.exe lane_a.c` (MSYS2 mingw64). |
 | [precision.py](precision.py) | Precision study driver: one parameter changed at a time from the reference, on the exact-answer models including two large-count stress models; max \|z\| per cell |
+| [bounds.py](bounds.py) | Direct worst-case and mean rate errors of each format (closed form, or a dense sweep of the function units) |
 | [cost_a.py](cost_a.py) | First-order DSP48E1 count per lane from the formats (multiplies only; stage 2 replaces it with synthesis) |
 | [validate.py](validate.py) | Mean and variance at T against exact answers, for the five test models of `stage0/test_models.py` |
 | [tests/](tests/) | pytest: generator (matrix jump = stepping = Vigna), function-unit accuracy and monotonicity, C = Python trajectory by trajectory |
@@ -74,11 +75,71 @@ while the function units cost only 9 DSPs. So Design A (all propensities recompu
 only suits networks of a few tens of reactions; multisite2 and above go to Design B.
 Whether the trimmed formats are statistically invisible is what precision.py measures.
 
+## Precision study results (2026-12-14)
+
+**Validation at full size passes.** At the reference formats, all 7 exact-answer models pass with
+max |z| ≤ 2.2 over means and variances, with K = 20,000 trajectories each and about 10¹⁰ events in
+total ([results/precision.md](results/precision.md)). The large-count models resolve a mean to
+about 2 × 10⁻⁵ relative.
+
+**But the stationary test is weak.** It only catches errors of about 10⁻³ or larger:
+- It flags h_j rounded to 6–8 bits, the selection multiply cut to 12 bits, and rate constants
+  with 6-bit mantissas.
+- It misses everything finer.
+- It cannot see waiting-time errors at all, because a stationary law barely depends on them.
+
+So the formats are chosen from direct bounds instead, cross-checked by a sharper simulation
+statistic.
+
+**The criterion.** Every approximation in the lane equals the exact SSA on a perturbed model,
+a_j(x)(1 + d). So each format is chosen to keep the state-dependent |d| ≤ 10⁻⁶. That is invisible in
+runs of up to about 10¹² events, which is hours of board time. It is also far below how well any
+rate constant is known.
+
+**Bounds** ([bounds.py](bounds.py)):
+
+| Knob | max \|d\| | Note |
+|---|---|---|
+| Mc = 17 | 3.8 × 10⁻⁶ | per reaction, fixed: a 6-significant-digit rate constant |
+| Hm = 24 / 20 / 16 / 8 | 3 × 10⁻⁸ / 4.8 × 10⁻⁷ / 7.6 × 10⁻⁶ / 2 × 10⁻³ | state-dependent |
+| 1/A unit, k = 8 deg 2 / k = 5 deg 2 / k = 3 deg 2 / k = 8 deg 1 | 2 × 10⁻⁹ / 9 × 10⁻⁷ / 5 × 10⁻⁵ / 1.9 × 10⁻⁶ | state-dependent (through A0's mantissa) |
+| Wtau = 32 / 24 / 21 / 18 / 12, on 1/A | 2 × 10⁻⁹ / 6 × 10⁻⁸ / 4.8 × 10⁻⁷ / 3.8 × 10⁻⁶ / 2.4 × 10⁻⁴ | state-dependent |
+| −ln u, k = 8 deg 1 | mean bias 1.6 × 10⁻⁷ | depends on u, not the state; stretches time uniformly |
+| W, Wsel | absolute selection-probability error about 2^−W per event | a model's dynamic range does not matter in absolute terms |
+
+**The cross-check uses common random numbers.** Every configuration uses the same random streams.
+A change that only touches the waiting time leaves the jump chain identical, so the event count over
+[0, T] measures the time bias almost without noise. The paired event counts track the bounds:
+
+| Config | Paired event-count change | Bound |
+|---|---|---|
+| `rc_k=3` | −3.3 × 10⁻⁵ on isomerisation_big | 5.2 × 10⁻⁵ |
+| `Wtau=12` | −6.6 × 10⁻⁵ on dimerisation_big | 2.4 × 10⁻⁴ |
+| `nl_deg=1` | −1.6 × 10⁻⁷ | predicted bias, correct sign |
+| `Wtau=18` | ≤ 1.3 × 10⁻⁷ | – |
+
+**Recommended Design A formats:**
+
+| Setting | Value |
+|---|---|
+| Species counts | 24-bit, overflow flagged; 17-bit where the model allows |
+| `Mc` | 17 |
+| `Hm` | 24 (h_j × C_j is one DSP at 24 × 17) |
+| `W` | 32 |
+| `Wsel` | 32 |
+| `Wtau` | 24 |
+| Function units | k = 8, degree 2 (one BRAM each) |
+
+Worst state-dependent |d| is 6 × 10⁻⁸ (from `Wtau`); the fixed rate-constant error is 3.8 × 10⁻⁶.
+The cost is 47 DSP per lane for multistate and 37 for Vilar, i.e. 15 and 19 lanes in 720 DSPs
+(18 and 21 with 17-bit counts).
+
 ## Next
 
-1. Full-size validation with the C copy, all test models, about 10⁹ events. This waits until the
-   stage-0 energy runs are done, so it does not disturb them.
-2. **Precision study** (`precision.py`, driver ready, smoke-tested): K = 20,000 × 27 configs ×
-   5 models on 20 threads. Waits for the CPU, like step 1. Then rerun cost_a.py with the formats
-   that pass.
+1. Set the recommended formats as the `LaneConfig` defaults and rerun validation and the C = Python
+   tests on them.
+2. Measure each benchmark model's propensity dynamic range and count ranges, so count width and
+   W are checked per model, not assumed.
+3. A time-dependent exact test, e.g. birth–death relaxing from 0, whose mean
+   100(1 − e^(−0.1 t)) is sensitive to waiting-time errors.
 4. Then stage 2: one lane in RTL, out-of-context synthesis, XSIM against `lane_a.exe` traces.
