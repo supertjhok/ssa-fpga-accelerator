@@ -5,18 +5,117 @@ Energy per event: **gross** = everything the meter saw (CPU package, plus GPU bo
 at 30–50 W, so net is the comparable figure; ± is the change in idle power across the run × run
 time, per event. CPU figures exclude DRAM.
 
-## multistate (9 species, 18 reactions, T = 50.0)
+## Summary: best net energy per event
 
-| Engine | Method | Threads | Trajectories | events/s | nJ/event gross | nJ/event net | ± (idle drift) | Idle W before/after | Wall s | Flags |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| julia | Direct | t1 | 10,000 | 1.98e7 | 2,391 | 405 | 139 | 39/37 | 35 |  |
-| julia | Direct | t20 | 100,000 | 2.63e8 | 442 | 328 | 21 | 30/36 | 27 |  |
-| julia | RSSA | t1 | 10,000 | 1.94e7 | 2,318 | 320 | 350 | 39/32 | 36 |  |
-| julia | RSSA | t20 | 100,000 | 2.79e8 | 442 | 331 | 32 | 31/40 | 25 |  |
-| julia | RSSACR | t1 | 10,000 | 1.65e7 | 3,780 | 1,493 | 637 | 38/48 | 42 | idle drift > 10 W |
-| julia | RSSACR | t20 | 100,000 | 2.06e8 | 516 | 333 | 48 | 38/48 | 34 |  |
-| julia | SortingDirect | t1 | 10,000 | 2.18e7 | 2,177 | 669 | 226 | 33/28 | 32 |  |
-| julia | SortingDirect | t20 | 100,000 | 2.82e8 | 406 | 302 | 75 | 29/51 | 25 | idle drift > 10 W |
+| Model | Species / reactions | CPU best (20 threads) | nJ/event net (gross) | events/s | GPU best | nJ/event net (gross) | events/s |
+|---|---|---|---:|---:|---|---:|---:|
+| multistate | 9 / 18 | SortingDirect | 302 (406) | 2.82e8 | DM | 38.6 (66.5) | 1.81e9 |
+| multisite2 | 66 / 288 | RSSACR | 349 (677) | 1.51e8 | DM | 459 (718) | 2.13e8 |
+| egfr_net | 356 / 3749 | RSSACR | 305 (630) | 1.52e8 | DM | 8,214 (18,007) | 4.59e6 |
+| fceri_gamma2 | 3744 / 58276 | RSSACR | 2,399 (6,966) | 1.19e7 | – | – | – |
+| BCR | 1122 / 24388 | RSSACR | 370 (800) | 1.05e8 | – | – | – |
+| vilar_oscillator | 9 / 16 | Direct | 142 (339) | 2.53e8 | DM | 25.5 (50.7) | 2.14e9 |
+
+Single-thread net figures are not meaningful: one thread adds a few W, below the ±10 W drift of
+this machine's background load (some come out negative). The best-run lines use only 20-thread
+and GPU runs.
+
+## multistate (9 species, 18 reactions)
+
+| Engine | Method | Threads | T | Trajectories | events/s | nJ/event gross | nJ/event net | ± (idle drift) | Idle W before/after | Wall s | Flags |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| cuda_f32 | DM | gpu | 150 | 65,536 | 1.81e9 | 66.5 | 38.6 | 1.2 | 46/44 | 7 |  |
+| cuda_f32 | DM | gpu | 150 | 262,144 | 1.93e9 | 68.7 | 39.5 | 1.5 | 52/49 | 27 |  |
+| julia | Direct | t1 | 50.0 | 10,000 | 1.98e7 | 2,391 | 405 | 139 | 39/37 | 35 |  |
+| julia | Direct | t20 | 50.0 | 100,000 | 2.63e8 | 442 | 328 | 21 | 30/36 | 27 |  |
+| julia | RSSA | t1 | 50.0 | 10,000 | 1.94e7 | 2,318 | 320 | 350 | 39/32 | 36 |  |
+| julia | RSSA | t20 | 50.0 | 100,000 | 2.79e8 | 442 | 331 | 32 | 31/40 | 25 |  |
+| julia | RSSACR | t1 | 50.0 | 10,000 | 1.65e7 | 3,780 | 1,493 | 637 | 38/48 | 42 | idle drift > 10 W |
+| julia | RSSACR | t20 | 50.0 | 100,000 | 2.06e8 | 516 | 333 | 48 | 38/48 | 34 |  |
+| julia | SortingDirect | t1 | 50.0 | 10,000 | 2.18e7 | 2,177 | 669 | 226 | 33/28 | 32 |  |
+| julia | SortingDirect | t20 | 50.0 | 100,000 | 2.82e8 | 406 | 302 | 75 | 29/51 | 25 | idle drift > 10 W |
 
 Best CPU on energy: julia SortingDirect t20, 302 nJ/event net (406 gross), 2.82e8 events/s.
+
+Best GPU on energy: cuda_f32 DM gpu, 38.6 nJ/event net (66.5 gross), 1.81e9 events/s.
+
+## multisite2 (66 species, 288 reactions)
+
+| Engine | Method | Threads | T | Trajectories | events/s | nJ/event gross | nJ/event net | ± (idle drift) | Idle W before/after | Wall s | Flags |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| cuda_f32 | DM | gpu | 10 | 8,192 | 1.18e8 | 988 | 481 | 33 | 55/51 | 18 |  |
+| cuda_f32 | DM | gpu | 10 | 16,384 | 2.13e8 | 718 | 459 | 4.3 | 51/50 | 20 |  |
+| cuda_f32 | DM | gpu | 10 | 32,768 | 4.69e7 | 2,563 | 1,342 | 95 | 53/48 | 183 |  |
+| julia | Direct | t1 | 10.0 | 2,000 | 1.88e6 | 36,201 | 11,532 | 2,430 | 46/51 | 279 |  |
+| julia | Direct | t20 | 10.0 | 20,000 | 2.27e7 | 4,035 | 1,386 | 533 | 60/48 | 231 | idle drift > 10 W |
+| julia | RSSA | t1 | 10.0 | 2,000 | 6.46e6 | 9,133 | -13.8 | 783 | 59/54 | 81 |  |
+| julia | RSSA | t20 | 10.0 | 20,000 | 9.28e7 | 1,033 | 479 | 30 | 51/54 | 56 |  |
+| julia | RSSACR | t1 | 10.0 | 2,000 | 1.14e7 | 5,552 | 1,411 | 533 | 47/53 | 46 |  |
+| julia | RSSACR | t20 | 10.0 | 20,000 | 1.51e8 | 677 | 349 | 32 | 49/54 | 35 |  |
+| julia | SortingDirect | t1 | 10.0 | 2,000 | 4.74e6 | 13,543 | 3,173 | 1,872 | 49/40 | 111 |  |
+| julia | SortingDirect | t20 | 10.0 | 20,000 | 5.91e7 | 1,569 | 774 | 478 | 47/75 | 89 | idle drift > 10 W |
+
+Best CPU on energy: julia RSSACR t20, 349 nJ/event net (677 gross), 1.51e8 events/s.
+
+Best GPU on energy: cuda_f32 DM gpu, 459 nJ/event net (718 gross), 2.13e8 events/s.
+
+## egfr_net (356 species, 3749 reactions)
+
+| Engine | Method | Threads | T | Trajectories | events/s | nJ/event gross | nJ/event net | ± (idle drift) | Idle W before/after | Wall s | Flags |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| cuda_f32 | DM | gpu | 10 | 1,024 | 2.42e6 | 34,650 | 11,992 | 4,743 | 50/39 | 1088 | idle drift > 10 W |
+| cuda_f32 | DM | gpu | 10 | 2,048 | 4.59e6 | 18,007 | 8,214 | 1,928 | 40/49 | 1144 |  |
+| julia | Direct | t1 | 10.0 | 20 | 1.20e5 | 5.00e5 | 78,027 | 36,694 | 51/46 | 426 |  |
+| julia | Direct | t20 | 10.0 | 200 | 1.30e6 | 68,181 | 26,177 | 5,276 | 55/62 | 394 |  |
+| julia | RSSA | t1 | 10.0 | 200 | 3.99e6 | 16,702 | -1,337 | 5,584 | 72/50 | 129 | idle drift > 10 W |
+| julia | RSSA | t20 | 10.0 | 2,000 | 5.58e7 | 1,612 | 757 | 77 | 48/52 | 92 |  |
+| julia | RSSACR | t1 | 10.0 | 200 | 1.22e7 | 5,120 | 426 | 1,033 | 57/45 | 42 | idle drift > 10 W |
+| julia | RSSACR | t20 | 10.0 | 2,000 | 1.52e8 | 630 | 305 | 120 | 49/68 | 34 | idle drift > 10 W |
+| julia | SortingDirect | t1 | 10.0 | 200 | 2.67e6 | 27,484 | 4,150 | 5,103 | 62/49 | 192 | idle drift > 10 W |
+| julia | SortingDirect | t20 | 10.0 | 2,000 | 3.68e7 | 2,392 | 1,012 | 536 | 51/70 | 140 | idle drift > 10 W |
+
+Best CPU on energy: julia RSSACR t20, 305 nJ/event net (630 gross), 1.52e8 events/s.
+
+Best GPU on energy: cuda_f32 DM gpu, 8,214 nJ/event net (18,007 gross), 4.59e6 events/s.
+
+## fceri_gamma2 (3744 species, 58276 reactions)
+
+| Engine | Method | Threads | T | Trajectories | events/s | nJ/event gross | nJ/event net | ± (idle drift) | Idle W before/after | Wall s | Flags |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| julia | RSSA | t1 | 1000.0 | 8 | 14,068 | 4.37e6 | 6.12e5 | 3.7e5 | 53/48 | 2237 |  |
+| julia | RSSA | t20 | 1000.0 | 160 | 1.81e5 | 4.56e5 | 1.90e5 | 20,892 | 48/44 | 3474 |  |
+| julia | RSSACR | t1 | 1000.0 | 8 | 1.30e6 | 56,285 | 21,075 | 6,157 | 46/54 | 24 |  |
+| julia | RSSACR | t20 | 1000.0 | 160 | 1.19e7 | 6,966 | 2,399 | 632 | 54/62 | 53 |  |
+
+Best CPU on energy: julia RSSACR t20, 2,399 nJ/event net (6,966 gross), 1.19e7 events/s.
+
+## BCR (1122 species, 24388 reactions)
+
+| Engine | Method | Threads | T | Trajectories | events/s | nJ/event gross | nJ/event net | ± (idle drift) | Idle W before/after | Wall s | Flags |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| julia | RSSA | t1 | 1000.0 | 1 | 5.44e5 | 1.12e5 | -8,951 | 27,790 | 66/51 | 1389 | idle drift > 10 W |
+| julia | RSSA | t20 | 1000.0 | 20 | 6.54e6 | 12,480 | 4,935 | 882 | 49/44 | 2310 |  |
+| julia | RSSACR | t1 | 1000.0 | 1 | 1.10e7 | 5,683 | 1,472 | 70 | 47/46 | 68 |  |
+| julia | RSSACR | t20 | 1000.0 | 20 | 1.05e8 | 800 | 370 | 0.77 | 45/45 | 144 |  |
+
+Best CPU on energy: julia RSSACR t20, 370 nJ/event net (800 gross), 1.05e8 events/s.
+
+## vilar_oscillator (9 species, 16 reactions)
+
+| Engine | Method | Threads | T | Trajectories | events/s | nJ/event gross | nJ/event net | ± (idle drift) | Idle W before/after | Wall s | Flags |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| cuda_f32 | DM | gpu | 1000 | 65,536 | 2.01e9 | 59.7 | 35.1 | 2.7 | 45/51 | 89 |  |
+| cuda_f32 | DM | gpu | 1000 | 262,144 | 2.14e9 | 50.7 | 25.5 | 0.83 | 49/51 | 334 |  |
+| julia | Direct | t1 | 1000.0 | 2,000 | 1.94e7 | 3,234 | 695 | 97 | 49/51 | 281 |  |
+| julia | Direct | t20 | 1000.0 | 20,000 | 2.53e8 | 339 | 142 | 13 | 50/47 | 215 |  |
+| julia | RSSA | t1 | 1000.0 | 2,000 | 1.54e7 | 3,983 | 445 | 93 | 54/56 | 354 |  |
+| julia | RSSA | t20 | 1000.0 | 20,000 | 2.01e8 | 428 | 157 | 46 | 54/64 | 271 |  |
+| julia | RSSACR | t1 | 1000.0 | 2,000 | 1.05e7 | 5,848 | -441 | 1,437 | 66/51 | 520 | idle drift > 10 W |
+| julia | RSSACR | t20 | 1000.0 | 20,000 | 1.35e8 | 640 | 269 | 21 | 50/47 | 404 |  |
+| julia | SortingDirect | t1 | 1000.0 | 2,000 | 2.18e7 | 2,684 | 523 | 27 | 47/48 | 249 |  |
+| julia | SortingDirect | t20 | 1000.0 | 20,000 | 2.83e8 | 310 | 152 | 42 | 45/57 | 192 | idle drift > 10 W |
+
+Best CPU on energy: julia Direct t20, 142 nJ/event net (339 gross), 2.53e8 events/s.
+
+Best GPU on energy: cuda_f32 DM gpu, 25.5 nJ/event net (50.7 gross), 2.14e9 events/s.
 

@@ -50,15 +50,21 @@ def main() -> int:
            "Energy per event: **gross** = everything the meter saw (CPU package, plus GPU board for GPU runs);",
            "**net** = gross minus idle power (measured before the run) × run time. This PC is shared and idles",
            "at 30–50 W, so net is the comparable figure; ± is the change in idle power across the run × run",
-           "time, per event. CPU figures exclude DRAM.", ""]
+           "time, per event. CPU figures exclude DRAM.",
+           "",
+           "Single-thread net figures are not meaningful: one thread adds a few W, below the ±10 W drift of",
+           "this machine's background load (some come out negative). The best-run lines use only 20-thread",
+           "and GPU runs.", ""]
+    summary = ["## Summary: best net energy per event", "",
+               "| Model | Species / reactions | CPU best (20 threads) | nJ/event net (gross) | events/s | GPU best | nJ/event net (gross) | events/s |",
+               "|---|---|---|---:|---:|---|---:|---:|"]
     for model in sorted(by_model, key=lambda m: ["multistate", "multisite2", "egfr_net", "fceri_gamma2", "BCR"].index(m)
                         if m in ["multistate", "multisite2", "egfr_net", "fceri_gamma2", "BCR"] else 99):
         rows = sorted(by_model[model], key=lambda r: (r["engine"], r["method"], r["threads"]))
         rep0 = rows[0].get("report", {})
-        out += [f"## {model} ({rep0.get('species', '?')} species, {rep0.get('reactions', '?')} reactions, "
-                f"T = {rep0.get('t_end', '?')})", "",
-                "| Engine | Method | Threads | Trajectories | events/s | nJ/event gross | nJ/event net | ± (idle drift) | Idle W before/after | Wall s | Flags |",
-                "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
+        out += [f"## {model} ({rep0.get('species', '?')} species, {rep0.get('reactions', '?')} reactions)", "",
+                "| Engine | Method | Threads | T | Trajectories | events/s | nJ/event gross | nJ/event net | ± (idle drift) | Idle W before/after | Wall s | Flags |",
+                "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
         for r in rows:
             flags = []
             if r.get("idle_unsteady"):
@@ -73,19 +79,27 @@ def main() -> int:
             post = (r.get("post_idle_w") or {}).get("cpu_pkg", pre)
             ev = r.get("report", {}).get("events")
             unc = abs(post - pre) * r["wall_s"] / ev * 1e9 if ev else None
-            out.append(f"| {r['engine']} | {r['method']} | {r['threads']} | {int(r['K']):,} | "
+            out.append(f"| {r['engine']} | {r['method']} | {r['threads']} | {r.get('report', {}).get('t_end', '?')} | {int(r['K']):,} | "
                        f"{fmt(r.get('events_per_s'))} | {fmt(r.get('nj_per_event_gross'))} | "
                        f"{fmt(r.get('nj_per_event_net'))} | {fmt(unc, 2)} | {pre:.0f}/{post:.0f} | {r['wall_s']:.0f} | "
                        f"{', '.join(flags)} |")
-        good = [r for r in rows if "nj_per_event_gross" in r and not r.get("returncode")]
+        good = [r for r in rows if "nj_per_event_gross" in r and not r.get("returncode") and r["threads"] != "t1"]
+        best = {}
         for kind, sel in (("CPU", lambda r: r["engine"] != "cuda_f32"), ("GPU", lambda r: r["engine"] == "cuda_f32")):
             cand = [r for r in good if sel(r)]
             if cand:
-                b = min(cand, key=lambda r: r["nj_per_event_net"])
+                b = best[kind] = min(cand, key=lambda r: r["nj_per_event_net"])
                 out.append(f"\nBest {kind} on energy: {b['engine']} {b['method']} {b['threads']}, "
                            f"{fmt(b['nj_per_event_net'])} nJ/event net ({fmt(b['nj_per_event_gross'])} gross), "
                            f"{fmt(b['events_per_s'])} events/s.")
         out.append("")
+        cells = []
+        for kind in ("CPU", "GPU"):
+            b = best.get(kind)
+            cells += ([f"{b['method']}", f"{fmt(b['nj_per_event_net'])} ({fmt(b['nj_per_event_gross'])})",
+                       fmt(b["events_per_s"])] if b else ["–", "–", "–"])
+        summary.append(f"| {model} | {rep0.get('species', '?')} / {rep0.get('reactions', '?')} | " + " | ".join(cells) + " |")
+    out[7:7] = summary + [""]
     a.out.write_text("\n".join(out) + "\n", encoding="utf-8")
     print("\n".join(out))
     return 0

@@ -43,7 +43,7 @@ SWEEP = (
     + [("nl_k", v) for v in (5, 3)] + [("nl_deg", 1)]
     + [("rc_k", v) for v in (5, 3)] + [("rc_deg", 1)]
 )
-MODELS = ["birth_death", "dimerisation", "two_stage", "isomerisation_big", "dimerisation_big"]
+MODELS = ["birth_death", "dimerisation", "two_stage", "telegraph", "isomerisation", "isomerisation_big", "dimerisation_big"]
 
 
 def make_cfg(p: dict) -> LaneConfig:
