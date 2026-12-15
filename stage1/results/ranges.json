@@ -1,0 +1,54 @@
+{
+ "multistate": {
+  "trajectories": 2000,
+  "events": 140242538,
+  "events_per_s": 127908000.0,
+  "max_count": 5360,
+  "max_gap_binades": 25,
+  "truncated_to_zero": 0,
+  "overflow": 0,
+  "negative": 0,
+  "stalls": 0,
+  "count_bits_needed": 13,
+  "T": 50.0
+ },
+ "vilar_oscillator": {
+  "trajectories": 1000,
+  "events": 2720413708,
+  "events_per_s": 118543000.0,
+  "max_count": 2646,
+  "max_gap_binades": 21,
+  "truncated_to_zero": 0,
+  "overflow": 0,
+  "negative": 0,
+  "stalls": 0,
+  "count_bits_needed": 12,
+  "T": 1000.0
+ },
+ "multisite2": {
+  "trajectories": 200,
+  "events": 52407134,
+  "events_per_s": 13189200.0,
+  "max_count": 5360,
+  "max_gap_binades": 22,
+  "truncated_to_zero": 0,
+  "overflow": 0,
+  "negative": 0,
+  "stalls": 0,
+  "count_bits_needed": 13,
+  "T": 10.0
+ },
+ "egfr_net": {
+  "trajectories": 20,
+  "events": 51317281,
+  "events_per_s": 129971,
+  "max_count": 1200000,
+  "max_gap_binades": 41,
+  "truncated_to_zero": 0,
+  "overflow": 0,
+  "negative": 0,
+  "stalls": 0,
+  "count_bits_needed": 21,
+  "T": 10.0
+ }
+}

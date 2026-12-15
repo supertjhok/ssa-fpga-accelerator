@@ -94,7 +94,7 @@ static Model load(const char *path) {
         m.net_off[j + 1] = nn;
     }
     fclose(f);
-    if (m.M >= 4096 && m.W >= 52) die("A0 could overflow 64 bits (M * 2^W)");
+    if (m.W + (64 - __builtin_clzll((uint64_t)m.M)) > 64) die("A0 could overflow 64 bits (M * 2^W)");
     return m;
 }
 
@@ -171,6 +171,8 @@ static inline i128 recip(const Model *m, uint64_t A, int *n) {
 typedef struct {
     int64_t events, stalls, trunc0, neg, ovf, t_final;
     int absorbed;
+    int64_t maxcount;   /* largest species count reached (summary only) */
+    int maxgap;         /* max over events of (largest - smallest) nonzero propensity binade */
 } Stats;
 
 static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uint64_t *A) {
@@ -178,9 +180,10 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
     const int64_t cmax = (m->count_bits >= 63) ? INT64_MAX : (((int64_t)1 << m->count_bits) - 1);
     memcpy(x, m->x0, sizeof(int64_t) * m->N);
     memset(st, 0, sizeof *st);
+    for (int i = 0; i < m->N; ++i) if (x[i] > st->maxcount) st->maxcount = x[i];
     int64_t t = 0;
     for (;;) {
-        int haveE = 0, E = 0;
+        int haveE = 0, E = 0, Emin = 0;
         for (int j = 0; j < M; ++j) {
             u128 h;
             if (m->nr[j] == 0) h = 1;
@@ -194,10 +197,13 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
             P[j] = (u128)(uint64_t)m->C[j] * h;
             if (P[j]) {
                 int e = bitlen128(P[j]) + m->ce[j];
-                if (!haveE || e > E) { E = e; haveE = 1; }
+                if (!haveE || e > E) E = e;
+                if (!haveE || e < Emin) Emin = e;
+                haveE = 1;
             }
         }
         if (!haveE) { st->absorbed = 1; break; }
+        if (E - Emin > st->maxgap) st->maxgap = E - Emin;
         uint64_t A0 = 0;
         for (int j = 0; j < M; ++j) {
             if (!P[j]) { A[j] = 0; continue; }
@@ -238,6 +244,7 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
             int64_t v = x[m->net_s[q]] + m->net_d[q];
             if (v < 0) st->neg++;
             if (v > cmax) st->ovf++;
+            if (v > st->maxcount) st->maxcount = v;
             x[m->net_s[q]] = v;
         }
         t += (int64_t)tau;
@@ -289,11 +296,17 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
-    long long ev = 0, stalls = 0, trunc0 = 0, neg = 0, ovf = 0;
-    for (long i = 0; i < ntraj; ++i) { ev += S[i].events; stalls += S[i].stalls; trunc0 += S[i].trunc0; neg += S[i].neg; ovf += S[i].ovf; }
+    long long ev = 0, stalls = 0, trunc0 = 0, neg = 0, ovf = 0, maxcount = 0;
+    int maxgap = 0;
+    for (long i = 0; i < ntraj; ++i) {
+        ev += S[i].events; stalls += S[i].stalls; trunc0 += S[i].trunc0; neg += S[i].neg; ovf += S[i].ovf;
+        if (S[i].maxcount > maxcount) maxcount = S[i].maxcount;
+        if (S[i].maxgap > maxgap) maxgap = S[i].maxgap;
+    }
     printf("{\"engine\":\"lane_a_c\",\"trajectories\":%ld,\"events\":%lld,\"sim_wall_s\":%.4f,\"events_per_s\":%.6g,"
-           "\"stalls\":%lld,\"truncated_to_zero\":%lld,\"negative\":%lld,\"overflow\":%lld,\"mean\":[",
-           ntraj, ev, wall, ev / wall, stalls, trunc0, neg, ovf);
+           "\"stalls\":%lld,\"truncated_to_zero\":%lld,\"negative\":%lld,\"overflow\":%lld,"
+           "\"max_count\":%lld,\"max_gap_binades\":%d,\"mean\":[",
+           ntraj, ev, wall, ev / wall, stalls, trunc0, neg, ovf, maxcount, maxgap);
     int ns = m.N < 256 ? m.N : 256;
     double *mu = calloc(ns, sizeof(double));
     for (int q = 0; q < ns; ++q) {

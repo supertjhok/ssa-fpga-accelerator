@@ -51,11 +51,11 @@ import bngnet  # noqa: E402
 class LaneConfig:
     """Number formats. Defaults are the formats chosen by the precision study (README); the
     near-exact reference is W=52, Mc=24, Hm=Wsel=Wtau=0."""
-    W: int = 32                 # propensity alignment width (bits of the largest A_j)
+    W: int = 48                 # propensity alignment width (bits of the largest A_j)
     Mc: int = 17                # rate-constant mantissa bits
     count_bits: int = 24        # species count width; exceeding it is flagged, never wrapped
     Hm: int = 24                # significant bits kept in h_j (round half up); 0 = exact
-    Wsel: int = 32              # bits of r and of A0 used by the selection multiply; 0 = 64 x full
+    Wsel: int = 48              # bits of r and of A0 used by the selection multiply; 0 = 64 x full
     Wtau: int = 24              # significant bits of L and R in the waiting-time product; 0 = full
     Ft: int | None = None       # time fraction bits; None: as many as fit T_end in 63 bits
     neglog: NegLog = field(default_factory=NegLog)

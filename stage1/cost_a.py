@@ -65,8 +65,9 @@ def main() -> int:
         "24-bit counts": dict(count_bits=24, Mc=24, Hm=0, Wsel=0, Wtau=0),
         "trimmed: 24-bit counts, Hm 24, Mc 17, Wsel 32, Wtau 32": dict(count_bits=24, Mc=17, Hm=24, Wsel=32, Wtau=32),
         "lean: 20-bit counts, Hm 17, Mc 17, Wsel 24, Wtau 24": dict(count_bits=20, Mc=17, Hm=17, Wsel=24, Wtau=24),
-        "RECOMMENDED: 24-bit counts, Hm 24, Mc 17, Wsel 32, Wtau 24": dict(count_bits=24, Mc=17, Hm=24, Wsel=32, Wtau=24),
-        "RECOMMENDED, 17-bit counts": dict(count_bits=17, Mc=17, Hm=24, Wsel=32, Wtau=24),
+        "previous pick: 24-bit counts, Hm 24, Mc 17, Wsel 32, Wtau 24": dict(count_bits=24, Mc=17, Hm=24, Wsel=32, Wtau=24),
+        "RECOMMENDED: 24-bit counts, Hm 24, Mc 17, Wsel 48, Wtau 24": dict(count_bits=24, Mc=17, Hm=24, Wsel=48, Wtau=24),
+        "RECOMMENDED, 17-bit counts": dict(count_bits=17, Mc=17, Hm=24, Wsel=48, Wtau=24),
     }
     for path in sys.argv[1:] or [str(HERE.parent / "third_party/catalyst_models/multistate.net")]:
         nw = bngnet.read_net(Path(path))

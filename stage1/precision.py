@@ -43,7 +43,8 @@ SWEEP = (
     + [("nl_k", v) for v in (5, 3)] + [("nl_deg", 1)]
     + [("rc_k", v) for v in (5, 3)] + [("rc_deg", 1)]
 )
-MODELS = ["birth_death", "dimerisation", "two_stage", "telegraph", "isomerisation", "isomerisation_big", "dimerisation_big"]
+MODELS = ["birth_death", "dimerisation", "two_stage", "telegraph", "isomerisation", "isomerisation_big", "dimerisation_big",
+          "birth_death_t5", "isomerisation_transient"]
 
 
 def make_cfg(p: dict) -> LaneConfig:
@@ -54,7 +55,7 @@ def make_cfg(p: dict) -> LaneConfig:
 
 def run(model: str, p: dict, T: float, K: int, threads: int, seed: int) -> dict:
     cfg = make_cfg(p)
-    m = CompiledModel.from_net_file(TESTS / f"{model}.net", Mc=p["Mc"])
+    m = CompiledModel.from_net_file(TESTS / f"{model}.net", Mc=p["Mc"])  # model = .net stem
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
         f.write(export_text(m, cfg, T))
         path = f.name
@@ -92,7 +93,7 @@ def main() -> int:
     a = ap.parse_args()
     exact = json.loads((TESTS / "exact.json").read_text())
     configs = [("reference", dict(REFERENCE))]
-    rec = dict(W=32, Mc=17, Hm=24, Wsel=32, Wtau=24, nl_k=8, nl_deg=2, rc_k=8, rc_deg=2)
+    rec = dict(W=48, Mc=17, Hm=24, Wsel=48, Wtau=24, nl_k=8, nl_deg=2, rc_k=8, rc_deg=2)
     if not a.only or a.only in "recommended":
         configs.append(("recommended", rec))
     for key, v in SWEEP:
@@ -104,9 +105,9 @@ def main() -> int:
     for cname, p in configs:
         for model in a.models.split(","):
             ex = exact[model]
-            T = a.relax * ex["t_relax"]
+            T = ex.get("T", a.relax * ex["t_relax"])
             t0 = time.time()
-            r = run(model, p, T, a.k, a.threads, a.seed)
+            r = run(ex.get("net", model), p, T, a.k, a.threads, a.seed)
             zs = zscores(r, ex)
             rec = {"config": cname, "params": p, "model": model, "K": r["trajectories"], "T": T,
                    "events": r["events"], "max_abs_z": max(abs(z) for z in zs), "z": zs,

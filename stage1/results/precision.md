@@ -3,7 +3,7 @@
 K = 20000 trajectories per run, T = 10.0 relaxation times. Cells: max |z| over the means and
 variances of all species against the exact stationary law. Reference: W=52, Mc=24, Hm=0, Wsel=0, Wtau=0, nl_k=8, nl_deg=2, rc_k=8, rc_deg=2.
 
-| Config | birth_death | dimerisation | two_stage | telegraph | isomerisation | isomerisation_big | dimerisation_big |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| reference | 1.5 | 1.2 | 2.0 | 2.2 | 0.4 | 0.5 | 1.5 |
-| recommended | 1.5 | 1.2 | 2.0 | 2.2 | 0.4 | 0.5 | 1.5 |
+| Config | birth_death | dimerisation | two_stage | telegraph | isomerisation | isomerisation_big | dimerisation_big | birth_death_t5 | isomerisation_transient |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| reference | 1.5 | 1.2 | 2.0 | 2.2 | 0.4 | 0.5 | 1.5 | 1.0 | 0.9 |
+| recommended | 1.5 | 1.2 | 2.0 | 2.2 | 0.4 | 0.5 | 1.5 | 1.0 | 0.9 |

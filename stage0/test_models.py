@@ -15,6 +15,12 @@
   "0.5*kf" (BioNetGen's symmetry factor), so the canonical constant is c_f = kf: an engine that gets the
   A + A convention wrong is off by a factor of 2 in c_f and fails the check.
 
+Time-dependent versions (sensitive to waiting-time errors, which a stationary law hardly sees):
+- birth_death_t5:            birth_death from A = 0, evaluated at T = 5: A ~ Poisson(100 (1 - e^-0.5)).
+- isomerisation_transient:   A = 100000, B = 0 at t = 0, evaluated at T = 0.3: each molecule is
+  independent, so A ~ Binomial(n, p(T)), p(t) = kb/(kf+kb) + kf/(kf+kb) e^-(kf+kb)t.
+Entries with "net" and "T" in exact.json name the .net file to run and the evaluation time.
+
 Stress versions for the precision study (large counts, so rounding in the datapath can show):
 - isomerisation_big: n = 100000 (h ~ 2^17).
 - dimerisation_big:  n_tot = 4000 (C(A, 2) ~ 2^20); exact law again by detailed balance.
@@ -184,6 +190,11 @@ def main() -> int:
     (OUT / "isomerisation.net").write_text(ISOMERISATION)
     (OUT / "isomerisation_big.net").write_text(_iso_net(KF, KB, BIG_N))
     (OUT / "dimerisation_big.net").write_text(_dim_net(BIGD_KF, BIGD_KR, BIGD_NTOT))
+    (OUT / "isomerisation_transient.net").write_text(_iso_net(KF, KB, BIG_N).replace(
+        f"1 A() {round(BIG_N * KB / (KF + KB))}", f"1 A() {BIG_N}").replace(
+        f"2 B() {BIG_N - round(BIG_N * KB / (KF + KB))}", "2 B() 0"))
+    lam = 100.0 * (1 - math.exp(-0.5))
+    pt = KB / (KF + KB) + KF / (KF + KB) * math.exp(-(KF + KB) * 0.3)
     m, p_mean = KR / GR, KP / GP * KR / GR
     piso = KB / (KF + KB)
     D = KA / (KA + GA)
@@ -197,6 +208,9 @@ def main() -> int:
                           "var": [NISO * piso * (1 - piso)] * 2, "t_relax": 1 / (KF + KB)},
         "isomerisation_big": {"mean": [BIG_N * piso, BIG_N * (1 - piso)],
                               "var": [BIG_N * piso * (1 - piso)] * 2, "t_relax": 1 / (KF + KB), "stress": True},
+        "birth_death_t5": {"net": "birth_death", "T": 5.0, "mean": [lam, 0.0], "var": [lam, 0.0], "t_relax": 10.0},
+        "isomerisation_transient": {"T": 0.3, "mean": [BIG_N * pt, BIG_N * (1 - pt)],
+                                    "var": [BIG_N * pt * (1 - pt)] * 2, "t_relax": 1 / (KF + KB)},
         "dimerisation_big": {**dimerisation_exact(BIGD_KF, BIGD_KR, BIGD_NTOT), "t_relax": 1.0, "stress": True},
     }
     (OUT / "exact.json").write_text(json.dumps(exact, indent=1))
