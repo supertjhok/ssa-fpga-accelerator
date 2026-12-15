@@ -43,15 +43,12 @@ def ft_tint(cfg: LaneConfig, T_end: float) -> tuple[int, int]:
     return Ft, int(round(T_end * (1 << Ft)))
 
 
-def package(m: CompiledModel, cfg: LaneConfig, T_end: float, slots: int, m_max: int = 0, n_max: int = 0) -> str:
-    """m_max > 0: a configurable lane (CONFIG = 1) of m_max reactions and n_max species; the model is
-    padded with zero-rate reactions and zero-count species, and its structure becomes the defaults
-    of run-time inputs."""
+def lane_tables(m: CompiledModel, M: int, N: int) -> dict:
+    """The model as lane tables padded to M reactions and N species: reaction type and reactants
+    (rt, ra, rb), rate mantissa and exponent (C, ce), initial counts x0, stoichiometry delta[j][i]."""
     M_real, N_real = len(m.C), len(m.x0)
-    config = m_max > 0
-    if config and (M_real > m_max or N_real > n_max):
-        raise SystemExit(f"model needs {M_real} reactions / {N_real} species; lane has {m_max} / {n_max}")
-    M, N = (m_max, n_max) if config else (M_real, N_real)
+    if M_real > M or N_real > N:
+        raise SystemExit(f"model needs {M_real} reactions / {N_real} species; lane has {M} / {N}")
     rt, ra, rb = [], [], []
     for reac in m.reac:
         if len(reac) == 0:
@@ -64,20 +61,27 @@ def package(m: CompiledModel, cfg: LaneConfig, T_end: float, slots: int, m_max: 
             rt.append(RT_HETERO); ra.append(reac[0][0]); rb.append(reac[1][0])
         else:
             raise SystemExit(f"unsupported reactant pattern {reac}")
-    dmax = 0
-    delta = [[0] * N_real for _ in range(M_real)]
+    delta = [[0] * N for _ in range(M)]
     for j, net in enumerate(m.net):
-        for s, d in net:
-            delta[j][s] = d
-            dmax = max(dmax, abs(d))
+        for s_, d in net:
+            if abs(d) > 127:
+                raise SystemExit("stoichiometry beyond +-127")
+            delta[j][s_] = d
     pad = M - M_real
-    rt += [RT_ORDER0] * pad; ra += [0] * pad; rb += [0] * pad
-    C = list(m.C) + [0] * pad
-    ce = list(m.ce) + [0] * pad
-    x0 = list(m.x0) + [0] * (N - N_real)
-    delta = [row + [0] * (N - N_real) for row in delta] + [[0] * N for _ in range(pad)]
-    if dmax > 127:
-        raise SystemExit("stoichiometry beyond +-127")
+    return dict(rt=rt + [RT_ORDER0] * pad, ra=ra + [0] * pad, rb=rb + [0] * pad,
+                C=list(m.C) + [0] * pad, ce=list(m.ce) + [0] * pad,
+                x0=list(m.x0) + [0] * (N - N_real), delta=delta, M_real=M_real, N_real=N_real)
+
+
+def package(m: CompiledModel, cfg: LaneConfig, T_end: float, slots: int, m_max: int = 0, n_max: int = 0) -> str:
+    """m_max > 0: a configurable lane (CONFIG = 1) of m_max reactions and n_max species; the model is
+    padded with zero-rate reactions and zero-count species, and its structure becomes the defaults
+    of run-time inputs."""
+    M_real, N_real = len(m.C), len(m.x0)
+    config = m_max > 0
+    M, N = (m_max, n_max) if config else (M_real, N_real)
+    t = lane_tables(m, M, N)
+    rt, ra, rb, C, ce, x0, delta = (t[k] for k in ("rt", "ra", "rb", "C", "ce", "x0", "delta"))
     Ft, T_int = ft_tint(cfg, T_end)
     nl, rc = cfg.neglog.ln1p, cfg.recip.inv1p
     for u in (nl, rc):

@@ -190,11 +190,59 @@ the model; a model larger than all of them needs a per-model build (or, later, a
   sizes: dimerisation, DSMTS 003 (SBML), Vilar, multistate.
 - Each size is one bitstream per board, built once; a new model needs only its tables.
 
+## Multi-lane top (2026-12-15)
+
+[rtl/ssa_top.sv](rtl/ssa_top.sv) holds `L` configurable lanes behind one 32-bit register bus (map
+in [rtl/ssa_regs.sv](rtl/ssa_regs.sv), mirrored in [host.py](host.py)). Each lane can run a
+different model of the build's size.
+
+- **Commands.** `SEL` is a lane mask, and commands go to every selected lane: set a reaction, load
+  a stoichiometry row, set the time format, or load a slot (counts plus RNG state). One model can
+  be broadcast to several lanes; slot loads go to one lane each, so the RNG streams differ.
+- **Narrow broadcast.** Only the 32-bit write data and 12-bit address are broadcast, through `BP`
+  register stages ([rtl/lane_slice.sv](rtl/lane_slice.sv)). Each slice keeps its own staging copy,
+  its model registers and a command decoder, so the wide vectors (272-bit counts, 128-bit RNG
+  state) never cross the die.
+- **Readout word by word.** Each slice picks the 32-bit word locally, so only an L:1 32-bit mux
+  crosses lanes. A read returns 5 + BP cycles after it is issued. Reads see every earlier write,
+  including status a lane returns for it (the ERR flag of a refused command).
+- **Safety.** Loads, model writes and readout need the lane idle (`RUN` bit low for K cycles,
+  shown in `IDLE`). A command reaching a busy lane is skipped and sets `ERR`.
+- **Host program.** [host.py](host.py) writes the bus program that loads models, loads slots, runs
+  and reads out. That program is also the model image the ARM driver will write over AXI in
+  stage 3. [tb/tb_top.sv](tb/tb_top.sv) replays it.
+
+**Bit-exact** ([sim_top.py](sim_top.py), every slot of every lane against the C copy):
+
+| Build | Lanes | Events | Result |
+|---|---|---:|---|
+| 16 × 16 | dimerisation, DSMTS 003 (SBML), dimerisation (same broadcast load, other streams), telegraph | 12,371 | PASS |
+| 24 × 16 | multistate, Vilar, DSMTS 004 (SBML) | 1,056,849 | PASS |
+
+The first run also sent a command to running lanes: it set ERR, the write cleared it, and the
+results were unchanged.
+
+**Full chip** ([synth_top.tcl](synth_top.tcl), whole array placed and routed out of context on
+the XC7Z045, 200 MHz): 10 lanes of 16 × 16, `BP = 2`.
+
+| WNS | LUT | Slices | FF | DSP | BRAM | Dynamic power (vectorless) | Peak events/s | nJ/event |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| +0.23 ns (209.8 MHz) | 185.2 k (85 %) | 52.6 k (96 %) | 140 k (32 %) | 530 (59 %) | 195 (36 %) | 11.4 W | 2.0 × 10⁹ | 5.7 |
+
+The worst paths are inside the lanes, the same ones as in the single-lane builds. Getting there took
+two fixes, both on the broadcast:
+- **First run: −17 ps.** Every worst path started at the last broadcast address register, which fed
+  the decoders of all ten slices. Fix: a per-slice input register, so all decoding is local.
+- **Second run: +2 ps.** Synthesis had merged the ten new registers with an identical one in the
+  top, recreating the high-fanout net. `dont_touch` keeps one per slice (final row above).
+
+The 18.5 k LUT per slice is the standalone lane plus about 0.5 k for the slice's registers.
+Slices are 96 % used, so the device is effectively full. The array still needs the stage 3 shell
+(AXI and DMA): if that shell does not fit, the array drops to 9 lanes.
+
 ## Next
 
-1. Multi-lane top for the size set: loader for the tables, readout, per-lane model selection.
-2. Stage 3: lanes behind the FDFD shell. Command FSM, slot refill, output path, ARM-side control,
+1. Stage 3: lanes behind the FDFD shell. Command FSM, slot refill, output path, ARM-side control,
    board power measurement. This is the step the energy claim needs.
-3. A multi-lane top: 14 multistate lanes, or 16 Vilar, sharing configuration and a readout
-   mux. This needs a full-chip place and route to confirm that 200 MHz holds when the device is
-   about 90 % full.
+2. Slot refill: start a new trajectory in a slot as soon as its old one finishes, instead of
+   waiting for the slowest slot of the batch.
