@@ -1,7 +1,7 @@
 // Register map of ssa_top (32-bit word addresses). Mirrored in stage2/host.py; change both.
 //
 // Global
-//   ID       0x000  RO  32'h55A0_0001
+//   ID       0x000  RO  32'h55A0_0003
 //   GEOM     0x001  RO  {L, M, N, K_SLOTS} (bytes, L in 31:24)
 //   GEOM2    0x002  RO  {16'b0, MC, CB}
 //   RUN      0x004  RW  bit l: lane l issues slots while set
@@ -11,6 +11,20 @@
 //   SEL      0x007  RW  bit l: lane l takes the commands below (several bits: broadcast)
 //   ERR      0x008  RW1C bit 0: a command reached a selected lane that was not idle (it was skipped)
 //   RDST     0x009  RO  bit 0: the readout buffers hold the slot named by the last RDSEL write
+// Record DMA (records stream to a ring in memory through the AXI4 write master; rec_dma.sv)
+//   DMA_CTL  0x00A  RW  bit 0: enable (the record mux takes head records from every lane; REC_POP
+//                       is then not to be used). Write bit 1: clear the pointers and counters
+//                       (only while disabled and DMA_ST.idle)
+//   DMA_BASE 0x00B  RW  ring base address (bytes, aligned to the ring size)
+//   DMA_LOG2 0x00C  RW  ring size: 2^n bytes, 7 <= n <= 30
+//   DMA_RD   0x00D  RW  beats (8 bytes) the consumer has read, free-running; the writer never
+//                       passes DMA_RD + ring beats
+//   DMA_WR   0x00E  RO  beats written to memory (write responses received), free-running
+//   DMA_ST   0x00F  RO  bit 0 idle: every lane's FIFO and head empty, nothing in the mux, the beat
+//                       FIFO or in flight; bits 31:16: records sent (mod 2^16)
+//   DMA_NREC 0x003  RO  records sent (32 bits)
+//   A record is RW/2 beats (RW words, word 0 in bits 31:0 of beat 0), word 0 carrying the lane in
+//   bits 15:12. Records are contiguous in the ring and may wrap at its end.
 // Staging (every lane keeps a copy; a command uses it)
 //   STG_X    0x010..0x01F  counts, N x CB bits packed from bit 0 of word 0
 //   STG_RNG  0x020..0x023  RNG state {s1, s0}, s0 in words 0-1
@@ -46,10 +60,12 @@
 // Bus: one write or one read per cycle; a read returns bus_rdata with bus_rvalid 5 + BP cycles
 // after bus_re (BP: ssa_top's broadcast stages).
 package ssa_regs;
-    localparam logic [31:0] ID_VALUE = 32'h55A0_0002;
+    localparam logic [31:0] ID_VALUE = 32'h55A0_0003;
     localparam logic [11:0] A_ID = 12'h000, A_GEOM = 12'h001, A_GEOM2 = 12'h002, A_RUN = 12'h004,
                             A_DONE = 12'h005, A_IDLE = 12'h006, A_SEL = 12'h007, A_ERR = 12'h008,
-                            A_RDST = 12'h009,
+                            A_RDST = 12'h009, A_DMA_CTL = 12'h00A, A_DMA_BASE = 12'h00B,
+                            A_DMA_LOG2 = 12'h00C, A_DMA_RD = 12'h00D, A_DMA_WR = 12'h00E,
+                            A_DMA_ST = 12'h00F, A_DMA_NREC = 12'h003,
                             A_STG_X = 12'h010, A_STG_RNG = 12'h020, A_STG_D = 12'h024, A_STG_C = 12'h02C,
                             A_STG_RC = 12'h02D, A_STG_FT = 12'h02E, A_STG_TL = 12'h030, A_STG_TH = 12'h031,
                             A_STG_N = 12'h032, A_REC_POP = 12'h049, A_REC_CNT = 12'h069, A_RF_LEFT = 12'h06A,

@@ -6,7 +6,7 @@ image's own ps7_init.tcl at run time. Workspace C:/temp/ssa_arm/ws:
   ssarun   core 0, domain a9_0: the bus-program runner (ssarun.c)
   pwrmon1  core 1, domain a9_1 (USE_AMP=1: no SCU/L2 setup), linked at 0x01000000 (14 MiB, clear of
            ssarun's code at 0x00100000 and its data from 0x01F00000): the power monitor (pwrmon1.c)
-Core 0 must start first: its boot code invalidates the SCU tags.
+Core 0 must start first: its boot code invalidates the SCU tags. Both apps build at -O2.
 """
 import os
 import re
@@ -35,6 +35,9 @@ for name, dom, src in (("ssarun", "a9_0", "ssarun.c"), ("pwrmon1", "a9_1", "pwrm
     except Exception:
         app = client.create_app_component(name=name, platform=xpfm, domain=dom, template="empty_application")
     shutil.copy(os.path.join(HERE, src), os.path.join(WS, name, "src", src))
+    uc = os.path.join(WS, name, "src", "UserConfig.cmake")      # -O2 (the template's default is -O0)
+    t = open(uc).read()
+    open(uc, "w").write(re.sub(r"set\(USER_COMPILE_OPTIMIZATION_LEVEL -O\w\)", "set(USER_COMPILE_OPTIMIZATION_LEVEL -O2)", t))
     if name == "pwrmon1":
         ld = os.path.join(WS, name, "src", "lscript.ld")
         s = open(ld).read()

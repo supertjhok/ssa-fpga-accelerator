@@ -240,9 +240,42 @@ The 18.5 k LUT per slice is the standalone lane plus about 0.5 k for the slice's
 Slices are 96 % used, so the device is effectively full. The array still needs the stage 3 shell
 (AXI and DMA): if that shell does not fit, the array drops to 9 lanes.
 
+## Record DMA (2026-12-15)
+
+Finished trajectories (refill mode) leave the lanes through a DMA instead of register reads:
+- each slice shows one 64-bit beat of its head record, picked by a broadcast beat index;
+- a record mux in [rtl/ssa_top.sv](rtl/ssa_top.sv) takes whole records from the lanes round-robin
+  (a 6-cycle cooldown per lane after a pop), tags the lane into word 0 (bits 15:12), and only
+  starts a record when the DMA FIFO has room for two;
+- [rtl/rec_dma.sv](rtl/rec_dma.sv) is an AXI4 write master: a 512-beat block-RAM FIFO, bursts of
+  at most 16 beats that never cross 128 bytes, up to 8 in flight, a ring of 2^LOG2 bytes with
+  free-running beat pointers (`DMA_WR` advances on write responses, the consumer writes `DMA_RD`),
+  and a flush of partial bursts after 32 quiet cycles. Registers `DMA_CTL/BASE/LOG2/RD/WR/ST/NREC`
+  in [rtl/ssa_regs.sv](rtl/ssa_regs.sv); `ID` is now 0x55A0_0003.
+
+[tb/tb_top.sv](tb/tb_top.sv) has an AXI slave memory model with random ready and response delays
+that checks the protocol (burst boundaries, W after AW, WLAST), and op D consumes the ring as the
+ARM does. `sim_top.py --dma LOG2` runs it.
+
+| Run (simulation, every record against the C copy) | Lanes | Events | Result |
+|---|---:|---:|---|
+| 16 × 16, refill 1,500, 1 KB ring (wraps and fills many times) | 1 | 12,433 | PASS |
+| 16 × 16, refill 200, 4 KB ring | 3 | 28,039 | PASS |
+| 16 × 16, refill 300, 64 KB ring, 10 mixed models | 10 | 126,362 | PASS |
+| 24 × 16, refill 100, multistate + decay | 2 | 941,965 | PASS |
+| 32 × 16, refill 100, chain15 (32 × 15) + multistate | 2 | 1,137,688 | PASS |
+
+The register-bus drain and batch mode were rerun with the DMA in the RTL (DMA disabled) and still pass.
+
+**xsim trap:** with `$fatal` calls in the testbench's AXI model process, xsim 2026.1 crashed while
+initialising the simulation (`XSIM 43-3915`, empty crash log). The testbench now prints `FATAL:`
+and calls `$finish`. Variables declared inside the case item for op D also made the loop misbehave
+(it never saw the ring advance); they are now declared at the top of the process.
+
 ## Next
 
-Stage 3 is done: the array runs on the board with slot refill, ARM control and power measured
-([../stage3/README.md](../stage3/README.md)): 1.99 × 10⁹ events/s, 4.6 nJ/event on the PL rails,
-bit-exact. Note for any rebuild: [check_ram_we.tcl](check_ram_we.tcl) runs after synthesis (see
-the block-RAM trap in the stage 3 README).
+Stage 3 is done: the array runs on the board with slot refill, the record DMA, ARM control and
+power measured, in three sizes ([../stage3/README.md](../stage3/README.md)): up to 1.99 × 10⁹
+events/s and 4.6 nJ/event on the PL rails, bit-exact. Note for any rebuild:
+[check_ram_we.tcl](check_ram_we.tcl) runs after synthesis (see the block-RAM trap in the stage 3
+README).

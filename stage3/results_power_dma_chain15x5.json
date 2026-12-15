@@ -1,0 +1,108 @@
+{
+ "lanes": [
+  "stage1/tests/models/chain15.net:20:1",
+  "stage1/tests/models/chain15.net:20:2",
+  "stage1/tests/models/chain15.net:20:3",
+  "stage1/tests/models/chain15.net:20:4",
+  "stage1/tests/models/chain15.net:20:5"
+ ],
+ "size": [
+  32,
+  16
+ ],
+ "image_lanes": 5,
+ "refill": 300000,
+ "dma_log2": 24,
+ "hash": true,
+ "run_s": 9.0405287825,
+ "events": 9037551216,
+ "events_per_s": 999670642.4401011,
+ "pass_": true,
+ "ctrl": {
+  "magic": 1436598494,
+  "prog_addr": 33554432,
+  "prog_words": 6034,
+  "out_addr": 134217728,
+  "out_cap": 16777216,
+  "status": 24589,
+  "out_words": 379,
+  "err_code": 0,
+  "err_pc": 0,
+  "records": 1500320
+ },
+ "power": {
+  "period_us": 20000,
+  "status": 2989,
+  "sweeps_failed": 0,
+  "idle": {
+   "records": 400,
+   "bad_records": 0,
+   "VCCINT": {
+    "v": 1.007,
+    "a": 2.4346,
+    "w": 2.4517
+   },
+   "VCCAUX": {
+    "v": 1.8196,
+    "a": 0.0729,
+    "w": 0.1326
+   },
+   "VCC1V5_PL": {
+    "v": 1.5062,
+    "a": 0.0449,
+    "w": 0.0676
+   },
+   "VADJ": {
+    "v": 2.482,
+    "a": 0.0938,
+    "w": 0.2327
+   },
+   "VCC3V3": {
+    "v": 3.2996,
+    "a": 0.0469,
+    "w": 0.1547
+   },
+   "total_w": 3.039,
+   "total_w_p05_p95": [
+    2.997,
+    3.078
+   ]
+  },
+  "run": {
+   "records": 452,
+   "bad_records": 0,
+   "VCCINT": {
+    "v": 1.0099,
+    "a": 5.7272,
+    "w": 5.7838
+   },
+   "VCCAUX": {
+    "v": 1.8268,
+    "a": 0.0737,
+    "w": 0.1347
+   },
+   "VCC1V5_PL": {
+    "v": 1.5147,
+    "a": 0.0434,
+    "w": 0.0657
+   },
+   "VADJ": {
+    "v": 2.494,
+    "a": 0.0938,
+    "w": 0.2338
+   },
+   "VCC3V3": {
+    "v": 3.2969,
+    "a": 0.0469,
+    "w": 0.1545
+   },
+   "total_w": 6.373,
+   "total_w_p05_p95": [
+    6.26,
+    6.504
+   ]
+  }
+ },
+ "nj_per_event_gross_ucd": 6.375099687277114,
+ "nj_per_event_net_ucd": 3.335098439884183
+}

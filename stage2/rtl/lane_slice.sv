@@ -16,7 +16,14 @@ module lane_slice
     output logic [31:0] r_word,        // readout word, two cycles after its address arrives
     output logic        done,          // registered status
     output logic        idle,
-    output logic        err            // one-cycle pulse: a command found this lane busy
+    output logic        err,           // one-cycle pulse: a command found this lane busy
+    // record DMA (ssa_top's record mux): beat dma_idx of the head record two cycles after dma_idx,
+    // head valid and FIFO-empty status (registered), and a pop of the head record
+    input  wire  [3:0]  dma_idx,
+    input  wire         dma_pop,
+    output logic [63:0] dma_beat,
+    output logic        head_vo,
+    output logic        empty
 );
     localparam int NXW = (N * CB + 31) / 32;       // words of a count vector
     localparam int NDW = (N * 8 + 31) / 32;        // words of a stoichiometry row
@@ -24,6 +31,7 @@ module lane_slice
     localparam int RW = 1 + NXW + 2 + 6;           // record words: header, counts, time, statistics
     localparam int FD = 512;                       // record FIFO depth
     localparam int FAW = $clog2(FD);
+    localparam int NB = (RW + 1) / 2;              // 64-bit beats of a record
     initial begin
         if (!CONFIG) $error("lane_slice needs a configurable lane (CONFIG = 1)");
         if (NXW > 16 || NDW > 8) $error("N = %0d too large for the staging windows", N);
@@ -154,6 +162,8 @@ module lane_slice
     // The head is fetched two cycles after it becomes available; REC_CNT reads 0 until it is in
     // place, so a host that waits for REC_CNT > 0 always reads a whole, current head record.
     // Issue pauses (gate) while the FIFO could not take one record per slot in flight.
+    logic [3:0] dma_idx_r;
+    logic       dma_pop_r;
     (* ram_style = "block" *) logic [RW*32-1:0] fmem [FD];
     logic [FAW-1:0] wp, rp;
     logic [FAW:0]   nmem;                          // records in fmem not yet fetched
@@ -175,13 +185,24 @@ module lane_slice
         if (fetch_d) begin
             head <= fq;
             head_v <= 1'b1;
-        end else if (pop_me) head_v <= 1'b0;
+        end else if (pop_me || dma_pop_r) head_v <= 1'b0;
         gate <= nmem < (FAW+1)'(FD - K_SLOTS - 16);
         if (rst) begin
             wp <= '0; rp <= '0; nmem <= '0; fetch_d <= 1'b0; head_v <= 1'b0; gate <= 1'b1;
         end
     end
     wire [31:0] rec_cnt = head_v ? 32'(nmem) + 32'd1 : 32'd0;
+
+    // ---- record DMA port -------------------------------------------------------------------------
+    wire  [NB*64-1:0] head_b = (NB*64)'(head);
+    always_ff @(posedge clk) begin
+        dma_idx_r <= dma_idx;
+        dma_pop_r <= dma_pop;
+        dma_beat <= head_b[dma_idx_r * 64 +: 64];
+        head_vo <= head_v && !dma_pop_r;
+        empty <= !head_v && nmem == 0 && !rec_valid && !fetch && !fetch_d;
+        if (rst) dma_pop_r <= 1'b0;
+    end
 
     // ---- readout word mux ----------------------------------------------------------------------
     wire [NXW*32-1:0] xw = (NXW*32)'(rd_x);

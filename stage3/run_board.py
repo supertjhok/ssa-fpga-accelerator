@@ -41,7 +41,8 @@ ST_DONE, ST_ERROR = 0x600D, 0xE0
 CTRL_FMT = "<16I"
 PL_HZ, GT_HZ = 200e6, 400e6
 
-OPS = {"W": (1, 2), "R": (2, 1), "P": (3, 3), "N": (4, 1), "M": (5, 0), "Q": (6, 2)}
+OPS = {"W": (1, 2), "R": (2, 1), "P": (3, 3), "N": (4, 1), "M": (5, 0), "Q": (6, 2), "D": (7, 2), "H": (8, 2)}
+RING = 0x10000000                             # record DMA ring (ssarun maps it outer non-cacheable)
 
 
 def encode(prog: host.Program) -> list[int]:
@@ -78,7 +79,11 @@ def decode_all(words: list[int], nw: int) -> list[str]:
     lines, i = [], 0
     while i < len(words):
         tag = words[i]
-        if tag == 0x51:
+        if tag == 0x48:                       # hash drain summary: lane, sum (2 words), 64 counts
+            lane, hs = words[i + 1], words[i + 2] | (words[i + 3] << 32)
+            lines.append(f"HASH {lane} {hs} " + " ".join(map(str, words[i + 4:i + 68])))
+            i += 68
+        elif tag == 0x51:
             lane = words[i + 1]
             lines.append(f"REC {lane} " + " ".join(f"{w:08x}" for w in words[i + 2:i + 2 + nw]))
             i += 2 + nw
@@ -93,7 +98,9 @@ def marks_raw(words: list[int], nw: int) -> list[int]:
     """The marks' global-timer values (400 MHz), in order."""
     out, i = [], 0
     while i < len(words):
-        if words[i] == 0x51:
+        if words[i] == 0x48:
+            i += 68
+        elif words[i] == 0x51:
             i += 2 + nw
         else:
             if words[i] == 0x4D:
@@ -103,6 +110,17 @@ def marks_raw(words: list[int], nw: int) -> list[int]:
 
 
 def program_fpga(bit: Path) -> None:
+    """Reset the whole Zynq (PS and PL), then load the bitstream. The system reset matters with the
+    record DMA: a PL reloaded while S_AXI_HP0 is enabled can leave a partial transaction in the PS
+    side of the port, after which every DMA write hangs (seen 2026-12-15 going from the 24x16 to the
+    32x16 image); neither the PL reset nor ps7_init clears it."""
+    WORK.mkdir(parents=True, exist_ok=True)
+    (WORK / "sysrst.tcl").write_text('connect\ntargets -set -nocase -filter {name =~ "APU*"}\n'
+                                     'rst -system\nafter 2000\nputs SYSRST_DONE\ndisconnect\n')
+    r = subprocess.run([XSDB, str(WORK / "sysrst.tcl")], capture_output=True, text=True)
+    if "SYSRST_DONE" not in r.stdout:
+        sys.stdout.write(r.stdout[-2000:] + r.stderr[-2000:])
+        raise SystemExit("system reset failed")
     r = subprocess.run([VIVADO, "-mode", "batch", "-nojournal", "-nolog", "-source",
                         str(HERE / "synth" / "program_zc706.tcl"), "-tclargs", str(bit)],
                        capture_output=True, text=True)
@@ -219,6 +237,12 @@ def main() -> int:
     ap.add_argument("--size", nargs=2, type=int, required=True, metavar=("M", "N"))
     ap.add_argument("--lanes", type=int, default=10, help="lanes in the image")
     ap.add_argument("--refill", type=int, default=0)
+    ap.add_argument("--dma", type=int, default=0, metavar="LOG2",
+                    help="refill records through the record DMA into a 2^LOG2-byte ring at 0x1000_0000 "
+                         "(<= 24); default: the ARM drains them over the register bus")
+    ap.add_argument("--hash", action="store_true",
+                    help="with --dma: the ARM keeps per-lane record hashes and per-slot counts only "
+                         "(checked against the C copy just the same; for runs too big to read back)")
     ap.add_argument("--image", type=Path, default=HERE / "build" / "img_10x16x16")
     ap.add_argument("--program", action="store_true", help="load the bitstream first")
     ap.add_argument("--timeout", type=float, default=1800.0)
@@ -236,7 +260,10 @@ def main() -> int:
         raise SystemExit(f"{len(specs)} lanes asked, the image has {a.lanes}")
     if a.program:
         program_fpga(a.image / "ssa_zc706.bit")
-    p = sim_top.build_program(specs, g, cfg, a.lanes, a.refill)
+    if a.dma and not 7 <= a.dma <= 24:
+        raise SystemExit("--dma: 7..24")
+    p = sim_top.build_program(specs, g, cfg, a.lanes, a.refill, (RING, a.dma) if a.dma else None,
+                              1 if a.hash else 0)
     if a.power:                                     # idle baseline: [mark, wait, mark] before it all
         pre = host.Program()
         pre.mark()
@@ -257,7 +284,8 @@ def main() -> int:
     run_gt = gt[-2:] if not a.power else gt[2:4]
     run_s = (run_gt[1] - run_gt[0]) / GT_HZ
     ev = sim_top.LAST.get("events", 0)
-    res = dict(lanes=a.lane, size=a.size, image_lanes=a.lanes, refill=a.refill, run_s=run_s, events=ev,
+    res = dict(lanes=a.lane, size=a.size, image_lanes=a.lanes, refill=a.refill, dma_log2=a.dma, hash=a.hash,
+               run_s=run_s, events=ev,
                events_per_s=ev / run_s if run_s else None, pass_=rc == 0, ctrl=ctl)
     print(f"run on the board: {run_s:.6f} s between the marks (RUN set .. all drained/done), "
           f"{ev} events, {ev / run_s:.4g} events/s; PC wait {wall:.1f} s")

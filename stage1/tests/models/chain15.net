@@ -1,0 +1,78 @@
+# chain15: a reversible conversion chain of 15 species with inflow, outflow and one
+# bimolecular pairing: 32 reactions x 15 species, the 32x16 lane's test model
+begin parameters
+    1 k0 20.0
+    2 kf 1.0
+    3 kb 0.5
+    4 kx 0.8
+    5 kd 0.01
+    6 ks 0.3
+end parameters
+begin species
+    1 S1() 10
+    2 S2() 0
+    3 S3() 0
+    4 S4() 0
+    5 S5() 0
+    6 S6() 0
+    7 S7() 0
+    8 S8() 0
+    9 S9() 0
+    10 S10() 0
+    11 S11() 0
+    12 S12() 0
+    13 S13() 0
+    14 S14() 0
+    15 S15() 0
+end species
+begin reactions
+    1 0 1 k0
+    2 1 2 kf
+    3 2 1 kb
+    4 2 3 kf
+    5 3 2 kb
+    6 3 4 kf
+    7 4 3 kb
+    8 4 5 kf
+    9 5 4 kb
+    10 5 6 kf
+    11 6 5 kb
+    12 6 7 kf
+    13 7 6 kb
+    14 7 8 kf
+    15 8 7 kb
+    16 8 9 kf
+    17 9 8 kb
+    18 9 10 kf
+    19 10 9 kb
+    20 10 11 kf
+    21 11 10 kb
+    22 11 12 kf
+    23 12 11 kb
+    24 12 13 kf
+    25 13 12 kb
+    26 13 14 kf
+    27 14 13 kb
+    28 14 15 kf
+    29 15 14 kb
+    30 15 0 kx
+    31 3,7 11 kd
+    32 11 3,7 ks
+end reactions
+begin groups
+    1 S1 1
+    2 S2 2
+    3 S3 3
+    4 S4 4
+    5 S5 5
+    6 S6 6
+    7 S7 7
+    8 S8 8
+    9 S9 9
+    10 S10 10
+    11 S11 11
+    12 S12 12
+    13 S13 13
+    14 S14 14
+    15 S15 15
+end groups

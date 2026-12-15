@@ -1,11 +1,61 @@
 # Stage 3: the lane array on the ZC706
 
-Ten 16×16 configurable lanes ([../stage2/rtl](../stage2/rtl)) run on the board behind an AXI4-Lite
-register port. ARM core 0 runs every step from model load to readout; the PC only loads a program,
-waits, and checks the results. Every result below was checked field by field against the C copy
-([../stage1/c/lane_a.c](../stage1/c/lane_a.c)).
+The configurable lanes ([../stage2/rtl](../stage2/rtl)) run on the board behind an AXI4-Lite
+register port, with a record DMA that writes finished trajectories into PS DDR. There are three
+images, one per lane size: 10 lanes of 16×16, 7 of 24×16, 5 of 32×16. ARM core 0 runs every step
+from model load to readout; the PC only loads a program, waits, and checks the results. Every
+result below was checked against the C copy ([../stage1/c/lane_a.c](../stage1/c/lane_a.c)): field
+by field, or, in hash mode, by a per-lane hash of every record plus per-slot record counts.
 
-## Results (2026-12-15, image `img_10x16x16`)
+## Results with the record DMA (2026-12-15)
+
+Power runs, one per image, records drained by DMA in hash mode, PL rails from the UCD90120A
+sampled every 20 ms (8 s idle baseline: image loaded, clock running, lanes stopped):
+
+| Image | Workload | Events | Board time | Events/s | Idle | Run | nJ/event gross | net of idle |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 16×16 × 10 | Vilar T=50 × 10, refill 12,000 | 17,447,628,700 | 8.761 s | **1.99 × 10⁹** | 3.87 W | 9.17 W | **4.61** | 2.66 |
+| 24×16 × 7 | multistate T=0.5 × 7, refill 100,000 | 4,781,294,333 | 3.417 s | **1.40 × 10⁹** | 3.50 W | 8.39 W | 6.00 | 3.49 |
+| 32×16 × 5 | chain15 T=20 × 5, refill 300,000 | 9,037,551,216 | 9.041 s | **1.00 × 10⁹** | 3.04 W | 6.37 W | 6.38 | 3.34 |
+
+Every lane ran at 1.00 event per cycle, the design's peak; 120,640, 700,448 and 1,500,320 records.
+The Vilar run reproduces the bus-drain run below exactly (same events, same time): for long
+trajectories the drain never mattered. chain15 ([../stage1/tests/models/chain15.net](../stage1/tests/models/chain15.net),
+32 reactions × 15 species) is a synthetic chain written to fill the 32×16 lane; no model in the
+repository needs it otherwise. multistate (18 × 9) is the one model that needs 24×16.
+
+**Record drain, short trajectories.** 10 lanes of dimerisation T=5 (about 69 events per
+trajectory), refill 20,000 each: 200,640 records, 13,782,539 events, all bit-exact.
+
+| Drain | ARM build | Board time | Events/s | Records/s |
+|---|---|---:|---:|---:|
+| Register bus (op Q, 20 reads per record) | -O0 | 0.747 s | 1.8 × 10⁷ | 0.27 M |
+| Register bus | -O2 | 0.547 s | 2.5 × 10⁷ | 0.37 M |
+| DMA, copy | -O0 | 0.373 s | 3.7 × 10⁷ | 0.54 M |
+| DMA, copy | -O2 | 0.121 s | 1.1 × 10⁸ | 1.66 M |
+| DMA, copy, prefetch 256 B ahead | -O2 | 0.071 s | **1.9 × 10⁸** | **2.81 M** |
+| DMA, hash, prefetch | -O2 | 0.079 s | 1.7 × 10⁸ | 2.52 M |
+
+The DMA path is 7.7× the register bus. It is still bound by the ARM, at about 200 MB/s of ring
+reads: every ring line is a cold miss (the ring is outer non-cacheable, so the L2 never holds it),
+and a 1 KB prefetch distance gains nothing over 256 B. At the lanes' peak (10 events per cycle)
+the 13.8 M events would take 6.9 ms; the board took 71 ms. Further gain would need a second consumer (core 1) or a ring the
+L2 can prefetch (outer cacheable, with L2 invalidation per range).
+
+Functional runs with the DMA in copy mode (every record, field by field):
+
+| Image | Run | Events | Records | Events/s |
+|---|---|---:|---:|---:|
+| 16×16 × 10 | refill 2,000, 10 mixed models (Vilar, dimerisation, DSMTS 003/004, telegraph, decay) | 300,409,409 | 20,640 | 2.0 × 10⁸ (Vilar lane sets the time) |
+| 24×16 × 7 | refill 500, multistate × 4, dimerisation, telegraph, decay | 14,175,973 | 3,948 | 7.2 × 10⁸ |
+| 24×16 × 7 | same, refill 2,000, hash mode | 51,880,431 | 14,448 | 7.2 × 10⁸ |
+| 32×16 × 5 | refill 500, chain15 × 2, multistate × 2, decay | 7,709,754 | 2,820 | 3.9 × 10⁸ |
+
+JSON: [results_power_dma_vilar10.json](results_power_dma_vilar10.json),
+[results_power_dma_multistate7.json](results_power_dma_multistate7.json),
+[results_power_dma_chain15x5.json](results_power_dma_chain15x5.json).
+
+## Results before the DMA (2026-12-15, first image: 10 × 16×16, register-bus drain only)
 
 | Run | Lanes | Events | Board time | Events/s | Check |
 |---|---:|---:|---:|---:|---|
@@ -34,22 +84,36 @@ Vivado's vectorless estimate for this image was 12.3 W dynamic; the measured run
 JSON: [results_batch10.json](results_batch10.json), [results_refill10.json](results_refill10.json),
 [results_power_vilar10.json](results_power_vilar10.json).
 
-## Image
+## Images
 
 [synth/build_image.tcl](synth/build_image.tcl): a block design with the PS7 (ZC706 preset, ARM at
-800 MHz), M_AXI_GP0 → AXI interconnect → [rtl/ssa_axil.sv](rtl/ssa_axil.sv) (AXI4-Lite slave, one
-transaction at a time) → `ssa_top` bus. One clock: FCLK0 at 200 MHz. Registers at 0x4000_0000
-(map: [../stage2/rtl/ssa_regs.sv](../stage2/rtl/ssa_regs.sv)). No 10 GbE and no PL DDR: the PS
-DDR holds the program and the results.
+800 MHz):
+- M_AXI_GP0 → AXI interconnect → [rtl/ssa_axil.sv](rtl/ssa_axil.sv) (AXI4-Lite slave, one
+  transaction at a time) → `ssa_top` bus. Registers at 0x4000_0000 (map:
+  [../stage2/rtl/ssa_regs.sv](../stage2/rtl/ssa_regs.sv));
+- the record DMA ([../stage2/rtl/rec_dma.sv](../stage2/rtl/rec_dma.sv), an AXI4 write master,
+  64-bit) → AXI interconnect (AXI4 to AXI3) → S_AXI_HP0 → PS DDR.
 
-| WNS | LUT | Slices | DSP | BRAM | Vectorless dynamic power |
-|---:|---:|---:|---:|---:|---:|
-| +0.100 ns | 191.2 k (87 %) | 53.5 k (98 %) | 530 | 215 | 12.3 W (Tj 47.5 °C) |
+One clock: FCLK0 at 200 MHz. No 10 GbE and no PL DDR: the PS DDR holds the program, the record
+ring and the results.
 
-Build, from a directory holding the size's `lane_model_pkg.sv`:
+| Image | WNS | LUT | Slices | DSP | BRAM | Vectorless power |
+|---|---:|---:|---:|---:|---:|---:|
+| `img_10x16x16` | +0.030 ns | 194.9 k (89 %) | 53.7 k (98 %) | 530 | 216 | 13.0 W |
+| `img_7x24x16` | +0.168 ns | 183.1 k (84 %) | 51.7 k (95 %) | 483 | 151.5 | 11.4 W |
+| `img_5x32x16` | +0.128 ns | 165.8 k (76 %) | 46.9 k (86 %) | 425 | 108.5 | 10.0 W |
 
-    python stage2/gen_model.py stage0/models/vilar_oscillator.net 50 stage3/build/img_10x16x16 --configurable 16 16
-    cd stage3/build/img_10x16x16 && vivado -mode batch -source ../../synth/build_image.tcl -tclargs 10 2
+The first DMA builds of the two larger images failed timing by 78 and 131 ps, on the DMA's own
+burst-issue decision (15 logic levels from the pending count back to itself). `rec_dma` now
+registers the available beats, ring room, beats to the boundary and next address one cycle ahead;
+the worst paths are back inside the lanes (16×16: the slices' DMA beat select).
+
+Build, from a directory holding the size's `lane_model_pkg.sv` (M = 16, 24 or 32; L = 10, 7 or 5):
+
+    python stage2/gen_model.py stage0/models/vilar_oscillator.net 50 stage3/build/img_LxMx16 --configurable M 16
+    cd stage3/build/img_LxMx16 && vivado -mode batch -source ../../synth/build_image.tcl -tclargs L 2
+
+Three builds ran side by side in separate directories without trouble.
 
 It writes `ssa_zc706.bit` only if timing is met, and `ssa_zc706_ps7_init.tcl` for the ARM.
 
@@ -57,20 +121,31 @@ It writes `ssa_zc706.bit` only if timing is met, and `ssa_zc706_ps7_init.tcl` fo
 
 - [arm/ssarun.c](arm/ssarun.c), core 0: interprets the bus program of
   [../stage2/host.py](../stage2/host.py) (write, read, poll, wait, mark, drain) from PS DDR, the
-  same program the simulation testbench replays. Marks are global-timer stamps.
+  same program the simulation testbench replays. Marks are global-timer stamps. Two DMA drains:
+  - op 7 (D, copy): consumes the ring (16 MB at 0x1000_0000, mapped inner write-back, outer
+    non-cacheable; L1-invalidated by address before each read, prefetched 256 B ahead) and
+    passes every record to the output;
+  - op 8 (H, hash): the same, but keeps only a per-lane sum of record hashes and per-slot record
+    counts (the refill order depends on timing, so the sum is order-independent). The PC
+    recomputes the sum from the C copy's records ([../stage2/host.py](../stage2/host.py)
+    `rec_hash`, `encode_record`).
 - [arm/pwrmon1.c](arm/pwrmon1.c), core 1 (AMP BSP): logs the UCD rails (adapted from FDFD_PE's
   `pwrmon.c`). Its control block and ring are mapped non-cacheable, so no cache maintenance
   crosses cores.
 - Build: `vivado -mode batch -source arm/mk_xsa.tcl` in `C:/temp/ssa_arm` (PS-only platform; or
-  copy FDFD's `zc706_ps.xsa`), then `vitis -s stage3/arm/mk_ssarun.py`.
+  copy FDFD's `zc706_ps.xsa`), then `vitis -s stage3/arm/mk_ssarun.py`. Both apps build at -O2
+  (the Vitis template's default is -O0, which cost the DMA drain 3×).
 
 ## Running
 
-    python stage3/run_board.py --size 16 16 [--program] [--refill N] [--power IDLE_S] MODEL:T[:SEED[:FIRST]] ...
+    python stage3/run_board.py --size M 16 --lanes L --image stage3/build/img_LxMx16 [--program] [--pl-reset]
+        [--refill N [--dma LOG2 [--hash]]] [--power IDLE_S] MODEL:T[:SEED[:FIRST]] ...
 
 The runner encodes `sim_top.build_program` (the program the simulation runs), loads it with xsdb,
 waits, reads the output back and runs `sim_top.check`, so board and simulation are checked by
-the same code. `--power 8` adds an 8 s idle baseline and logs power on core 1.
+the same code. `--dma 24` drains records through a 16 MB ring, `--hash` keeps only hashes (for
+runs too big to read back). `--power 8` adds an 8 s idle baseline and logs power on core 1.
+`--program` resets the whole Zynq before loading the bitstream (see the HP0 trap below).
 
 ## Traps found on the board
 
@@ -87,11 +162,18 @@ the same code. `--power 8` adds an 8 s idle baseline and logs power on core 1.
   therefore waits for the power monitor to report "logging" before running anything timed.
 - The lanes keep their state between programs. Each program starts with `RUN = 0`, and
   `--pl-reset` also pulses FCLK_RESET0.
+- **Reloading the PL with S_AXI_HP0 enabled can wedge the port.** After switching from the 24×16
+  to the 32×16 image, the first DMA run wrote one record, and from then on no write response ever
+  came back (`DMA_WR` stayed 0 while the FIFO filled). Neither the PL reset, a reprogram nor
+  `ps7_init` cleared it; `rst -system` did. `run_board --program` now does a system reset first;
+  two image switches since then, each followed by DMA runs, were clean.
+- xsdb refuses reads of the PL registers unless forced: `mrd -force` (useful to read `DMA_*` from a
+  hung run).
 
 ## Next
 
 - Whole-board power: a 12 V meter (the PS rails are not on the UCD).
-- Record readout is single AXI-Lite reads by the ARM (about 20 reads per record). That is enough
-  for long trajectories (Vilar: 146 k events per record), but short ones (dimerisation: 69 events)
-  are drain-bound. An AXI-Stream FIFO → DMA → PS DDR path would remove the limit.
-- Larger sizes (24×16, 32×16) as separate images; a per-model fast image.
+- Short trajectories are still drain-bound on the ARM (2.8 M records/s): a second consumer on
+  core 1, or an L2-prefetchable ring, or reducing records on the PL (per-lane histograms or sums
+  instead of whole records) for studies that need only statistics.
+- A per-model fast image (stage 2: a per-model Vilar lane is 11.6 k LUT against 18.0 k for a configurable 16×16 one).

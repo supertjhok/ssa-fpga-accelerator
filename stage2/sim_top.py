@@ -30,7 +30,8 @@ from gen_model import package  # noqa: E402
 from sim import MINGW, run, tool  # noqa: E402
 from ssa_model.lane_a import CompiledModel, LaneConfig, export_text  # noqa: E402
 
-RTL = [HERE / "rtl" / f for f in ("ssa_regs.sv", "ssa_common.sv", "lane_a.sv", "lane_slice.sv", "ssa_top.sv")]
+RTL = [HERE / "rtl" / f for f in ("ssa_regs.sv", "ssa_common.sv", "lane_a.sv", "lane_slice.sv", "rec_dma.sv",
+                                  "ssa_top.sv")]
 TB = HERE / "tb" / "tb_top.sv"
 
 
@@ -66,7 +67,8 @@ def parse_specs(lanes: list[str]) -> list[dict]:
     return specs
 
 
-def build_program(specs: list[dict], g: host.Geometry, cfg: LaneConfig, L: int, refill: int) -> host.Program:
+def build_program(specs: list[dict], g: host.Geometry, cfg: LaneConfig, L: int, refill: int,
+                  dma: tuple[int, int] | None = None, dma_mode: int = 0) -> host.Program:
     """Identity reads, models (broadcast per distinct model), slots, [refill], run, a refused command
     (ERR), drain or wait, stop, then read every slot (batch) or the refill counters."""
     p = host.Program()
@@ -85,6 +87,8 @@ def build_program(specs: list[dict], g: host.Geometry, cfg: LaneConfig, L: int, 
         if refill:
             host.set_refill(p, g, list(s["m"].x0), l, refill)
     used = (1 << len(specs)) - 1
+    if dma:
+        host.dma_setup(p, *dma)
     p.w(host.A_RUN, used)
     p.mark()
     # a command to running lanes: must be refused (ERR) and change nothing
@@ -95,13 +99,17 @@ def build_program(specs: list[dict], g: host.Geometry, cfg: LaneConfig, L: int, 
     p.r(host.A_ERR)
     p.w(host.A_ERR, 1)
     p.r(host.A_ERR)
-    if refill:
+    if refill and dma:
+        p.dma_drain(used, g.rec_words, dma_mode)
+    elif refill:
         p.drain(used, g.rec_words)
     else:
         p.poll(host.A_DONE, used, used)
     p.mark()
     p.w(host.A_RUN, 0)
     p.poll(host.A_IDLE, used, used)
+    if dma:
+        p.w(host.A_DMA_CTL, 0)
     if refill:
         for l in range(len(specs)):
             p.w(host.A_RDSEL, l << 8)
@@ -114,11 +122,13 @@ def build_program(specs: list[dict], g: host.Geometry, cfg: LaneConfig, L: int, 
 
 
 def check(specs: list[dict], g: host.Geometry, cfg: LaneConfig, L: int, refill: int, lines: list[str]) -> int:
-    """Check a run's output (tb_top's format: "addr data", "M cycle", "REC lane words...")."""
+    """Check a run's output (tb_top's format: "addr data", "M cycle", "REC lane words..."; from the
+    board also "HASH lane sum count0..count63", the hash drain's summary)."""
     marks = [int(x.split()[1]) for x in lines if x.startswith("M ")]
     reads = [(int(x.split()[0], 16), int(x.split()[1], 16)) for x in lines
-             if x and not x.startswith("M ") and not x.startswith("REC ")]
+             if x and not x.startswith(("M ", "REC ", "HASH "))]
     recs = [x.split() for x in lines if x.startswith("REC ")]
+    hashes = {int(t[1]): (int(t[2]), [int(c) for c in t[3:]]) for t in (x.split() for x in lines if x.startswith("HASH "))}
     bad = 0
     want_hdr = [(host.A_ID, host.ID_VALUE), (host.A_GEOM, (L << 24) | (g.M << 16) | (g.N << 8) | g.K),
                 (host.A_ERR, 1), (host.A_ERR, 0)]
@@ -128,7 +138,7 @@ def check(specs: list[dict], g: host.Geometry, cfg: LaneConfig, L: int, refill: 
             bad += 1
     reads = reads[4:]
     if refill:
-        return check_refill(refill, g, cfg, specs, recs, reads, marks, bad)
+        return check_refill(refill, g, cfg, specs, recs, reads, marks, bad, hashes)
     per_slot = g.nxw + 2 + 6 + 1
     ev_all = 0
     for l, s in enumerate(specs):
@@ -160,6 +170,8 @@ def main() -> int:
     ap.add_argument("--refill", type=int, default=0, metavar="N",
                     help="refill mode: each lane runs N trajectories after its 64 loaded ones; records are "
                          "drained during the run and compared slot by slot with the C copy's seq mode")
+    ap.add_argument("--dma", type=int, default=0, metavar="LOG2",
+                    help="refill records go through the record DMA into a 2^LOG2-byte ring (model memory)")
     ap.add_argument("--build", type=Path, default=None)
     a = ap.parse_args()
     cfg = LaneConfig(count_bits=17)
@@ -173,7 +185,8 @@ def main() -> int:
     (build / "lane_model_pkg.sv").write_text(package(specs[0]["m"], cfg, specs[0]["T"], g.K, g.M, g.N))
     (build / "tb_top_cfg.sv").write_text(f"package tb_top_cfg;\n  localparam int L = {L};\n"
                                          f"  localparam int BP = {a.bp};\nendpackage\n")
-    (build / "top_prog.txt").write_text(build_program(specs, g, cfg, L, a.refill).text())
+    dma = (0x1000_0000, a.dma) if a.dma else None
+    (build / "top_prog.txt").write_text(build_program(specs, g, cfg, L, a.refill, dma).text())
     t0 = time.time()
     run([tool("xvlog"), "-sv", str(build / "lane_model_pkg.sv"), str(build / "tb_top_cfg.sv"),
          *map(str, RTL), str(TB)], build)
@@ -197,20 +210,31 @@ def c_sequence(m: CompiledModel, cfg: LaneConfig, T: float, seed: int, first: in
     return out.strip().splitlines()
 
 
-def check_refill(refill, g, cfg, specs, recs, reads, marks, bad) -> int:
+def check_refill(refill, g, cfg, specs, recs, reads, marks, bad, hashes=None) -> int:
     """Each lane: 64 + N records; per slot, its records in order equal the C copy running that
-    slot's stream for as many trajectories back to back; the refill counter ends at 0."""
+    slot's stream for as many trajectories back to back; the refill counter ends at 0. With hashes
+    (the board's hash drain: per lane the sum of record hashes and the records per slot), the C
+    copy's records for those counts must give the same sum."""
     ev_all = 0
     for l, s in enumerate(specs):
-        per = {}
-        for r in recs:
-            if int(r[1]) == l:
-                slot, line = host.decode_record(g, [int(w, 16) for w in r[2:]], s["first"], len(s["m"].x0))
-                per.setdefault(slot, []).append(line)
-        counts = [len(per.get(k, [])) for k in range(g.K)]
-        got = [line for k in range(g.K) for line in per.get(k, [])]
-        want = c_sequence(s["m"], cfg, s["T"], s["seed"], s["first"], counts)
-        nbad = sum(w.split() != gg.split() for w, gg in zip(want, got)) + abs(len(want) - len(got))
+        if hashes:
+            hsum, counts = hashes[l]
+            want = c_sequence(s["m"], cfg, s["T"], s["seed"], s["first"], counts)
+            wsum = sum(host.rec_hash(host.encode_record(g, w, s["first"], l)) for w in want) % (1 << 64)
+            nbad = int(wsum != hsum)
+            if nbad:
+                print(f"  lane {l}: record hash sum {hsum:016x}, the C copy's {wsum:016x}")
+            got = want if not nbad else []
+        else:
+            per = {}
+            for r in recs:
+                if int(r[1]) == l:
+                    slot, line = host.decode_record(g, [int(w, 16) for w in r[2:]], s["first"], len(s["m"].x0))
+                    per.setdefault(slot, []).append(line)
+            counts = [len(per.get(k, [])) for k in range(g.K)]
+            got = [line for k in range(g.K) for line in per.get(k, [])]
+            want = c_sequence(s["m"], cfg, s["T"], s["seed"], s["first"], counts)
+            nbad = sum(w.split() != gg.split() for w, gg in zip(want, got)) + abs(len(want) - len(got))
         if sum(counts) != g.K + refill:
             print(f"  lane {l}: {sum(counts)} records, want {g.K + refill}")
             nbad += 1
@@ -226,7 +250,8 @@ def check_refill(refill, g, cfg, specs, recs, reads, marks, bad) -> int:
                 print(f"  lane {l} record {i}: C   {want[i]}\n  {'':>{len(str(l)) + 15}}RTL {got[i]}")
         ev = sum(int(w.split()[1]) for w in want)
         ev_all += ev
-        print(f"lane {l}: {Path(s['path']).name} T={s['T']:g}: {'PASS' if not nbad else 'FAIL'} {len(got)} records "
+        print(f"lane {l}: {Path(s['path']).name} T={s['T']:g}: {'PASS' if not nbad else 'FAIL'} {sum(counts)} records "
+              f"{'(hash) ' if hashes else ''}"
               f"(per slot {min(counts)}..{max(counts)}), {ev} events, {sum(int(w.split()[7]) for w in want)} absorbed")
         bad += nbad
     cyc = marks[1] - marks[0]

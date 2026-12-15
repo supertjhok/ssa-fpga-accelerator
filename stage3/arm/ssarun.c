@@ -13,6 +13,15 @@
  *   5            mark                                 -> output 0x4D lo hi (global timer, 400 MHz)
  *   6 mask nw    drain: until every lane in mask is done and its FIFO empty, take each head record
  *                (nw words)                           -> output 0x51 lane w0 .. w(nw-1)
+ *   7 mask nw    DMA drain, copy: consume the record DMA ring (DMA_BASE, DMA_LOG2 as set by the
+ *                program) until every lane in mask is done and DMA_ST.idle and all is read
+ *                                                     -> output 0x51 lane w0 .. w(nw-1) per record
+ *   8 mask nw    DMA drain, hash: the same, but each record only updates its lane's hash sum and
+ *                its slot's count                     -> output per lane in mask, at the end:
+ *                                                        0x48 lane sum_lo sum_hi count[0..63]
+ *                record hash (stage3/run_board.py rec_hash): h = sum_i (w_i ^ i*0x85EBCA6B) *
+ *                ((0x9E3779B1 + i*0x7F4A7C16) | 1) over the 32-bit words (64-bit products and sum),
+ *                then h ^= h >> 29; h *= 0xBF58476D1CE4E5B9; h ^= h >> 32; lane sum += h.
  * Registers: stage2/rtl/ssa_regs.sv, at 0x4000_0000 (M_AXI_GP0).
  */
 #include <stdint.h>
@@ -32,6 +41,15 @@
 #define A_REC_POP   0x049u
 #define A_REC_CNT   0x069u
 #define A_REC       0x070u
+#define A_DMA_BASE  0x00Bu
+#define A_DMA_LOG2  0x00Cu
+#define A_DMA_RD    0x00Du
+#define A_DMA_WR    0x00Eu
+#define A_DMA_ST    0x00Fu
+/* the ring is mapped inner write-back, outer non-cacheable: the L2 never holds it, so new data
+ * needs only an L1 invalidate by address (DCIMVAC) */
+#define RING_ATTR   0x14DE6u
+#define PF          32u                  /* ring prefetch distance, beats (256 B; 1 KB gains nothing) */
 #define TIMEOUT_S   1200.0
 
 typedef struct {
@@ -58,6 +76,7 @@ static uint64_t ticks(void)
 
 static void fail(uint32_t code, uint32_t pc)
 {
+    __asm__ volatile("" ::: "memory");      /* output words before the status */
     c->err_code = code; c->err_pc = pc; c->out_words = nout; c->status = ST_ERROR;
     Xil_DCacheFlush();
     for (;;) {}
@@ -67,6 +86,83 @@ static void put(uint32_t w, uint32_t pc)
 {
     if (nout >= c->out_cap) fail(2, pc);
     out[nout++] = w;
+}
+
+static uint64_t rec_hash(const uint32_t *w, uint32_t nw)
+{
+    uint64_t h = 0;
+    for (uint32_t i = 0; i < nw; ++i)
+        h += (uint64_t)(w[i] ^ (i * 0x85EBCA6Bu)) * ((0x9E3779B1u + i * 0x7F4A7C16u) | 1u);
+    h ^= h >> 29;
+    h *= 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 32;
+    return h;
+}
+
+static void l1_invalidate(uintptr_t a, uintptr_t e)
+{
+    for (a &= ~(uintptr_t)31; a < e; a += 32)
+        __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" :: "r"(a) : "memory");
+    __asm__ volatile("dsb" ::: "memory");
+}
+
+static uint32_t cnt[16][64];
+static uint64_t hsum[16];
+
+/* Consume the DMA ring until every lane in mask is done, the DMA is idle and all is read.
+ * hash = 0: copy records to the output; 1: fold them into hsum/cnt. */
+static void dma_drain(uint32_t mask, uint32_t nw, int hash, uint32_t pc)
+{
+    const uint32_t base = REG[A_DMA_BASE], lg = REG[A_DMA_LOG2];
+    const uint32_t rb = 1u << (lg - 3), nb = (nw + 1) / 2;   /* ring beats, beats per record */
+    const uint64_t *ring = (const uint64_t *)base;
+    static uint32_t mapped_base, mapped_lg;
+    if (mapped_base != base || mapped_lg != lg) {
+        for (uint32_t a = base; a < base + (rb << 3); a += 0x100000u) Xil_SetTlbAttributes(a, RING_ATTR);
+        mapped_base = base; mapped_lg = lg;
+    }
+    for (int l = 0; l < 16; ++l) { hsum[l] = 0; for (int k = 0; k < 64; ++k) cnt[l][k] = 0; }
+    uint32_t rdp = REG[A_DMA_RD];
+    uint32_t w[64];
+    const uint64_t tmax = (uint64_t)(TIMEOUT_S * (XPAR_CPU_CORE_CLOCK_FREQ_HZ / 2.0));
+    uint64_t t0 = ticks();
+    for (;;) {
+        uint32_t dm = REG[A_DONE], st = REG[A_DMA_ST], wr = REG[A_DMA_WR];
+        int fin = (dm & mask) == mask && (st & 1u);
+        if (wr - rdp >= nb) {
+            uint32_t a = rdp & (rb - 1), n = wr - rdp;           /* new beats, maybe wrapping */
+            if (a + n <= rb) l1_invalidate(base + a * 8, base + (a + n) * 8);
+            else { l1_invalidate(base + a * 8, base + rb * 8); l1_invalidate(base, base + (a + n - rb) * 8); }
+            while (wr - rdp >= nb) {
+                /* each ring line is a cold miss (outer non-cacheable: no L2): prefetch PF beats ahead */
+                for (uint32_t q = PF; q < PF + nb; q += 4)
+                    if (wr - rdp > q) __builtin_prefetch(&ring[(rdp + q) & (rb - 1)]);
+                for (uint32_t b = 0; b < nb; ++b) {
+                    uint64_t v = ring[(rdp + b) & (rb - 1)];
+                    w[2 * b] = (uint32_t)v; w[2 * b + 1] = (uint32_t)(v >> 32);
+                }
+                uint32_t lane = (w[0] >> 12) & 15u;
+                if (hash) {
+                    hsum[lane] += rec_hash(w, nw);
+                    cnt[lane][w[0] & 63u]++;
+                } else {
+                    put(0x51, pc); put(lane, pc);
+                    for (uint32_t i = 0; i < nw; ++i) put(w[i], pc);
+                }
+                c->records++;
+                rdp += nb;
+            }
+            REG[A_DMA_RD] = rdp;
+            t0 = ticks();
+        } else if (fin && rdp == wr) break;
+        else if (ticks() - t0 > tmax) fail(6, pc);
+    }
+    if (hash)
+        for (uint32_t l = 0; l < 16; ++l) {
+            if (!(mask >> l & 1)) continue;
+            put(0x48, pc); put(l, pc); put((uint32_t)hsum[l], pc); put((uint32_t)(hsum[l] >> 32), pc);
+            for (int k = 0; k < 64; ++k) put(cnt[l][k], pc);
+        }
 }
 
 int main(void)
@@ -137,11 +233,15 @@ int main(void)
                 if (ticks() - t0 > tmax) fail(4, pc);
             }
             pc += 3;
+        } else if (op == 7 || op == 8) {
+            dma_drain(prog[pc + 1], prog[pc + 2], op == 8, pc);
+            pc += 3;
         } else {
             fail(5, pc);
         }
     }
     c->out_words = nout;
+    __asm__ volatile("" ::: "memory");      /* output words before the status */
     c->status = ST_DONE;
     Xil_DCacheFlush();
     for (;;) {}
