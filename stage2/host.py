@@ -24,12 +24,14 @@ from ssa_model.lane_a import CompiledModel, LaneConfig  # noqa: E402
 from ssa_model.xoroshiro import stream_states  # noqa: E402
 
 # ---- register map (rtl/ssa_regs.sv) -----------------------------------------------------------
-ID_VALUE = 0x55A00001
+ID_VALUE = 0x55A00002
 A_ID, A_GEOM, A_GEOM2, A_RUN, A_DONE, A_IDLE, A_SEL, A_ERR, A_RDST = 0x000, 0x001, 0x002, 0x004, 0x005, 0x006, 0x007, 0x008, 0x009
 A_STG_X, A_STG_RNG, A_STG_D, A_STG_C, A_STG_RC, A_STG_FT, A_STG_TL, A_STG_TH = 0x010, 0x020, 0x024, 0x02C, 0x02D, 0x02E, 0x030, 0x031
 A_CMD, A_RDSEL = 0x040, 0x048
 A_RD_X, A_RD_T, A_RD_ST, A_RD_FL = 0x050, 0x060, 0x062, 0x068
+A_STG_N, A_REC_POP, A_REC_CNT, A_RF_LEFT, A_REC = 0x032, 0x049, 0x069, 0x06A, 0x070
 OP_LOAD_SLOT, OP_LOAD_STOICH, OP_SET_REACT, OP_SET_TIME = 1, 2, 3, 4
+OP_SET_X0, OP_SET_REFILL, OP_SET_MODE = 5, 6, 7
 
 
 @dataclass
@@ -47,6 +49,10 @@ class Geometry:
     @property
     def ndw(self) -> int:
         return (self.N * 8 + 31) // 32
+
+    @property
+    def rec_words(self) -> int:
+        return 1 + self.nxw + 2 + 6
 
 
 def words(value: int, n: int) -> list[int]:
@@ -78,6 +84,10 @@ class Program:
 
     def mark(self) -> None:
         self.ops.append("M")
+
+    def drain(self, lanes: int, nwords: int) -> None:
+        """Drain the record FIFOs of the lanes in a mask until every one is done and empty."""
+        self.ops.append(f"Q {lanes:x} {nwords:x}")
 
     def cmd(self, op: int, idx: int = 0) -> None:
         self.w(A_CMD, (op << 28) | idx)
@@ -114,6 +124,27 @@ def load_slots(p: Program, g: Geometry, x0: list[int], lane: int, seed: int, fir
         for i, wd in enumerate(words(s0 | (s1 << 64), 4)):
             p.w(A_STG_RNG + i, wd)
         p.cmd(OP_LOAD_SLOT, k)
+
+
+def set_refill(p: Program, g: Geometry, x0: list[int], lane: int, n: int) -> None:
+    """Refill mode for one lane: n more trajectories after the K loaded ones, each restarting from x0."""
+    p.w(A_SEL, 1 << lane)
+    for i, wd in enumerate(words(pack(x0 + [0] * (g.N - len(x0)), g.CB), g.nxw)):
+        p.w(A_STG_X + i, wd)
+    p.cmd(OP_SET_X0)
+    p.w(A_STG_N, n)
+    p.cmd(OP_SET_REFILL)
+    p.cmd(OP_SET_MODE, 1)
+
+
+def decode_record(g: Geometry, w: list[int], first: int, n_real: int) -> tuple[int, str]:
+    """A record's words, as (slot, a line of the C copy's traj output for stream first + slot)."""
+    slot, absorbed = w[0] & 0x3F, (w[0] >> 8) & 1
+    reads = [(A_RD_X + i, w[1 + i]) for i in range(g.nxw)]
+    reads += [(A_RD_T, w[1 + g.nxw]), (A_RD_T + 1, w[2 + g.nxw])]
+    reads += [(A_RD_ST + i, w[3 + g.nxw + i]) for i in range(6)]
+    reads += [(A_RD_FL, absorbed << 1)]
+    return slot, decode_slot(g, reads, first + slot, n_real)
 
 
 def read_slot(p: Program, g: Geometry, lane: int, slot: int) -> None:

@@ -19,30 +19,44 @@
 //   STG_RC   0x02D  {rb at 17:10, ra at 9:2, rt at 1:0}
 //   STG_FT   0x02E  time fraction bits Ft (7 bits)
 //   STG_TL   0x030, STG_TH 0x031  T_end as a fixed-point integer (64 bits)
+//   STG_N    0x032  refill count
 // Commands, to the lanes in SEL
 //   CMD      0x040  WO  {op at 31:28, idx at 7:0}
 //              op 1 LOAD_SLOT   slot idx <- STG_X, STG_RNG; clears its time, statistics and done flag
 //              op 2 LOAD_STOICH stoichiometry row idx <- STG_D
 //              op 3 SET_REACT   reaction idx <- STG_C, STG_RC
 //              op 4 SET_TIME    Ft, T_end <- STG_FT, STG_TL/TH
+//              op 5 SET_X0      refill counts <- STG_X
+//              op 6 SET_REFILL  refill counter <- STG_N (trajectories to start after the loaded ones)
+//              op 7 SET_MODE    idx bit 0: refill mode (finished trajectories go to the record
+//                               FIFO and slots restart while the refill counter lasts)
 // Readout
 //   RDSEL    0x048  WO  {lane at 15:8, slot at 5:0}; RDST.0 rises when the buffers below hold it
 //   RD_X     0x050..0x05F  counts, as STG_X
 //   RD_T     0x060, 0x061  final time (64 bits)
 //   RD_ST    0x062..0x067  statistics {gapx 32, ovf 16, neg 16, trunc0 32, stalls 32, events 40}
 //   RD_FL    0x068  {absorbed, done}
+//   REC_CNT  0x069  records in the lane's FIFO, 0 while the head record is being fetched
+//   RF_LEFT  0x06A  refill counter
+//   REC      0x070..0x08F  head record: word 0 {absorbed at 8, slot at 5:0}, then the counts (as
+//                   STG_X), the time (2 words), the statistics (6 words, as RD_ST)
+//   REC_POP  0x049  WO  {lane at 7:0}: drop that lane's head record
+// (RD_*, REC_CNT, RF_LEFT and REC read the lane named by the last RDSEL write.)
 //
 // Bus: one write or one read per cycle; a read returns bus_rdata with bus_rvalid 5 + BP cycles
 // after bus_re (BP: ssa_top's broadcast stages).
 package ssa_regs;
-    localparam logic [31:0] ID_VALUE = 32'h55A0_0001;
+    localparam logic [31:0] ID_VALUE = 32'h55A0_0002;
     localparam logic [11:0] A_ID = 12'h000, A_GEOM = 12'h001, A_GEOM2 = 12'h002, A_RUN = 12'h004,
                             A_DONE = 12'h005, A_IDLE = 12'h006, A_SEL = 12'h007, A_ERR = 12'h008,
                             A_RDST = 12'h009,
                             A_STG_X = 12'h010, A_STG_RNG = 12'h020, A_STG_D = 12'h024, A_STG_C = 12'h02C,
                             A_STG_RC = 12'h02D, A_STG_FT = 12'h02E, A_STG_TL = 12'h030, A_STG_TH = 12'h031,
+                            A_STG_N = 12'h032, A_REC_POP = 12'h049, A_REC_CNT = 12'h069, A_RF_LEFT = 12'h06A,
+                            A_REC = 12'h070, A_LANE_LO = 12'h050, A_LANE_HI = 12'h08F,
                             A_CMD = 12'h040, A_RDSEL = 12'h048,
                             A_RD_X = 12'h050, A_RD_T = 12'h060, A_RD_ST = 12'h062, A_RD_FL = 12'h068;
     localparam logic [3:0] OP_LOAD_SLOT = 4'd1, OP_LOAD_STOICH = 4'd2, OP_SET_REACT = 4'd3,
-                           OP_SET_TIME = 4'd4;
+                           OP_SET_TIME = 4'd4, OP_SET_X0 = 4'd5, OP_SET_REFILL = 4'd6,
+                           OP_SET_MODE = 4'd7;
 endpackage

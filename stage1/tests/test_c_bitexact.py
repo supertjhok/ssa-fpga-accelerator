@@ -45,3 +45,43 @@ def test_c_matches_python(tmp_path, net, T, n, w, hm, wsel, wtau):
         assert got == want, f"trajectory {first + i}"
     if w == 24 and "multistate" in str(net):
         assert sum(st.gap_exceeded for st in stats) > 0   # the guard does fire at a narrow W
+
+
+SEQ_CASES = [
+    (ROOT / "third_party/converted/tests/dimerisation.net", 5.0),
+    (ROOT / "third_party/converted/tests/telegraph.net", 5.0),
+    (HERE / "tests/models/decay.net", 5.0),        # A -> 0 from 8: most trajectories end absorbed
+]
+
+
+@pytest.mark.skipif(not EXE.exists(), reason="build stage1/c/lane_a.exe first")
+@pytest.mark.parametrize("net,T", SEQ_CASES, ids=[c[0].stem for c in SEQ_CASES])
+def test_seq_matches_python(tmp_path, net, T):
+    """Slot refill: several trajectories back to back on one stream, restarting from the refill
+    rule's RNG state, in the C copy's seq mode and in the Python specification."""
+    from ssa_model.lane_a import run_sequence
+    cfg = LaneConfig(count_bits=17)
+    m = CompiledModel.from_net_file(net)
+    f = tmp_path / "model.txt"
+    f.write_text(export_text(m, cfg, T))
+    counts = [3, 0, 5, 1]
+    (tmp_path / "counts.txt").write_text(" ".join(map(str, counts)))
+    first, seed = 7, 5
+    env = dict(os.environ, PATH=str(MINGW) + os.pathsep + os.environ.get("PATH", ""))
+    out = subprocess.run([str(EXE), str(f), str(seed), str(first), str(len(counts)), "seq",
+                          str(tmp_path / "counts.txt"), "1"], capture_output=True, text=True, check=True,
+                         env=env).stdout.strip().split("\n")
+    want = []
+    absorbed = 0
+    for i, n in enumerate(counts):
+        finals, stats = run_sequence(m, cfg, T, n, seed=seed, index=first + i)
+        for xf, st in zip(finals, stats):
+            want.append([first + i, st.events, st.t_final, st.stalls, st.truncated_to_zero, st.negative,
+                         st.count_overflow, int(st.absorbed), st.gap_exceeded, *xf])
+            absorbed += st.absorbed
+    got = [[int(v) for v in line.split()] for line in out]
+    assert got == want
+    # back-to-back trajectories differ from each other (the stream continues)
+    assert want[0][1:] != want[1][1:]
+    if "decay" in str(net):
+        assert absorbed > 0

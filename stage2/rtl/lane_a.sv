@@ -28,6 +28,22 @@ module lane_a
 (
     input  wire              clk,
     input  wire              run,              // issue slots round-robin while high
+    input  wire              gate,             // while low, issue pauses (holds its place): backpressure
+    // slot refill (stage 3). With rf_mode set, a slot that finishes emits a result record and,
+    // while the refill counter is nonzero, restarts at once from rf_x0, time 0, its RNG stream
+    // continuing (the rule of stage1 lane_a.simulate); the counter counts down. At zero the slot
+    // is done, as without refill.
+    input  wire              rf_mode,
+    input  wire  [N*CB-1:0]  rf_x0,
+    input  wire              rf_set,           // load the refill counter (only while the pipeline is empty)
+    input  wire  [31:0]      rf_n,
+    output logic [31:0]      rf_left,
+    output logic             rec_valid,        // one cycle per finished trajectory (rf_mode only)
+    output logic [5:0]       rec_slot,
+    output logic             rec_absorbed,
+    output logic [N*CB-1:0]  rec_x,
+    output logic [63:0]      rec_t,
+    output logic [167:0]     rec_stats,
     // rate constants (mantissa C_j, MC bits, top bit set; exponent ce_j) and time format
     input  wire  [MC-1:0]    cfg_c  [M],
     input  wire  signed [9:0] cfg_ce [M],
@@ -119,9 +135,23 @@ module lane_a
 
     // ---- slot state -------------------------------------------------------------------------
     logic [N*CB-1:0] x_mem   [K];
+    // t_mem and st_mem are written only through t_we/t_wa/t_wd and s_we/s_wa/s_wd, registered, one
+    // cycle after the write-back decision (a slot is next read >= K cycles later). With the write
+    // folded into the write-back logic, Vivado 2026.1 built them as RAMs that write every cycle,
+    // the data being (write ? new : the RAM's own read of that slot a cycle earlier); a LOAD_SLOT
+    // write that the read had just missed was then written over with the old value (seen on the
+    // board as slot 0 keeping the previous run's time and stats: idle, every address tap is 0).
     logic [63:0]     t_mem   [K];
     logic [127:0]    rng_mem [K];
     logic [167:0]    st_mem  [K];
+    logic            t_we, s_we;
+    logic [5:0]      t_wa, s_wa;
+    logic [63:0]     t_wd;
+    logic [167:0]    s_wd;
+    always_ff @(posedge clk) begin
+        if (t_we) t_mem[t_wa] <= t_wd;
+        if (s_we) st_mem[s_wa] <= s_wd;
+    end
     logic [K-1:0]    done, absorbed_f;
     assign all_done = &done;
 
@@ -129,7 +159,7 @@ module lane_a
     logic [5:0] issue;
     always_ff @(posedge clk) begin
         if (!run) issue <= 0;
-        else issue <= (issue == K - 1) ? 6'd0 : issue + 6'd1;
+        else if (gate) issue <= (issue == K - 1) ? 6'd0 : issue + 6'd1;
     end
     logic [N*CB-1:0] x1;
     logic [127:0]    rng1;
@@ -139,7 +169,7 @@ module lane_a
         x1 <= x_mem[issue];
         rng1 <= rng_mem[issue];
         slot1 <= issue;
-        v1 <= run;
+        v1 <= run && gate;
     end
 
     // ---- RNG: two xoroshiro128** draws per event -----------------------------------------------
@@ -502,7 +532,12 @@ module lane_a
     assign rd_stats = st_rd;
 
     logic [63:0] tsum; logic big_s, stall_s;
+    logic [63:0] t_fin, t_fin0;
+    logic [N*CB-1:0] x_fin;
     always_ff @(posedge clk) begin
+        t_fin0 <= t_rd;                     // the slot's time and counts, kept to write-back for the
+        t_fin <= t_fin0;                    // result record of a finishing trajectory
+        x_fin <= x_rd;
         tsum <= t_rd + tau;
         big_s <= big;
         stall_s <= (tau == 0);
@@ -554,35 +589,60 @@ module lane_a
     dly #(.W(8), .N(T_BRK - T_TC)) d_tc (.clk(clk), .d(tc19), .q(tc_wb));
 
     always_ff @(posedge clk) begin
+        rec_valid <= 1'b0;
+        t_we <= 1'b0;
+        s_we <= 1'b0;
+        if (rf_set) rf_left <= rf_n;
         if (ld_we) begin
             x_mem[ld_slot] <= ld_x;
             rng_mem[ld_slot] <= ld_rng;
-            t_mem[ld_slot] <= 0;
-            st_mem[ld_slot] <= 0;
+            t_we <= 1'b1; t_wa <= ld_slot; t_wd <= 0;
+            s_we <= 1'b1; s_wa <= ld_slot; s_wd <= 0;
             done[ld_slot] <= 1'b0;
             absorbed_f[ld_slot] <= 1'b0;
         end else if (v_wb && !done_wb) begin
             automatic logic [39:0] ev = st_rd[39:0];
             automatic logic [31:0] stl = st_rd[71:40], tr0 = st_rd[103:72], gx = st_rd[167:136];
             automatic logic [15:0] ng = st_rd[119:104], ov = st_rd[135:120];
-            if (!anynz_wb) begin                         // absorbed: nothing else changes
-                done[slot_wb] <= 1'b1;
-                absorbed_f[slot_wb] <= 1'b1;
-            end else begin
+            automatic logic fin = !anynz_wb || brk;
+            automatic logic [167:0] st_fin;
+            if (anynz_wb) begin
                 tr0 = tr0 + 32'(tc_wb);
                 gx = gx + 32'(gap_wb);
-                if (brk) begin                           // t + tau >= T_end: stop, t unchanged
-                    done[slot_wb] <= 1'b1;
-                end else begin
+                if (!brk) begin
                     ev = ev + 1;
                     stl = stl + 32'(stall_b);
                     ng = ng + 16'(negc);
                     ov = ov + 16'(ovfc);
+                end
+            end
+            st_fin = {gx, ov, ng, tr0, stl, ev};
+            if (fin && rf_mode) begin                    // result record
+                rec_valid <= 1'b1;
+                rec_slot <= slot_wb;
+                rec_absorbed <= !anynz_wb;
+                rec_x <= x_fin;
+                rec_t <= t_fin;
+                rec_stats <= anynz_wb ? st_fin : st_rd;
+            end
+            if (fin && rf_mode && rf_left != 0) begin    // refill: the next trajectory of this slot
+                rf_left <= rf_left - 32'd1;
+                x_mem[slot_wb] <= rf_x0;
+                t_we <= 1'b1; t_wa <= slot_wb; t_wd <= 0;
+                s_we <= 1'b1; s_wa <= slot_wb; s_wd <= 0;
+                rng_mem[slot_wb] <= rng_new;
+            end else if (!anynz_wb) begin                // absorbed: nothing else changes
+                done[slot_wb] <= 1'b1;
+                absorbed_f[slot_wb] <= 1'b1;
+            end else begin
+                if (brk) begin                           // t + tau >= T_end: stop, t unchanged
+                    done[slot_wb] <= 1'b1;
+                end else begin
                     x_mem[slot_wb] <= x_new;
-                    t_mem[slot_wb] <= t_new;
+                    t_we <= 1'b1; t_wa <= slot_wb; t_wd <= t_new;
                     rng_mem[slot_wb] <= rng_new;
                 end
-                st_mem[slot_wb] <= {gx, ov, ng, tr0, stl, ev};
+                s_we <= 1'b1; s_wa <= slot_wb; s_wd <= st_fin;
             end
         end
     end

@@ -21,6 +21,9 @@ module lane_slice
     localparam int NXW = (N * CB + 31) / 32;       // words of a count vector
     localparam int NDW = (N * 8 + 31) / 32;        // words of a stoichiometry row
     localparam int DRAIN = K_SLOTS;                // cycles after run falls until the pipeline is empty
+    localparam int RW = 1 + NXW + 2 + 6;           // record words: header, counts, time, statistics
+    localparam int FD = 512;                       // record FIFO depth
+    localparam int FAW = $clog2(FD);
     initial begin
         if (!CONFIG) $error("lane_slice needs a configurable lane (CONFIG = 1)");
         if (NXW > 16 || NDW > 8) $error("N = %0d too large for the staging windows", N);
@@ -43,6 +46,7 @@ module lane_slice
     logic [31:0]       stg_c, stg_rc;
     logic [6:0]        stg_ft;
     logic [63:0]       stg_t;
+    logic [31:0]       stg_n;
 
     // ---- the lane's model and control ----------------------------------------------------------
     logic [MC-1:0]      c_r  [M];
@@ -56,6 +60,8 @@ module lane_slice
     logic [5:0] ld_slot, rd_slot;
     logic [7:0] ld_daddr;
     logic [6:0] dc;                                // drain counter
+    logic [N*CB-1:0] rf_x0;
+    logic rf_mode, rf_set, pop_me;
 
     wire is_cmd = b_we && b_addr == A_CMD && sel_me;
     wire [3:0] op = b_wdata[31:28];
@@ -64,6 +70,8 @@ module lane_slice
     always_ff @(posedge clk) begin
         ld_we <= 1'b0;
         ld_dwe <= 1'b0;
+        rf_set <= 1'b0;
+        pop_me <= 1'b0;
         err <= 1'b0;
         if (b_we) begin
             if (b_addr >= A_STG_X && b_addr < A_STG_X + NXW)
@@ -78,6 +86,8 @@ module lane_slice
                 A_STG_FT: stg_ft <= b_wdata[6:0];
                 A_STG_TL: stg_t[31:0] <= b_wdata;
                 A_STG_TH: stg_t[63:32] <= b_wdata;
+                A_STG_N:  stg_n <= b_wdata;
+                A_REC_POP: pop_me <= b_wdata[7:0] == 8'(LANE);
                 A_SEL:    sel_me <= b_wdata[LANE];
                 A_RUN:    run_me <= b_wdata[LANE];
                 A_RDSEL:  rd_slot <= b_wdata[5:0];
@@ -99,6 +109,9 @@ module lane_slice
                             rb_r[j] <= stg_rc[17:10];
                         end
                 OP_SET_TIME:    begin ft_r <= stg_ft; tint_r <= stg_t; end
+                OP_SET_X0:      rf_x0 <= stg_x[N*CB-1:0];
+                OP_SET_REFILL:  rf_set <= 1'b1;
+                OP_SET_MODE:    rf_mode <= idx[0];
                 default: ;
             endcase
         end
@@ -109,6 +122,7 @@ module lane_slice
         if (rst) begin
             sel_me <= 1'b0;
             run_me <= 1'b0;
+            rf_mode <= 1'b0;
             dc <= 7'(DRAIN);
             idle <= 1'b0;
         end
@@ -119,25 +133,71 @@ module lane_slice
     logic [63:0]     rd_t;
     logic [167:0]    rd_stats;
     logic            rd_done, rd_absorbed, all_done;
+    logic [31:0]     rf_left;
+    logic            rec_valid, rec_absorbed;
+    logic [5:0]      rec_slot;
+    logic [N*CB-1:0] rec_x;
+    logic [63:0]     rec_t;
+    logic [167:0]    rec_stats;
+    logic            gate;
 
     lane_a u_lane (
-        .clk, .run(run_me),
+        .clk, .run(run_me), .gate, .rf_mode, .rf_x0, .rf_set, .rf_n(stg_n), .rf_left,
+        .rec_valid, .rec_slot, .rec_absorbed, .rec_x, .rec_t, .rec_stats,
         .cfg_c(c_r), .cfg_ce(ce_r), .cfg_rt(rt_r), .cfg_ra(ra_r), .cfg_rb(rb_r),
         .cfg_ft(ft_r), .cfg_tint(tint_r),
         .ld_we, .ld_slot, .ld_x(stg_x[N*CB-1:0]), .ld_rng(stg_rng),
         .ld_dwe, .ld_daddr, .ld_ddata(stg_d[N*8-1:0]),
         .rd_slot, .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed, .all_done);
 
+    // ---- record FIFO (block RAM) with a head register ---------------------------------------------
+    // The head is fetched two cycles after it becomes available; REC_CNT reads 0 until it is in
+    // place, so a host that waits for REC_CNT > 0 always reads a whole, current head record.
+    // Issue pauses (gate) while the FIFO could not take one record per slot in flight.
+    (* ram_style = "block" *) logic [RW*32-1:0] fmem [FD];
+    logic [FAW-1:0] wp, rp;
+    logic [FAW:0]   nmem;                          // records in fmem not yet fetched
+    logic [RW*32-1:0] fq, head;
+    logic fetch, fetch_d, head_v;
+    wire [RW*32-1:0] rec_w = {192'(rec_stats), rec_t, (NXW*32)'(rec_x), 23'b0, rec_absorbed, 2'b0, rec_slot};
+    assign fetch = !head_v && !fetch_d && nmem != 0;
+    always_ff @(posedge clk) begin
+        if (rec_valid) begin
+            fmem[wp] <= rec_w;
+            wp <= wp + 1'b1;
+        end
+        if (fetch) begin
+            fq <= fmem[rp];
+            rp <= rp + 1'b1;
+        end
+        nmem <= nmem + (FAW+1)'(rec_valid) - (FAW+1)'(fetch);
+        fetch_d <= fetch;
+        if (fetch_d) begin
+            head <= fq;
+            head_v <= 1'b1;
+        end else if (pop_me) head_v <= 1'b0;
+        gate <= nmem < (FAW+1)'(FD - K_SLOTS - 16);
+        if (rst) begin
+            wp <= '0; rp <= '0; nmem <= '0; fetch_d <= 1'b0; head_v <= 1'b0; gate <= 1'b1;
+        end
+    end
+    wire [31:0] rec_cnt = head_v ? 32'(nmem) + 32'd1 : 32'd0;
+
     // ---- readout word mux ----------------------------------------------------------------------
     wire [NXW*32-1:0] xw = (NXW*32)'(rd_x);
     wire [191:0]      sw = 192'(rd_stats);
     always_ff @(posedge clk) begin
-        done <= all_done;
+        // done once every record has settled where REC_CNT counts it: a host that reads DONE and
+        // then REC_CNT == 0 has seen the lane's last record
+        done <= all_done && !rec_valid && !fetch && !fetch_d && (head_v || nmem == 0);
         if (b_addr >= A_RD_X && b_addr < A_RD_X + NXW) r_word <= xw[(b_addr - A_RD_X) * 32 +: 32];
         else if (b_addr == A_RD_T)                    r_word <= rd_t[31:0];
         else if (b_addr == A_RD_T + 1)                r_word <= rd_t[63:32];
         else if (b_addr >= A_RD_ST && b_addr < A_RD_ST + 6) r_word <= sw[(b_addr - A_RD_ST) * 32 +: 32];
         else if (b_addr == A_RD_FL)                   r_word <= {30'b0, rd_absorbed, rd_done};
+        else if (b_addr == A_REC_CNT)                 r_word <= rec_cnt;
+        else if (b_addr == A_RF_LEFT)                 r_word <= rf_left;
+        else if (b_addr >= A_REC && b_addr < A_REC + RW) r_word <= head[(b_addr - A_REC) * 32 +: 32];
         else                                          r_word <= '0;
     end
 endmodule

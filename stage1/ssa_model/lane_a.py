@@ -146,7 +146,13 @@ class TrajStats:
 
 def simulate(model: CompiledModel, cfg: LaneConfig, stream: Stream, T_end: float,
              max_events: int | None = None) -> tuple[list[int], TrajStats]:
-    """One trajectory to T_end. Returns (state at T_end, statistics)."""
+    """One trajectory to T_end. Returns (state at T_end, statistics).
+
+    The stream is left where the next trajectory of the same slot starts (slot refill, stage 3):
+    the state at the start of the final event attempt (the one that ends the trajectory: time
+    beyond T_end, or absorbed), advanced by two draws, whatever that attempt consumed. The
+    hardware computes exactly that state at every event.
+    """
     Ft = cfg.Ft if cfg.Ft is not None else 62 - max(1, math.ceil(math.log2(T_end + 1)))
     T_int = int(round(T_end * (1 << Ft)))
     W, FL, FR = cfg.W, cfg.neglog.F, cfg.recip.F
@@ -156,6 +162,7 @@ def simulate(model: CompiledModel, cfg: LaneConfig, stream: Stream, T_end: float
     M = len(model.C)
     cmax = (1 << cfg.count_bits) - 1
     while max_events is None or st.events < max_events:
+        s_att = (stream.s0, stream.s1)
         # 1. propensities
         P = [model.C[j] * round_sig(_h(model.reac[j], x), cfg.Hm) for j in range(M)]
         E = Emin = None
@@ -166,6 +173,7 @@ def simulate(model: CompiledModel, cfg: LaneConfig, stream: Stream, T_end: float
                 Emin = e if Emin is None or e < Emin else Emin
         if E is None:
             st.absorbed = True
+            _finish(stream, s_att)
             break
         if E - Emin > cfg.W - 20:
             st.gap_exceeded += 1
@@ -190,6 +198,7 @@ def simulate(model: CompiledModel, cfg: LaneConfig, stream: Stream, T_end: float
         prod = round_sig(L, cfg.Wtau) * round_sig(R, cfg.Wtau)
         tau = prod << sh if sh >= 0 else (prod + (1 << (-sh - 1))) >> (-sh)
         if t + tau >= T_int:
+            _finish(stream, s_att)
             break
         if tau == 0:
             st.stalls += 1
@@ -223,6 +232,25 @@ def simulate(model: CompiledModel, cfg: LaneConfig, stream: Stream, T_end: float
         st.E_min, st.E_max = min(st.E_min, E), max(st.E_max, E)
     st.t_final = t
     return x, st
+
+
+def _finish(stream: Stream, s_att: tuple[int, int]) -> None:
+    stream.s0, stream.s1 = s_att
+    stream.next64()
+    stream.next64()
+
+
+def run_sequence(model: CompiledModel, cfg: LaneConfig, T_end: float, n: int, seed: int = 1,
+                 index: int = 0) -> tuple[list[list[int]], list[TrajStats]]:
+    """n trajectories back to back on stream `index`, as one slot runs them with refill."""
+    s0, s1 = stream_states(seed, index + 1)[index]
+    stream = Stream(s0, s1)
+    finals, stats = [], []
+    for _ in range(n):
+        xf, st = simulate(model, cfg, stream, T_end)
+        finals.append(xf)
+        stats.append(st)
+    return finals, stats
 
 
 def run_ensemble(model: CompiledModel, cfg: LaneConfig, T_end: float, ntraj: int, seed: int = 1,

@@ -1,0 +1,12 @@
+begin parameters
+    1 g  1.0
+end parameters
+begin species
+    1 A() 8
+end species
+begin reactions
+    1 1 0 g
+end reactions
+begin groups
+    1 A 1
+end groups

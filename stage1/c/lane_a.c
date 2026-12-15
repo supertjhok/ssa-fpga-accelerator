@@ -183,7 +183,9 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
     memset(st, 0, sizeof *st);
     for (int i = 0; i < m->N; ++i) if (x[i] > st->maxcount) st->maxcount = x[i];
     int64_t t = 0;
+    Rng r_att;
     for (;;) {
+        r_att = *r;                  /* start of this event attempt: the refill rule restarts from here */
         int haveE = 0, E = 0, Emin = 0;
         for (int j = 0; j < M; ++j) {
             u128 h;
@@ -203,7 +205,7 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
                 haveE = 1;
             }
         }
-        if (!haveE) { st->absorbed = 1; break; }
+        if (!haveE) { st->absorbed = 1; goto finish; }
         if (E - Emin > st->maxgap) st->maxgap = E - Emin;
         if (E - Emin > m->W - 20) st->gapx++;
         uint64_t A0 = 0;
@@ -223,13 +225,13 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
         i128 prod = (i128)(round_sig((u128)L, m->Wtau) * round_sig((u128)R, m->Wtau));   /* L >= 0, R > 0 */
         i128 tau;
         if (sh >= 0) {
-            if (prod != 0 && bitlen128((u128)prod) + sh >= 126) break;   /* beyond any T_end */
+            if (prod != 0 && bitlen128((u128)prod) + sh >= 126) goto finish;   /* beyond any T_end */
             tau = prod << sh;
         } else {
             int s = -sh;
             tau = s >= 120 ? 0 : rshift_round(prod, s);
         }
-        if ((i128)t + tau >= (i128)m->T_int) break;
+        if ((i128)t + tau >= (i128)m->T_int) goto finish;
         if (tau == 0) st->stalls++;
         uint64_t r2 = next64(r), target;
         if (m->Wsel > 0) {
@@ -252,23 +254,68 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
         t += (int64_t)tau;
         st->events++;
     }
+finish:
+    *r = r_att;                      /* where the slot's next trajectory starts (refill) */
+    next64(r);
+    next64(r);
     st->t_final = t;
 }
 
+static void print_traj(long index, const Stats *s, const int64_t *x, int N) {
+    printf("%ld %lld %lld %lld %lld %lld %lld %d %lld", index, (long long)s->events, (long long)s->t_final,
+           (long long)s->stalls, (long long)s->trunc0, (long long)s->neg, (long long)s->ovf, s->absorbed,
+           (long long)s->gapx);
+    for (int q = 0; q < N; ++q) printf(" %lld", (long long)x[q]);
+    printf("\n");
+}
+
 int main(int argc, char **argv) {
-    if (argc < 6) die("usage: lane_a MODEL.txt SEED FIRST NTRAJ traj|moments [THREADS]");
+    if (argc < 6) die("usage: lane_a MODEL.txt SEED FIRST NTRAJ traj|moments [THREADS]\n"
+                      "       lane_a MODEL.txt SEED FIRST NSTREAMS seq COUNTS.txt [THREADS]");
     Model m = load(argv[1]);
     uint64_t seed = strtoull(argv[2], NULL, 10);
     long first = atol(argv[3]), ntraj = atol(argv[4]);
     int traj_mode = strcmp(argv[5], "traj") == 0;
+    int seq_mode = strcmp(argv[5], "seq") == 0;
+    if (seq_mode && argc < 7) die("seq mode needs a counts file");
 #ifdef _OPENMP
-    if (argc > 6) omp_set_num_threads(atoi(argv[6]));
+    if (argc > 6 + seq_mode) omp_set_num_threads(atoi(argv[6 + seq_mode]));
 #endif
     /* stream start states: seed state jumped 2^64 * i */
     Rng *starts = malloc(sizeof(Rng) * ntraj);
     Rng r = seed_state(seed);
     for (long i = 0; i < first; ++i) jump(&r);
     for (long i = 0; i < ntraj; ++i) { starts[i] = r; jump(&r); }
+
+    if (seq_mode) {
+        /* stream i runs counts[i] trajectories back to back (a slot with refill); output in stream
+           order, then sequence order, in the traj format */
+        FILE *fc = fopen(argv[6], "r");
+        if (!fc) die("cannot open the counts file");
+        long *cnt = malloc(sizeof(long) * ntraj), *off = malloc(sizeof(long) * (ntraj + 1));
+        off[0] = 0;
+        for (long i = 0; i < ntraj; ++i) {
+            if (fscanf(fc, "%ld", &cnt[i]) != 1) die("counts file: too few entries");
+            off[i + 1] = off[i] + cnt[i];
+        }
+        fclose(fc);
+        int64_t *XS = malloc(sizeof(int64_t) * m.N * (off[ntraj] ? off[ntraj] : 1));
+        Stats *SS = malloc(sizeof(Stats) * (off[ntraj] ? off[ntraj] : 1));
+        #pragma omp parallel
+        {
+            u128 *P = malloc(sizeof(u128) * m.M);
+            uint64_t *A = malloc(sizeof(uint64_t) * m.M);
+            #pragma omp for schedule(dynamic, 1)
+            for (long i = 0; i < ntraj; ++i) {
+                Rng rr = starts[i];
+                for (long q = off[i]; q < off[i + 1]; ++q) simulate(&m, &rr, XS + (size_t)q * m.N, &SS[q], P, A);
+            }
+            free(P); free(A);
+        }
+        for (long i = 0; i < ntraj; ++i)
+            for (long q = off[i]; q < off[i + 1]; ++q) print_traj(first + i, &SS[q], XS + (size_t)q * m.N, m.N);
+        return 0;
+    }
 
     int64_t *X = malloc(sizeof(int64_t) * m.N * ntraj);
     Stats *S = malloc(sizeof(Stats) * ntraj);

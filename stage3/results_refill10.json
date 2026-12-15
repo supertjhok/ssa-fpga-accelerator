@@ -1,0 +1,36 @@
+{
+ "lanes": [
+  "third_party/converted/tests/dimerisation.net:5",
+  "third_party/converted/tests/telegraph.net:20",
+  "stage1/tests/models/decay.net:5",
+  "third_party/RSSALib/test-models/dsmts-003-sbml-l3v1.xml:10",
+  "third_party/converted/tests/dimerisation.net:50",
+  "third_party/RSSALib/test-models/dsmts-004-sbml-l3v1.xml:10",
+  "third_party/converted/tests/telegraph.net:200",
+  "stage1/tests/models/decay.net:20",
+  "stage0/models/vilar_oscillator.net:2",
+  "stage0/models/vilar_oscillator.net:5"
+ ],
+ "size": [
+  16,
+  16
+ ],
+ "image_lanes": 10,
+ "refill": 2000,
+ "run_s": 0.3326657875,
+ "events": 86282503,
+ "events_per_s": 259366926.9341381,
+ "pass_": true,
+ "ctrl": {
+  "magic": 1436598494,
+  "prog_addr": 33554432,
+  "prog_words": 14404,
+  "out_addr": 134217728,
+  "out_cap": 16777216,
+  "status": 24589,
+  "out_words": 412848,
+  "err_code": 0,
+  "err_pc": 0,
+  "records": 20640
+ }
+}

@@ -1,0 +1,111 @@
+{
+ "lanes": [
+  "stage0/models/vilar_oscillator.net:50:1",
+  "stage0/models/vilar_oscillator.net:50:2",
+  "stage0/models/vilar_oscillator.net:50:3",
+  "stage0/models/vilar_oscillator.net:50:4",
+  "stage0/models/vilar_oscillator.net:50:5",
+  "stage0/models/vilar_oscillator.net:50:6",
+  "stage0/models/vilar_oscillator.net:50:7",
+  "stage0/models/vilar_oscillator.net:50:8",
+  "stage0/models/vilar_oscillator.net:50:9",
+  "stage0/models/vilar_oscillator.net:50:10"
+ ],
+ "size": [
+  16,
+  16
+ ],
+ "image_lanes": 10,
+ "refill": 12000,
+ "run_s": 8.7608129175,
+ "events": 17447628700,
+ "events_per_s": 1991553622.2840478,
+ "pass_": true,
+ "ctrl": {
+  "magic": 1436598494,
+  "prog_addr": 33554432,
+  "prog_words": 10817,
+  "out_addr": 134217728,
+  "out_cap": 16777216,
+  "status": 24589,
+  "out_words": 2412854,
+  "err_code": 0,
+  "err_pc": 0,
+  "records": 120640
+ },
+ "power": {
+  "period_us": 20000,
+  "status": 2989,
+  "sweeps_failed": 0,
+  "idle": {
+   "records": 400,
+   "bad_records": 0,
+   "VCCINT": {
+    "v": 1.0093,
+    "a": 3.3282,
+    "w": 3.3591
+   },
+   "VCCAUX": {
+    "v": 1.8245,
+    "a": 0.0736,
+    "w": 0.1343
+   },
+   "VCC1V5_PL": {
+    "v": 1.5116,
+    "a": 0.0398,
+    "w": 0.0601
+   },
+   "VADJ": {
+    "v": 2.4874,
+    "a": 0.0938,
+    "w": 0.2332
+   },
+   "VCC3V3": {
+    "v": 3.2975,
+    "a": 0.0469,
+    "w": 0.1546
+   },
+   "total_w": 3.941,
+   "total_w_p05_p95": [
+    3.871,
+    4.006
+   ]
+  },
+  "run": {
+   "records": 438,
+   "bad_records": 0,
+   "VCCINT": {
+    "v": 1.0133,
+    "a": 8.4319,
+    "w": 8.5438
+   },
+   "VCCAUX": {
+    "v": 1.8299,
+    "a": 0.0772,
+    "w": 0.1412
+   },
+   "VCC1V5_PL": {
+    "v": 1.5176,
+    "a": 0.0478,
+    "w": 0.0725
+   },
+   "VADJ": {
+    "v": 2.4985,
+    "a": 0.0938,
+    "w": 0.2342
+   },
+   "VCC3V3": {
+    "v": 3.2971,
+    "a": 0.0469,
+    "w": 0.1546
+   },
+   "total_w": 9.146,
+   "total_w_p05_p95": [
+    8.928,
+    9.384
+   ]
+  }
+ },
+ "nj_per_event_gross_ucd": 4.592394549492849,
+ "nj_per_event_net_ucd": 2.6135374622906498
+}

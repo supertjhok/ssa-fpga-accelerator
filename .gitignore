@@ -50,3 +50,4 @@ stage0/java/build/
 stage0/results/*.tmp
 stage1/c/*.txt
 stage2/build/
+stage3/build/

@@ -95,7 +95,7 @@ module ssa_top
         ax <= ax0;
         rex <= rex0;
         g_re <= rex;
-        g_isl <= ax >= A_RD_X && ax <= A_RD_FL;
+        g_isl <= ax >= A_LANE_LO && ax <= A_LANE_HI;
         case (ax)
             A_ID:    g_word <= ID_VALUE;
             A_GEOM:  g_word <= {8'(L), 8'(M), 8'(N), 8'(K_SLOTS)};

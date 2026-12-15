@@ -47,18 +47,13 @@ def c_reference(m: CompiledModel, cfg: LaneConfig, T: float, seed: int, first: i
     return out.strip().splitlines()
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("lane", nargs="+", help="MODEL:T[:SEED[:FIRST]] per lane")
-    ap.add_argument("--size", nargs=2, type=int, required=True, metavar=("M", "N"))
-    ap.add_argument("--lanes", type=int, default=None, help="lanes in the top (default: one per spec)")
-    ap.add_argument("--bp", type=int, default=2)
-    ap.add_argument("--build", type=Path, default=None)
-    a = ap.parse_args()
-    cfg = LaneConfig(count_bits=17)
-    g = host.Geometry(*a.size)
+LAST: dict = {}                                   # the last check's totals (events, cycles, bad)
+
+
+def parse_specs(lanes: list[str]) -> list[dict]:
+    """MODEL:T[:SEED[:FIRST]] per lane; lane l defaults to seed 1, first stream 64 * l."""
     specs = []
-    for l, s in enumerate(a.lane):
+    for l, s in enumerate(lanes):
         toks = s.split(":")
         if len(toks[0]) == 1:                                    # a drive letter
             toks = [toks[0] + ":" + toks[1]] + toks[2:]
@@ -68,29 +63,27 @@ def main() -> int:
         first = int(nums[2]) if len(nums) > 2 else 64 * l
         path = str(Path(model).resolve())
         specs.append(dict(path=path, T=T, seed=seed, first=first, m=CompiledModel.from_net_file(path)))
-    L = a.lanes or len(specs)
-    if L < len(specs) or L > 16:
-        raise SystemExit("--lanes must hold every spec, at most 16")
-    build = a.build or HERE / "build" / f"top_{L}x{g.M}x{g.N}"
-    build.mkdir(parents=True, exist_ok=True)
+    return specs
 
-    # package: the size (the model defaults in it are unused by the top)
-    (build / "lane_model_pkg.sv").write_text(package(specs[0]["m"], cfg, specs[0]["T"], g.K, g.M, g.N))
-    (build / "tb_top_cfg.sv").write_text(f"package tb_top_cfg;\n  localparam int L = {L};\n"
-                                         f"  localparam int BP = {a.bp};\nendpackage\n")
-    # program
+
+def build_program(specs: list[dict], g: host.Geometry, cfg: LaneConfig, L: int, refill: int) -> host.Program:
+    """Identity reads, models (broadcast per distinct model), slots, [refill], run, a refused command
+    (ERR), drain or wait, stop, then read every slot (batch) or the refill counters."""
     p = host.Program()
+    p.w(host.A_RUN, 0)                           # whatever ran before (on the board) is stopped
     p.r(host.A_ID)
     p.r(host.A_GEOM)
     p.poll(host.A_IDLE, (1 << L) - 1, (1 << L) - 1)
     groups: dict[tuple[str, float], int] = {}
     for l, s in enumerate(specs):
         groups[(s["path"], s["T"])] = groups.get((s["path"], s["T"]), 0) | (1 << l)
-    for (path, T), mask in groups.items():                      # one broadcast per distinct model
+    for (path, T), mask in groups.items():
         m = next(s["m"] for s in specs if (s["path"], s["T"]) == (path, T))
         host.load_model(p, g, m, cfg, T, mask)
     for l, s in enumerate(specs):
         host.load_slots(p, g, list(s["m"].x0), l, s["seed"], s["first"])
+        if refill:
+            host.set_refill(p, g, list(s["m"].x0), l, refill)
     used = (1 << len(specs)) - 1
     p.w(host.A_RUN, used)
     p.mark()
@@ -102,28 +95,30 @@ def main() -> int:
     p.r(host.A_ERR)
     p.w(host.A_ERR, 1)
     p.r(host.A_ERR)
-    p.poll(host.A_DONE, used, used)
+    if refill:
+        p.drain(used, g.rec_words)
+    else:
+        p.poll(host.A_DONE, used, used)
     p.mark()
     p.w(host.A_RUN, 0)
     p.poll(host.A_IDLE, used, used)
-    for l in range(len(specs)):
-        for k in range(g.K):
-            host.read_slot(p, g, l, k)
-    (build / "top_prog.txt").write_text(p.text())
+    if refill:
+        for l in range(len(specs)):
+            p.w(host.A_RDSEL, l << 8)
+            p.r(host.A_RF_LEFT)
+    else:
+        for l in range(len(specs)):
+            for k in range(g.K):
+                host.read_slot(p, g, l, k)
+    return p
 
-    t0 = time.time()
-    run([tool("xvlog"), "-sv", str(build / "lane_model_pkg.sv"), str(build / "tb_top_cfg.sv"),
-         *map(str, RTL), str(TB)], build)
-    run([tool("xelab"), "-debug", "off", "-O3", "tb_top", "-s", "tb_top_sim"], build)
-    out = run([tool("xsim"), "tb_top_sim", "--runall"], build)
-    if "RESULT" not in out:
-        sys.stdout.write(out[-3000:])
-        raise SystemExit("simulation did not finish")
-    lines = (build / "top_reads.txt").read_text().split("\n")
+
+def check(specs: list[dict], g: host.Geometry, cfg: LaneConfig, L: int, refill: int, lines: list[str]) -> int:
+    """Check a run's output (tb_top's format: "addr data", "M cycle", "REC lane words...")."""
     marks = [int(x.split()[1]) for x in lines if x.startswith("M ")]
-    reads = [(int(x.split()[0], 16), int(x.split()[1], 16)) for x in lines if x and not x.startswith("M ")]
-    print(f"simulated in {time.time() - t0:.0f} s; run {marks[1] - marks[0]} cycles")
-
+    reads = [(int(x.split()[0], 16), int(x.split()[1], 16)) for x in lines
+             if x and not x.startswith("M ") and not x.startswith("REC ")]
+    recs = [x.split() for x in lines if x.startswith("REC ")]
     bad = 0
     want_hdr = [(host.A_ID, host.ID_VALUE), (host.A_GEOM, (L << 24) | (g.M << 16) | (g.N << 8) | g.K),
                 (host.A_ERR, 1), (host.A_ERR, 0)]
@@ -131,8 +126,10 @@ def main() -> int:
         if (wa, wd) != (ga, gd):
             print(f"register {wa:03x}: want {wd:08x}, got {gd:08x}")
             bad += 1
-    per_slot = g.nxw + 2 + 6 + 1
     reads = reads[4:]
+    if refill:
+        return check_refill(refill, g, cfg, specs, recs, reads, marks, bad)
+    per_slot = g.nxw + 2 + 6 + 1
     ev_all = 0
     for l, s in enumerate(specs):
         want = c_reference(s["m"], cfg, s["T"], s["seed"], s["first"], g.K)
@@ -147,8 +144,95 @@ def main() -> int:
         print(f"lane {l}: {Path(s['path']).name} T={s['T']:g} seed {s['seed']} streams {s['first']}.."
               f"{s['first'] + g.K - 1}: {'PASS' if not nbad else 'FAIL'} {g.K - nbad}/{g.K} slots, {ev} events")
         bad += nbad
-    print(f"{'PASS' if not bad else 'FAIL'}: {len(specs)} lanes, {ev_all} events, "
-          f"{ev_all / (marks[1] - marks[0]):.2f} events/cycle")
+    cyc = marks[1] - marks[0]
+    print(f"{'PASS' if not bad else 'FAIL'}: {len(specs)} lanes, {ev_all} events in {cyc} cycles, "
+          f"{ev_all / cyc:.2f} events/cycle")
+    LAST.update(events=ev_all, cycles=cyc, bad=bad)
+    return 1 if bad else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("lane", nargs="+", help="MODEL:T[:SEED[:FIRST]] per lane")
+    ap.add_argument("--size", nargs=2, type=int, required=True, metavar=("M", "N"))
+    ap.add_argument("--lanes", type=int, default=None, help="lanes in the top (default: one per spec)")
+    ap.add_argument("--bp", type=int, default=2)
+    ap.add_argument("--refill", type=int, default=0, metavar="N",
+                    help="refill mode: each lane runs N trajectories after its 64 loaded ones; records are "
+                         "drained during the run and compared slot by slot with the C copy's seq mode")
+    ap.add_argument("--build", type=Path, default=None)
+    a = ap.parse_args()
+    cfg = LaneConfig(count_bits=17)
+    g = host.Geometry(*a.size)
+    specs = parse_specs(a.lane)
+    L = a.lanes or len(specs)
+    if L < len(specs) or L > 16:
+        raise SystemExit("--lanes must hold every spec, at most 16")
+    build = (a.build or HERE / "build" / f"top_{L}x{g.M}x{g.N}").resolve()
+    build.mkdir(parents=True, exist_ok=True)
+    (build / "lane_model_pkg.sv").write_text(package(specs[0]["m"], cfg, specs[0]["T"], g.K, g.M, g.N))
+    (build / "tb_top_cfg.sv").write_text(f"package tb_top_cfg;\n  localparam int L = {L};\n"
+                                         f"  localparam int BP = {a.bp};\nendpackage\n")
+    (build / "top_prog.txt").write_text(build_program(specs, g, cfg, L, a.refill).text())
+    t0 = time.time()
+    run([tool("xvlog"), "-sv", str(build / "lane_model_pkg.sv"), str(build / "tb_top_cfg.sv"),
+         *map(str, RTL), str(TB)], build)
+    run([tool("xelab"), "-debug", "off", "-O3", "tb_top", "-s", "tb_top_sim"], build)
+    out = run([tool("xsim"), "tb_top_sim", "--runall"], build)
+    if "RESULT" not in out:
+        sys.stdout.write(out[-3000:])
+        raise SystemExit("simulation did not finish")
+    print(f"simulated in {time.time() - t0:.0f} s")
+    return check(specs, g, cfg, L, a.refill, (build / "top_reads.txt").read_text().split("\n"))
+
+
+def c_sequence(m: CompiledModel, cfg: LaneConfig, T: float, seed: int, first: int, counts: list[int]) -> list[str]:
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "model.txt").write_text(export_text(m, cfg, T))
+        (Path(d) / "counts.txt").write_text(" ".join(map(str, counts)))
+        env = dict(os.environ, PATH=MINGW + os.pathsep + os.environ.get("PATH", ""))
+        out = subprocess.run([str(ROOT / "stage1" / "c" / "lane_a.exe"), str(Path(d) / "model.txt"), str(seed),
+                              str(first), str(len(counts)), "seq", str(Path(d) / "counts.txt")],
+                             capture_output=True, text=True, check=True, env=env).stdout
+    return out.strip().splitlines()
+
+
+def check_refill(refill, g, cfg, specs, recs, reads, marks, bad) -> int:
+    """Each lane: 64 + N records; per slot, its records in order equal the C copy running that
+    slot's stream for as many trajectories back to back; the refill counter ends at 0."""
+    ev_all = 0
+    for l, s in enumerate(specs):
+        per = {}
+        for r in recs:
+            if int(r[1]) == l:
+                slot, line = host.decode_record(g, [int(w, 16) for w in r[2:]], s["first"], len(s["m"].x0))
+                per.setdefault(slot, []).append(line)
+        counts = [len(per.get(k, [])) for k in range(g.K)]
+        got = [line for k in range(g.K) for line in per.get(k, [])]
+        want = c_sequence(s["m"], cfg, s["T"], s["seed"], s["first"], counts)
+        nbad = sum(w.split() != gg.split() for w, gg in zip(want, got)) + abs(len(want) - len(got))
+        if sum(counts) != g.K + refill:
+            print(f"  lane {l}: {sum(counts)} records, want {g.K + refill}")
+            nbad += 1
+        if min(counts) < 1:
+            print(f"  lane {l}: a slot produced no record")
+            nbad += 1
+        if reads[l][1] != 0:
+            print(f"  lane {l}: refill counter ended at {reads[l][1]}")
+            nbad += 1
+        if nbad and want and got:
+            i = next((i for i in range(min(len(want), len(got))) if want[i].split() != got[i].split()), None)
+            if i is not None:
+                print(f"  lane {l} record {i}: C   {want[i]}\n  {'':>{len(str(l)) + 15}}RTL {got[i]}")
+        ev = sum(int(w.split()[1]) for w in want)
+        ev_all += ev
+        print(f"lane {l}: {Path(s['path']).name} T={s['T']:g}: {'PASS' if not nbad else 'FAIL'} {len(got)} records "
+              f"(per slot {min(counts)}..{max(counts)}), {ev} events, {sum(int(w.split()[7]) for w in want)} absorbed")
+        bad += nbad
+    cyc = marks[1] - marks[0]
+    print(f"{'PASS' if not bad else 'FAIL'}: {len(specs)} lanes, {ev_all} events in {cyc} cycles, "
+          f"{ev_all / cyc:.2f} events/cycle ({ev_all / cyc / len(specs):.3f} per lane)")
+    LAST.update(events=ev_all, cycles=cyc, bad=bad)
     return 1 if bad else 0
 
 

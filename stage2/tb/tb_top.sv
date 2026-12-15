@@ -68,6 +68,29 @@ module tb_top;
                 end
                 "N": begin rc = $fscanf(fi, "%h", a); repeat (a) @(posedge clk); end
                 "M": $fwrite(fo, "M %0d\n", cyc);
+                "Q": begin                      // drain the record FIFOs of the lanes in a mask (refill)
+                    logic [31:0] dm, c, nw;
+                    bit fin, got;
+                    rc = $fscanf(fi, "%h %h", m, nw);
+                    do begin
+                        fin = 1; got = 0;
+                        bus_read(A_DONE, dm);
+                        for (int l = 0; l < L; l++) if (m[l]) begin
+                            bus_write(A_RDSEL, 32'(l) << 8);
+                            bus_read(A_REC_CNT, c);
+                            if (c != 0) begin
+                                got = 1;
+                                $fwrite(fo, "REC %0d", l);
+                                for (int w = 0; w < nw; w++) begin
+                                    bus_read(A_REC + 12'(w), r);
+                                    $fwrite(fo, " %h", r);
+                                end
+                                $fwrite(fo, "\n");
+                                bus_write(A_REC_POP, 32'(l));
+                            end else if (!dm[l]) fin = 0;
+                        end
+                    end while (!fin || got);
+                end
                 default: $fatal(1, "bad program op %s", op);
             endcase
         end

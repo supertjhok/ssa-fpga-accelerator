@@ -23,6 +23,7 @@ read_xdc ooc.xdc
 
 synth_design -top ssa_top -part $part -mode out_of_context -flatten_hierarchy rebuilt -retiming \
     -generic L=$lanes -generic BP=$bp
+source [file join [file dirname [file normalize [info script]]] check_ram_we.tcl]
 report_utilization -file reports/util_synth.txt
 opt_design
 place_design

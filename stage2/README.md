@@ -242,7 +242,7 @@ Slices are 96 % used, so the device is effectively full. The array still needs t
 
 ## Next
 
-1. Stage 3: lanes behind the FDFD shell. Command FSM, slot refill, output path, ARM-side control,
-   board power measurement. This is the step the energy claim needs.
-2. Slot refill: start a new trajectory in a slot as soon as its old one finishes, instead of
-   waiting for the slowest slot of the batch.
+Stage 3 is done: the array runs on the board with slot refill, ARM control and power measured
+([../stage3/README.md](../stage3/README.md)): 1.99 × 10⁹ events/s, 4.6 nJ/event on the PL rails,
+bit-exact. Note for any rebuild: [check_ram_we.tcl](check_ram_we.tcl) runs after synthesis (see
+the block-RAM trap in the stage 3 README).
