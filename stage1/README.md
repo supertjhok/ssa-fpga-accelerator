@@ -173,4 +173,3 @@ claim; the tests confirm the lane is the right process.
 ## Next
 
 1. Add the gap-exceeded counter to the model, then start stage 2 (RTL of one lane).
-4. Then stage 2: one lane in RTL, out-of-context synthesis, XSIM against `lane_a.exe` traces.
