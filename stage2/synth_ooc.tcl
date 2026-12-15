@@ -35,6 +35,7 @@ if {$flow == "impl"} {
     route_design
     report_utilization -file reports/util_impl.txt
     report_timing_summary -max_paths 20 -file reports/timing_impl.txt
+    report_timing -max_paths 300 -nworst 1 -unique_pins -file reports/paths_impl.txt
     report_power -file reports/power_impl.txt
 }
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]

@@ -62,8 +62,8 @@ module tb_lane_a;
         fd = $fopen(out_f, "w");
         events = 0;
         for (int k = 0; k < K_SLOTS; k++) begin
-            rd_slot = 6'(k);
-            #1;
+            @(negedge clk) rd_slot = 6'(k);
+            @(negedge clk);                             // readout is registered
             $fwrite(fd, "%0d %0d %0d %0d %0d %0d %0d %0d %0d", first + k, rd_stats[39:0], rd_t, rd_stats[71:40],
                     rd_stats[103:72], rd_stats[119:104], rd_stats[135:120], rd_absorbed, rd_stats[167:136]);
             for (int i = 0; i < N; i++) $fwrite(fd, " %0d", rd_x[i*CB +: CB]);

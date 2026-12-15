@@ -50,7 +50,10 @@ endpackage
 
 // round_sig(v, 24) of stage1 lane_a: v rounded half up to 24 significant bits, returned as a
 // 24-bit mantissa m and shift s with value m << s. A carry to 2^24 is renormalised to
-// (2^23, s + 1): same value, and m always fits 24 bits. Latency 2.
+// (2^23, s + 1): same value, and m always fits 24 bits. Latency 3, one short step per stage:
+//   1. s = max(0, bitlen(v) - 24)
+//   2. q = v >> (s - 1): the 25 bits down to the rounding bit (bitlen(q) = 25 when s > 0)
+//   3. m = (q + 1) >> 1, or 2^23 with s + 1 when q is all ones (the carry case)
 module round_sig24 #(parameter int IW = 48) (
     input  wire              clk,
     input  wire  [IW-1:0]    v,
@@ -59,22 +62,27 @@ module round_sig24 #(parameter int IW = 48) (
 );
     import ssa_fn::*;
     logic [IW-1:0] v1;
-    logic [6:0]    s1;
+    logic [6:0]    s1, s2;
+    logic [24:0]   q2;
     wire  [6:0]    bl = 7'(bitlen64(64'(v)));
     always_ff @(posedge clk) begin
         v1 <= v;
         s1 <= (bl > 7'd24) ? bl - 7'd24 : 7'd0;
     end
     always_ff @(posedge clk) begin
-        automatic logic [IW:0] q;
-        if (s1 == 0) begin
-            m <= v1[23:0];
-            s <= 0;
+        q2 <= (s1 == 0) ? {1'b0, v1[23:0]} : 25'(v1 >> (s1 - 7'd1));
+        s2 <= s1;
+    end
+    always_ff @(posedge clk) begin
+        if (s2 == 0) begin
+            m <= q2[23:0];
+            s <= 7'd0;
+        end else if (&q2) begin
+            m <= 24'h800000;
+            s <= s2 + 7'd1;
         end else begin
-            // (v + 2^(s-1)) >> s  ==  ((v >> (s-1)) + 1) >> 1
-            q = (({1'b0, v1} >> (s1 - 1)) + 1) >> 1;
-            if (q[24]) begin m <= 24'h800000; s <= s1 + 1; end
-            else       begin m <= q[23:0];    s <= s1;     end
+            m <= 24'((q2 + 25'd1) >> 1);
+            s <= s2;
         end
     end
 endmodule

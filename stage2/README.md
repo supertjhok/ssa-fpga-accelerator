@@ -8,7 +8,7 @@ BRAM and clock figures.
 
 | File | What it is |
 |---|---|
-| [rtl/lane_a.sv](rtl/lane_a.sv) | The lane: one event per clock, `K_SLOTS` = 48 trajectories interleaved round-robin, 44-stage pipeline (no hazards: a slot reissues only after its write-back) |
+| [rtl/lane_a.sv](rtl/lane_a.sv) | The lane: one event per clock, `K_SLOTS` = 64 trajectories interleaved round-robin, about 50-stage pipeline (no hazards: a slot reissues only after its write-back) |
 | [rtl/ssa_common.sv](rtl/ssa_common.sv) | Delay lines, pipelined multipliers, round-to-24-bits, the segmented-polynomial unit (`−ln u` and `1/A`), xoroshiro128** state update |
 | [gen_model.py](gen_model.py) | Writes `lane_model_pkg.sv` for a model: reaction structure, stoichiometry, default rate constants, coefficient ROMs, formats; and the slots' RNG states |
 | [tb/tb_lane_a.sv](tb/tb_lane_a.sv) | Loads the slots, runs until all reach T, dumps each slot in the C copy's `traj` format |
@@ -20,92 +20,112 @@ Run: `python stage2/sim.py MODEL.net T`. Synthesis: generate the package into a 
 
 ## How the lane works
 
-- **Issue.** Each clock, one slot reads its counts and RNG state from LUTRAM.
-- **Propensities.** All M propensities are computed in parallel:
-  - count products on DSPs, rounded to 24 bits, × the rate-constant mantissa on a DSP;
-  - leading-one detection, then a 4-way max/min tree for the shared exponent E;
-  - a two-stage barrel shift to align them;
-  - a Kogge-Stone prefix sum.
+- **Issue.** Each clock, one slot reads its counts and RNG state.
+- **Propensities.** All M propensities are computed in parallel, specialised per reaction type at
+  elaboration:
+  - order 0: P = C, no multiplier;
+  - order 1: P = C × x on one DSP. The 17-bit count is below 24 bits, so rounding would leave it
+    unchanged and is skipped;
+  - order 2: count product on one DSP, rounded to 24 bits, then × C on a second DSP.
+
+  Then leading-one detection, a 2-way max/min tree for the shared exponent E (one compare-select
+  per stage), a two-stage barrel shift to align, and a Brent-Kung prefix sum. A0 comes out of the
+  up-sweep at the same cycle a Kogge-Stone tree would give it; the other sums complete in the
+  down-sweep, before the selection needs them.
 - **Waiting time and selection** run alongside:
   - `−ln u` is computed from the first draw, early;
-  - `1/A0` and the 49×49 selection multiply run after the prefix sums;
+  - `1/A0` and the 49×49 selection multiply run after A0;
   - the selection compares every prefix sum against the target, then a priority encoder picks the
     reaction.
-- **End of the event.** The time, counts and RNG state are read again by slot near the end, so they
-  need no 44-stage delay lines. That is safe because nothing else writes the slot in between.
-- **Write-back** applies the stoichiometry. It follows the specification's three outcomes:
+- **End of the event.** Time, counts, RNG state and statistics are read again by slot near the
+  end, each into a register one cycle before use. The same late ports serve the readout when the
+  pipeline is empty, so no memory needs a third read port.
+- **Write-back** follows the specification's three outcomes:
   - absorbed: no statistics change;
   - stop at T: truncation and gap counters only;
   - event: everything updates.
 
+**Timing discipline.** Every stage is one short step: one adder, one compare-select, one mux level
+or one multiplier stage. In the placed-and-routed lanes the worst paths (0.2–0.6 ns slack at
+200 MHz) are spread over unrelated small steps (the τ shift, `t + τ`, memory write data), not
+concentrated in any one chain.
+
 ## Results (2026-12-15)
 
-**Bit-exact against the specification: all 8 models pass.** Every field of all 48 slots is
-identical: event count, final time, stalls, truncations, negative and overflow counts, absorbed
-flag, gap counter and final state. That is 2.34 × 10⁶ events in total.
+**Bit-exact against the specification, all 8 models**, at 17-bit counts and 64 slots. Every field
+of every slot is identical: event count, final time, stalls, truncations, negative and overflow
+counts, absorbed flag, gap counter and final state. That is 3.1 × 10⁶ events in total.
 
 | Model | T | Events | Events per clock |
 |---|---:|---:|---:|
-| birth–death | 2 | 1,047 | 0.61 |
-| dimerisation (homodimer) | 5 | 3,324 | 0.80 |
-| two-stage gene expression | 5 | 24,038 | 0.84 |
-| telegraph | 20 | 1,447 | 0.66 |
-| isomerisation, 10⁵ molecules | 0.05 | 320,834 | 0.97 |
-| dimerisation, 4,000 molecules | 0.2 | 48,827 | 0.95 |
-| multistate (9 / 18) | 2 | 421,806 | 0.98 |
-| Vilar oscillator (9 / 16) | 5 | 1,517,257 | 0.94 |
+| birth–death | 2 | 1,401 | 0.62 |
+| dimerisation (homodimer) | 5 | 4,411 | 0.80 |
+| two-stage gene expression | 5 | 31,839 | 0.84 |
+| telegraph | 20 | 1,946 | 0.67 |
+| isomerisation, 10⁵ molecules | 0.05 | 427,085 | 0.97 |
+| dimerisation, 4,000 molecules | 0.2 | 65,057 | 0.95 |
+| multistate (9 / 18) | 2 | 562,313 | 0.97 |
+| Vilar oscillator (9 / 16) | 5 | 2,018,986 | 0.94 |
 
 Events per clock is below 1 only because slots finish at different times. In steady state the lane
 does one event per clock.
 
-**Out of context, multistate lane (M = 18), placed and routed at 200 MHz:**
+**Out of context, placed and routed at 200 MHz (xc7z045ffg900-2):**
 
-| Resource | Used | Stage-1 estimate (cost_a.py) | Design-space estimate |
+| | Multistate, first RTL (24-bit counts) | Multistate, now | Vilar, now |
 |---|---:|---:|---:|
-| Timing | met, WNS +0.17 ns (207 MHz) | – | 200 MHz |
-| DSP48E1 | 65 | 49 | 8 + 3M = 62 |
-| LUT | 18,267 (incl. 3,071 LUTRAM/SRL) | – | 4 k + 150 M + 32 N ≈ 7 k |
-| FF | 12,974 | – | – |
-| BRAM tiles | 10.5 | 2 | 3 |
-| Power (vectorless estimate) | 1.41 W dynamic + 0.21 W static | – | – |
+| Timing at 200 MHz | met, 207 MHz | met, WNS +0.23 ns (209 MHz) | met, WNS +0.32 ns (213 MHz) |
+| LUT | 18,267 | **13,542** (−26 %) | 11,738 |
+| of which LUTRAM/SRL | 3,071 | 2,176 | 1,920 |
+| DSP48E1 | 65 | **46** (−29 %) | 40 |
+| FF | 12,974 | 10,988 | 9,396 |
+| BRAM tiles | 10.5 | 17.5 | 17.5 |
+| Power, vectorless estimate | 1.41 W + 0.21 W static | 1.24 W + 0.21 W | 1.09 W + 0.21 W |
 
-**What fits on the XC7Z045.** After the about 25 k LUT shell:
-- LUTs: 193 k / 18.3 k ≈ 10 lanes. This is now the binding resource.
-- DSPs: 720 / 65 ≈ 11 lanes.
+BRAM went up because three slot memories (time, RNG, statistics) now have few enough read ports for
+Vivado to put them in block RAM instead of LUTs. BRAM is not scarce (545).
 
-That is about 10 lanes × 2 × 10⁸ = **2 × 10⁹ events/s** on multistate. This matches the GPU's
-throughput (1.8 × 10⁹), as the design-space note predicted.
+**What fits on the XC7Z045.** After the about 25 k LUT shell, 193 k LUTs and 720 DSPs remain:
 
-**First energy indication (not a measurement).**
-- Vivado's vectorless estimate is 1.4 W dynamic per lane, i.e. about 7 nJ/event.
-- With 10 lanes, static power and the shell, the FPGA side would be around 8–10 nJ/event.
-- The GPU bar is 25–40 nJ/event net and 50–70 gross. The claim stands or falls on the board's 12 V
-  measurement in stage 3.
+| Model | Lanes by LUT | Lanes by DSP | Lanes | Events/s at 200 MHz |
+|---|---:|---:|---:|---:|
+| multistate | 14 | 15 | **14** (was 10) | 2.8 × 10⁹ |
+| Vilar | 16 | 18 | **16** | 3.2 × 10⁹ |
 
-## Where the resources go, and what can come down
+That is 1.5–1.8× the best GPU throughput (1.8 × 10⁹ on multistate, 2.1 × 10⁹ on Vilar).
 
-- **LUTs are 2.6× the design-space estimate.** The main suspects:
-  - The Kogge-Stone prefix sum: M log M adders, about 18 × 5 × 53 ≈ 4.8 k LUTs. A Brent-Kung or
-    ripple-pipelined prefix needs about 2M adders at the cost of more stages.
-  - Eighteen 90-bit barrel shifters.
-  - The selection comparators.
-  - Three LUTRAM read ports on the 216-bit count memory.
+**First energy indication (not a measurement).** Vivado's vectorless estimate is 1.24 W dynamic
+per multistate lane, about 6.2 nJ/event, and 1.09 W per Vilar lane, about 5.5 nJ/event. The GPU
+bar is 25–40 nJ/event net and 50–70 gross. The claim stands or falls on the board's 12 V
+measurement in stage 3.
 
-  `-flatten_hierarchy rebuilt` scattered the logic across the delay-line instances in the report, so
-  a per-block breakdown needs a run with hierarchy kept.
-- **DSPs.**
-  - 24-bit counts make the count products 25 × 25 signed, which takes 2 DSPs each. The models need
-    13 bits, so 17-bit counts give 1 DSP each: −6 here.
-  - `Wtau` = 17 would make L × R one DSP: −1 (bound 2^−18, still below 10⁻⁵ — check against the
-    10⁻⁶ criterion before using it).
-- **BRAM 10.5 vs 2.** The coefficient ROMs are being split or duplicated; worth a look, though BRAM
-  is not scarce (545).
+## What changed in the LUT diet
+
+| Change | Saving | Effect on timing |
+|---|---|---|
+| 17-bit counts (`--count-bits`, default 17; the models need ≤ 13 bits, and overflow is flagged) | count products 1 DSP instead of 2; narrower memories, adders and order-1 shifters | none |
+| Order-0/1 propensities specialised: no count-product multiply, no rounding | 11 DSPs and 11 rounding units on multistate | removes the old critical path |
+| Brent-Kung prefix sum (30 adders) instead of Kogge-Stone (59) | about 1.5 k LUT | same one adder per stage; A0 no later |
+| Readout through the late read ports; late reads registered | one read port each on counts, time and statistics; three memories move to BRAM | shorter: the memory read no longer feeds the write-back adders in the same cycle |
+| Rounding unit split into 3 stages (bit length; shift; increment) | – | the old worst path (12 logic levels) gone |
+| 2-way max/min tree instead of 4-way | – | one compare-select per stage instead of three |
+| `L = z1·ln2 − poly` over two stages | – | the constant multiply and the subtract no longer share a cycle (this path failed by 0.55 ns once the rest moved) |
+
+The pipeline is now about 50 stages, so `K_SLOTS` went from 48 to 64. That is the depth of a
+LUTRAM primitive, so it costs nothing.
+
+**What is left.** The largest remaining blocks:
+- the 16–18 alignment shifters, about 250 LUTs each;
+- the prefix adders and the 53-bit selection compares;
+- the delay lines into the selection compare, about 18 × 53 bits of SRL.
+
+The delay lines could move to BRAM, about 900 LUTs per lane for about 14 BRAM tiles, if LUTs
+become binding again.
 
 ## Next
 
-1. LUT diet: a cheaper prefix sum and per-block utilisation (synthesis with hierarchy kept). Aim
-   for about 10 k LUT/lane, which would make DSPs binding again at about 11–14 lanes.
-2. 17-bit counts as a build option when the model's range allows (stage1/ranges.py says 13 bits).
-3. Vilar oscillator lane through the same flow (M = 16).
-4. Stage 3: lanes behind the FDFD shell. Command FSM, slot refill, output path, ARM-side control,
-   board power measurement.
+1. Stage 3: lanes behind the FDFD shell. Command FSM, slot refill, output path, ARM-side control,
+   board power measurement. This is the step the energy claim needs.
+2. A multi-lane top: 14 multistate lanes, or 16 Vilar, sharing configuration and a readout
+   mux. This needs a full-chip place and route to confirm that 200 MHz holds when the device is
+   about 90 % full.

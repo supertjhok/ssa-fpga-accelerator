@@ -2,13 +2,18 @@
 // clock, K_SLOTS trajectories interleaved round-robin (a slot issues every K_SLOTS cycles, and the
 // pipeline is shorter than that, so there are no hazards and no forwarding).
 //
-// Bit-exact with the stage-1 specification stage1/ssa_model/lane_a.py `simulate` at its default
-// LaneConfig. Model-specific constants come from lane_model_pkg (stage2/gen_model.py).
+// Bit-exact with the stage-1 specification stage1/ssa_model/lane_a.py `simulate` at the LaneConfig
+// the package was generated with. Model-specific constants come from lane_model_pkg
+// (stage2/gen_model.py).
 //
 // Timeline: T_x is the cycle (after issue) at which a registered value is valid. Slot state is
-// read twice: at issue (counts and RNG, for the propensities and draws) and again near the end
-// (time, counts, RNG, statistics) -- safe because only this slot's own write-back, which comes
-// after both reads, changes its state.
+// read at issue (counts and RNG, for the propensities and draws) and again near the end (time,
+// counts, RNG, statistics; each one cycle before it is used, into a register) -- safe because only
+// this slot's own write-back, which comes after both reads, changes its state. The late read ports
+// also serve the readout, so each slot memory has at most two read ports.
+//
+// Every pipeline stage is one short step (one adder, one compare-select, one mux level, one
+// multiplier stage); no stage chains several of them.
 `default_nettype none
 
 module lane_a
@@ -26,7 +31,7 @@ module lane_a
     input  wire  [5:0]       ld_slot,
     input  wire  [N*CB-1:0]  ld_x,
     input  wire  [127:0]     ld_rng,
-    // slot readout (asynchronous)
+    // slot readout (only while the pipeline is empty): registered, valid one cycle after rd_slot
     input  wire  [5:0]       rd_slot,
     output logic [N*CB-1:0]  rd_x,
     output logic [63:0]      rd_t,
@@ -36,26 +41,30 @@ module lane_a
     output logic             all_done
 );
     import ssa_fn::*;
-    localparam int K = K_SLOTS;
-    localparam int LV  = (M > 1) ? $clog2(M) : 1;          // prefix-sum levels
+    localparam int K   = K_SLOTS;
+    localparam int LV  = (M > 1) ? $clog2(M) : 1;          // prefix-sum up-sweep levels
+    localparam int NLV = 2 * LV - 1;                        // up-sweep + down-sweep (Brent-Kung)
+    localparam int MP  = 1 << LV;                           // M padded to a power of two (zeros)
     localparam int AW  = W + LV;                            // prefix sums < M * 2^W
-    localparam int NTR = (M <= 4) ? 1 : (M <= 16) ? 2 : (M <= 64) ? 3 : 4;   // 4-way max/min tree stages
+    localparam int NTR = (M > 1) ? $clog2(M) : 1;           // 2-way max/min tree stages
+    localparam int HW  = 2 * CB;                            // count-product width
+    localparam int PW  = MC + 24;                           // P_j width (C_j x 24-bit h)
     localparam int SP  = 10;                                // segpoly latency
-    localparam int LM  = 3;                                 // 25x25 multiplier latency
+    localparam int RL  = 3;                                 // round_sig24 latency
+    localparam int LM  = 3;                                 // 25x18 multiplier latency
     localparam int LMS = 6;                                 // 49x49 selection multiplier latency
 
     // ---- timeline ---------------------------------------------------------------------------
     localparam int T_RD  = 1;                 // slot counts, RNG
-    localparam int T_R5  = 2;                 // s0*5 for both draws
     localparam int T_RN  = 3;                 // r1, r2
-    localparam int T_U   = 4, T_UB = 5, T_UX = 6;
+    localparam int T_UX  = 6;                 // NegLog input
     localparam int T_NLP = T_UX + SP;         // ln1p polynomial
-    localparam int T_L   = T_NLP + 1;
-    localparam int T_LM  = T_L + 2;           // L rounded to 24 bits
-    localparam int T_OP  = 2;                 // multiplier operands
+    localparam int T_L   = T_NLP + 2;
+    localparam int T_LM  = T_L + RL;          // L rounded to 24 bits
+    localparam int T_OP  = 2;                 // count-product operands
     localparam int T_HP  = T_OP + LM;         // count product
     localparam int T_H   = T_HP + 1;          // h_j
-    localparam int T_HM  = T_H + 2;           // h_j rounded
+    localparam int T_HM  = T_H + RL;          // h_j rounded
     localparam int T_P   = T_HM + LM;         // P_j = C_j * hm_j
     localparam int T_E1  = T_P + 1;           // e_j
     localparam int T_E   = T_E1 + NTR;        // E, Emin
@@ -63,11 +72,12 @@ module lane_a
     localparam int T_A1  = T_R + 1;
     localparam int T_A   = T_A1 + 1;          // A_j, truncation flags
     localparam int T_TC  = T_A + 1;           // truncation count
-    localparam int T_PRE = T_A + LV;          // prefix sums, A0
+    localparam int T_PRE = T_A + LV;          // A0 (root of the up-sweep)
+    localparam int T_PFX = T_A + NLV;         // all prefix sums
     localparam int T_N0  = T_PRE + 1;         // bitlen(A0)
     localparam int T_X   = T_N0 + 1;          // recip input, scaled A0, time shift
     localparam int T_RP  = T_X + SP;
-    localparam int T_RM  = T_RP + 2;          // 1/A0 rounded to 24 bits
+    localparam int T_RM  = T_RP + RL;         // 1/A0 rounded to 24 bits
     localparam int T_SP  = T_X + LMS;         // r2 * A0
     localparam int T_TG  = T_SP + 1;          // selection target
     localparam int T_GT  = T_TG + 1;
@@ -83,8 +93,14 @@ module lane_a
     if (K <= T_WB) begin : g_chk_k
         $error("K_SLOTS=%0d must exceed the pipeline depth %0d", K, T_WB);
     end
-    if (T_MU > T_SUM) begin : g_chk_mu
+    if (K > 64) begin : g_chk_k64
+        $error("K_SLOTS=%0d: slot indices are 6 bits", K);
+    end
+    if (T_MU > T_SUM || T_PFX > T_TG || T_LM > T_RM) begin : g_chk_order
         $error("selection result arrives after the update stage");
+    end
+    if (CB > 24) begin : g_chk_cb
+        $error("CB=%0d: order-1 propensities are used unrounded, which needs CB <= HM = 24", CB);
     end
 
     // ---- slot state -------------------------------------------------------------------------
@@ -94,17 +110,12 @@ module lane_a
     logic [167:0]    st_mem  [K];
     logic [K-1:0]    done, absorbed_f;
     assign all_done = &done;
-    assign rd_x = x_mem[rd_slot];
-    assign rd_t = t_mem[rd_slot];
-    assign rd_stats = st_mem[rd_slot];
-    assign rd_done = done[rd_slot];
-    assign rd_absorbed = absorbed_f[rd_slot];
 
     // issue
     logic [5:0] issue;
     always_ff @(posedge clk) begin
         if (!run) issue <= 0;
-        else issue <= (issue == K - 1) ? 6'd0 : issue + 1;
+        else issue <= (issue == K - 1) ? 6'd0 : issue + 6'd1;
     end
     logic [N*CB-1:0] x1;
     logic [127:0]    rng1;
@@ -147,99 +158,124 @@ module lane_a
     segpoly #(.SEL(0), .OW(48)) u_ln1p (.clk(clk), .X(64'(X6)), .y(nlp));
     logic [5:0] z1_d; logic max_d;
     dly #(.W(7), .N(T_NLP - T_UX)) d_z1 (.clk(clk), .d({max6, z1_6}), .q({max_d, z1_d}));
-    logic [47:0] Lval;
-    always_ff @(posedge clk) Lval <= max_d ? 48'd0 : 48'(z1_d * LN2) - nlp;
+    // L = z1 ln2 - poly, over two stages (the constant multiply, then the subtract): L is needed
+    // only at the waiting-time product, long after the selection path sets the pace
+    logic [47:0] zl, nlp_r, Lval; logic max_r;
+    always_ff @(posedge clk) begin
+        zl <= 48'(z1_d * LN2);
+        nlp_r <= nlp;
+        max_r <= max_d;
+        Lval <= max_r ? 48'd0 : zl - nlp_r;
+    end
     logic [23:0] Lm; logic [6:0] sL;
     round_sig24 #(.IW(48)) u_rl (.clk(clk), .v(Lval), .m(Lm), .s(sL));
 
-    // ---- propensities ------------------------------------------------------------------------
-    logic signed [24:0] opa [M], opb [M];
-    logic signed [49:0] hp  [M];
-    logic [47:0]        h   [M];
-    logic [23:0]        hm  [M];
-    logic [6:0]         hs  [M];
-    logic signed [42:0] Pp  [M];
+    // ---- propensities: P_j = C_j * round_sig(h_j, 24), valid at T_P --------------------------
+    // Specialised per reaction type at elaboration: order 0 needs no multiplier, order 1 uses the
+    // count itself (CB <= 24 bits, so rounding leaves it unchanged), order 2 forms the count
+    // product on one DSP and rounds it.
+    logic [N*CB-1:0] x_hm;
+    dly #(.W(N*CB), .N(T_HM - T_RD)) d_xhm (.clk(clk), .d(x1), .q(x_hm));   // order-1 operands
+    logic [PW-1:0] Pv  [M];
+    logic [6:0]    s_p [M];
     for (genvar j = 0; j < M; j++) begin : g_prop
-        always_ff @(posedge clk) begin
-            automatic logic [CB-1:0] xa = x1[RA[j]*CB +: CB];
-            automatic logic [CB-1:0] xb = x1[RB[j]*CB +: CB];
-            case (RT[j])
-                0: begin opa[j] <= 25'sd1; opb[j] <= 25'sd1; end
-                1: begin opa[j] <= $signed({1'b0, xa}); opb[j] <= 25'sd1; end
-                2: begin opa[j] <= $signed({1'b0, xa}); opb[j] <= $signed({1'b0, xb}); end
-                default: begin opa[j] <= $signed({1'b0, xa}); opb[j] <= $signed({1'b0, xa}) - 25'sd1; end
-            endcase
+        if (RT[j] == 0) begin : g_o0
+            logic [PW-1:0] p_r;
+            always_ff @(posedge clk) p_r <= PW'(cfg_c[j]);
+            assign Pv[j] = p_r;
+            assign s_p[j] = 7'd0;
+        end else if (RT[j] == 1) begin : g_o1
+            logic signed [MC+CB+1:0] p;
+            mulp #(.A(MC + 1), .B(CB + 1), .STAGES(LM)) u_p (.clk(clk), .a($signed({1'b0, cfg_c[j]})),
+                .b($signed({1'b0, x_hm[RA[j]*CB +: CB]})), .p(p));
+            assign Pv[j] = PW'(p[MC+CB-1:0]);
+            assign s_p[j] = 7'd0;
+        end else begin : g_o2
+            logic signed [CB:0] opa, opb;
+            always_ff @(posedge clk) begin
+                opa <= $signed({1'b0, x1[RA[j]*CB +: CB]});
+                if (RT[j] == 2) opb <= $signed({1'b0, x1[RB[j]*CB +: CB]});
+                else            opb <= $signed({1'b0, x1[RA[j]*CB +: CB]}) - 1;
+            end
+            logic signed [2*CB+1:0] hp;
+            mulp #(.A(CB + 1), .B(CB + 1), .STAGES(LM)) u_h (.clk(clk), .a(opa), .b(opb), .p(hp));
+            logic [HW-1:0] h;
+            always_ff @(posedge clk) h <= (RT[j] == 3) ? HW'(hp >>> 1) : HW'(hp);
+            logic [23:0] hm; logic [6:0] hs;
+            if (HW > 24) begin : g_round
+                round_sig24 #(.IW(HW)) u_rh (.clk(clk), .v(h), .m(hm), .s(hs));
+            end else begin : g_exact
+                dly #(.W(24), .N(RL)) d_h (.clk(clk), .d(24'(h)), .q(hm));
+                assign hs = 7'd0;
+            end
+            logic signed [MC+25:0] p;
+            mulp #(.A(MC + 1), .B(25), .STAGES(LM)) u_p (.clk(clk), .a($signed({1'b0, cfg_c[j]})),
+                .b($signed({1'b0, hm})), .p(p));
+            assign Pv[j] = p[PW-1:0];
+            dly #(.W(7), .N(T_P - T_HM)) d_s (.clk(clk), .d(hs), .q(s_p[j]));
         end
-        mulp #(.A(25), .B(25), .STAGES(LM)) u_h (.clk(clk), .a(opa[j]), .b(opb[j]), .p(hp[j]));
-        always_ff @(posedge clk) h[j] <= (RT[j] == 3) ? 48'(hp[j] >>> 1) : 48'(hp[j]);
-        round_sig24 #(.IW(48)) u_rh (.clk(clk), .v(h[j]), .m(hm[j]), .s(hs[j]));
-        mulp #(.A(MC + 1), .B(25), .STAGES(LM)) u_p (.clk(clk), .a($signed({1'b0, cfg_c[j]})),
-                                                    .b($signed({1'b0, hm[j]})), .p(Pp[j]));
     end
 
     // e_j = bitlen(P_j) + s_j + ce_j; E = max, Emin = min over P_j > 0
-    logic [41:0]        P12 [M];
+    logic [PW-1:0]      P12 [M];
     logic [6:0]         s12 [M];
     logic signed [11:0] e12 [M];
     logic               nz12 [M];
     for (genvar j = 0; j < M; j++) begin : g_e
-        logic [6:0] s_d;
-        dly #(.W(7), .N(T_P - T_HM)) d_s (.clk(clk), .d(hs[j]), .q(s_d));
         always_ff @(posedge clk) begin
-            automatic logic [41:0] p = 42'(Pp[j]);
-            P12[j] <= p;
-            s12[j] <= s_d;
-            nz12[j] <= (p != 0);
-            e12[j] <= 12'(bitlen64(64'(p))) + 12'(s_d) + 12'(cfg_ce[j]);
+            P12[j] <= Pv[j];
+            s12[j] <= s_p[j];
+            nz12[j] <= (Pv[j] != 0);
+            e12[j] <= 12'(bitlen64(64'(Pv[j]))) + 12'(s_p[j]) + 12'(cfg_ce[j]);
         end
     end
-    // 4-way max/min tree
-    // level l of the tree is tmax[l-1] (level 0 is read directly from e12/nz12)
+    // 2-way max/min tree, one compare-select per stage. tmax[l-1] is level l; level 0 is e12
+    // with zero propensities replaced by -inf (max) / +inf (min).
     logic signed [11:0] tmax [NTR][M], tmin [NTR][M];
     always_ff @(posedge clk) begin
-        for (int l = 1; l <= NTR; l++)
-            for (int g = 0; g < M; g++) begin
-                automatic logic signed [11:0] mx = -12'sd2048, mn = 12'sd2047;
-                for (int i = 0; i < 4; i++)
-                    if (4 * g + i < M) begin
-                        automatic logic signed [11:0] a, b;
-                        if (l == 1) begin
-                            a = nz12[4*g+i] ? e12[4*g+i] : -12'sd2048;
-                            b = nz12[4*g+i] ? e12[4*g+i] : 12'sd2047;
-                        end else begin
-                            a = tmax[l-2][4*g+i];
-                            b = tmin[l-2][4*g+i];
-                        end
-                        if (a > mx) mx = a;
-                        if (b < mn) mn = b;
+        for (int l = 1; l <= NTR; l++) begin
+            automatic int np = (M + (1 << (l - 1)) - 1) >> (l - 1);   // nodes at level l-1
+            for (int g = 0; g < M; g++)
+                if (2 * g < np) begin
+                    automatic logic signed [11:0] a1, a2, b1, b2;
+                    if (l == 1) begin
+                        a1 = nz12[2*g] ? e12[2*g] : -12'sd2048;
+                        b1 = nz12[2*g] ? e12[2*g] : 12'sd2047;
+                        a2 = -12'sd2048; b2 = 12'sd2047;
+                        if (2 * g + 1 < np && nz12[2*g+1]) begin a2 = e12[2*g+1]; b2 = e12[2*g+1]; end
+                    end else begin
+                        a1 = tmax[l-2][2*g]; b1 = tmin[l-2][2*g];
+                        a2 = -12'sd2048; b2 = 12'sd2047;
+                        if (2 * g + 1 < np) begin a2 = tmax[l-2][2*g+1]; b2 = tmin[l-2][2*g+1]; end
                     end
-                tmax[l-1][g] <= mx;
-                tmin[l-1][g] <= mn;
-            end
+                    tmax[l-1][g] <= (a2 > a1) ? a2 : a1;
+                    tmin[l-1][g] <= (b2 < b1) ? b2 : b1;
+                end
+        end
     end
-    wire signed [11:0] E15 = tmax[NTR-1][0], Emin15 = tmin[NTR-1][0];
-    wire anynz15 = (E15 != -12'sd2048);
+    wire signed [11:0] Et = tmax[NTR-1][0], Emin_t = tmin[NTR-1][0];
+    wire anynz_t = (Et != -12'sd2048);
 
     // A_j = P_j << (s_j + ce_j + W - E): computed as ({P_j, W zeros} >> r_j)[W-1:0], r_j = E - s_j - ce_j
-    logic [6:0]  r16 [M];
-    logic        gap16;
-    logic [41:0] P16 [M];
-    logic [89:0] y17 [M];
-    logic [2:0]  rl17 [M];
+    logic [6:0]   r16 [M];
+    logic         gap16;
+    logic [PW-1:0] P16 [M];
+    logic [PW+W-1:0] y17 [M];
+    logic [2:0]   rl17 [M];
     logic [W-1:0] A18 [M];
     logic         tr18 [M];
     for (genvar j = 0; j < M; j++) begin : g_a
-        logic [41:0] P_d; logic [6:0] s_d; logic nz_d;
-        dly #(.W(42), .N(T_E - T_E1)) d_P (.clk(clk), .d(P12[j]), .q(P_d));
+        logic [PW-1:0] P_d; logic [6:0] s_d; logic nz_d;
+        dly #(.W(PW), .N(T_E - T_E1)) d_P (.clk(clk), .d(P12[j]), .q(P_d));
         dly #(.W(7),  .N(T_E - T_E1)) d_s (.clk(clk), .d(s12[j]), .q(s_d));
         dly #(.W(1),  .N(T_A1 - T_E1)) d_nz (.clk(clk), .d(nz12[j]), .q(nz_d));
         always_ff @(posedge clk) begin
-            automatic logic signed [13:0] r = 14'(E15) - 14'(s_d) - 14'(cfg_ce[j]);
+            automatic logic signed [13:0] r = 14'(Et) - 14'(s_d) - 14'(cfg_ce[j]);
             r16[j] <= (r < 0) ? 7'd0 : (r > 127) ? 7'd127 : 7'(r);
             P16[j] <= P_d;
         end
         always_ff @(posedge clk) begin
-            y17[j] <= {P16[j], 48'b0} >> {r16[j][6:3], 3'b000};
+            y17[j] <= {P16[j], {W{1'b0}}} >> {r16[j][6:3], 3'b000};
             rl17[j] <= r16[j][2:0];
         end
         always_ff @(posedge clk) begin
@@ -248,7 +284,7 @@ module lane_a
             tr18[j] <= nz_d && (a == 0);
         end
     end
-    always_ff @(posedge clk) gap16 <= (16'(E15) - 16'(Emin15)) > 16'(W - 20) && anynz15;
+    always_ff @(posedge clk) gap16 <= (16'(Et) - 16'(Emin_t)) > 16'(W - 20) && anynz_t;
 
     // truncation count
     logic [7:0] tc19;
@@ -258,19 +294,36 @@ module lane_a
         tc19 <= c;
     end
 
-    // inclusive prefix sums (Kogge-Stone), one level per stage
-    // pre[l-1] holds level l (level 0 is A18)
-    logic [AW-1:0] pre [LV][M];
+    // inclusive prefix sums, Brent-Kung over M padded with zeros to MP (the padding's adders and
+    // registers are constants and vanish): LV up-sweep levels leave A0 at MP-1, LV-1 down-sweep
+    // levels complete the rest. About 2M adders instead of M log M; A0 is as early as before, and
+    // the other sums are needed only later, at the selection compare. One adder per stage.
+    function automatic int bk_src(input int l, input int j);   // -1: pass through
+        bk_src = -1;
+        if (l <= LV) begin
+            if ((j + 1) % (1 << l) == 0) bk_src = j - (1 << (l - 1));
+        end else begin
+            automatic int d = NLV + 1 - l;                       // LV-1 .. 1
+            if ((j + 1) % (1 << d) == (1 << (d - 1)) && j >= (1 << d)) bk_src = j - (1 << (d - 1));
+        end
+    endfunction
+    logic [AW-1:0] bk [NLV][MP];
     always_ff @(posedge clk) begin
-        for (int l = 1; l <= LV; l++)
-            for (int j = 0; j < M; j++) begin
-                automatic logic [AW-1:0] a = (l == 1) ? AW'(A18[j]) : pre[l-2][j];
-                automatic logic [AW-1:0] b = '0;
-                if (j >= (1 << (l - 1))) b = (l == 1) ? AW'(A18[j - (1 << (l - 1))]) : pre[l-2][j - (1 << (l - 1))];
-                pre[l-1][j] <= a + b;
+        for (int l = 1; l <= NLV; l++)
+            for (int j = 0; j < MP; j++) begin
+                automatic int src = bk_src(l, j);
+                automatic logic [AW-1:0] a, b;
+                if (l == 1) begin
+                    a = (j < M) ? AW'(A18[j]) : '0;
+                    b = (src >= 0 && src < M) ? AW'(A18[src]) : '0;
+                end else begin
+                    a = bk[l-2][j];
+                    b = (src >= 0) ? bk[l-2][src] : '0;
+                end
+                bk[l-1][j] <= a + b;
             end
     end
-    wire [AW-1:0] A0 = pre[LV-1][M-1];
+    wire [AW-1:0] A0 = bk[LV-1][MP-1];
 
     // ---- 1/A0, selection target, time shift ---------------------------------------------------
     logic [AW-1:0] A0n;
@@ -280,7 +333,7 @@ module lane_a
     logic [4:0]    ssel;
     logic signed [12:0] sht;
     logic signed [11:0] E_d;
-    dly #(.W(12), .N(T_N0 - T_E)) d_E (.clk(clk), .d(E15), .q(E_d));
+    dly #(.W(12), .N(T_N0 - T_E)) d_E (.clk(clk), .d(Et), .q(E_d));
     always_ff @(posedge clk) begin
         A0n <= A0;
         n0 <= 7'(bitlen64(64'(A0)));
@@ -311,7 +364,7 @@ module lane_a
     always_ff @(posedge clk) target <= AW'(64'(sp[95:48]) << ssel_d);
     logic [AW-1:0] pre_d [M];
     for (genvar j = 0; j < M; j++) begin : g_pd
-        dly #(.W(AW), .N(T_TG - T_PRE)) d_p (.clk(clk), .d(pre[LV-1][j]), .q(pre_d[j]));
+        dly #(.W(AW), .N(T_TG - T_PFX)) d_p (.clk(clk), .d(bk[NLV-1][j]), .q(pre_d[j]));
     end
     logic [M-1:0] gt;
     always_ff @(posedge clk) for (int j = 0; j < M; j++) gt[j] <= pre_d[j] > target;
@@ -349,31 +402,34 @@ module lane_a
         end
     end
 
-`ifdef LANE_DEBUG
-    logic [5:0] slot_dbg; dly #(.W(6), .N(T_TAU - T_RD)) d_sdbg (.clk(clk), .d(slot1), .q(slot_dbg));
-    logic signed [11:0] E_dbg; dly #(.W(12), .N(T_TAU - T_E)) d_edbg (.clk(clk), .d(E15), .q(E_dbg));
-    logic [AW-1:0] A0_dbg; dly #(.W(AW), .N(T_TAU - T_N0)) d_adbg (.clk(clk), .d(A0n), .q(A0_dbg));
-    logic [6:0] n_dbg; dly #(.W(7), .N(T_TAU - T_N0)) d_ndbg (.clk(clk), .d(n0), .q(n_dbg));
-    logic [47:0] L_dbg; dly #(.W(48), .N(T_TAU - T_L)) d_ldbg (.clk(clk), .d(Lval), .q(L_dbg));
-    logic [34:0] R_dbg; dly #(.W(35), .N(T_TAU - T_RP)) d_rdbg (.clk(clk), .d(Rraw), .q(R_dbg));
-    logic signed [12:0] sh_dbg; dly #(.W(13), .N(T_TAU - T_X)) d_shdbg (.clk(clk), .d(sht), .q(sh_dbg));
-    int ndbg = 0;
-    always_ff @(posedge clk) if (slot_dbg == 0 && ndbg < 2 && v1) begin
-        $display("DBG E=%0d A0=%0d n=%0d L=%0d R=%0d sh=%0d tau=%0d big=%0d", E_dbg, A0_dbg, n_dbg, L_dbg, R_dbg, sh_dbg, tau, big);
-        ndbg <= ndbg + 1;
-    end
-`endif
-
     // ---- end of the event: time, break decision, counts, RNG; write-back -------------------------
-    logic [5:0] slot_sum, slot_brk, slot_wb;
-    logic v_wb;
-    dly #(.W(6), .N(T_TAU - T_RD)) d_sl1 (.clk(clk), .d(slot1), .q(slot_sum));   // read t in cycle T_TAU
-    dly #(.W(6), .N(T_SUM - T_RD)) d_sl2 (.clk(clk), .d(slot1), .q(slot_brk));   // read x, rng in cycle T_SUM
-    dly #(.W(6), .N(T_BRK - T_RD)) d_sl3 (.clk(clk), .d(slot1), .q(slot_wb));    // read stats in cycle T_BRK
-    dly #(.W(1), .N(T_BRK - T_RD)) d_v   (.clk(clk), .d(v1), .q(v_wb));
+    // Late reads, each registered one cycle before use. While the pipeline is empty (stage valid
+    // low) the same ports read rd_slot for the readout.
+    logic [5:0] slot_t, slot_x, slot_st, slot_wb;
+    logic v_t, v_x, v_st, v_wb;
+    dly #(.W(7), .N(T_TAU - 1 - T_RD)) d_slt (.clk(clk), .d({v1, slot1}), .q({v_t, slot_t}));    // t read
+    dly #(.W(7), .N(T_TAU - T_RD))     d_slx (.clk(clk), .d({v1, slot1}), .q({v_x, slot_x}));    // x, rng read
+    dly #(.W(7), .N(T_SUM - T_RD))     d_sls (.clk(clk), .d({v1, slot1}), .q({v_st, slot_st}));  // stats read
+    dly #(.W(7), .N(T_BRK - T_RD))     d_slw (.clk(clk), .d({v1, slot1}), .q({v_wb, slot_wb}));  // write-back
+    logic [63:0]     t_rd;
+    logic [N*CB-1:0] x_rd;
+    logic [127:0]    rng_rd;
+    logic [167:0]    st_rd;
+    always_ff @(posedge clk) begin
+        t_rd <= t_mem[v_t ? slot_t : rd_slot];                // valid at T_TAU
+        x_rd <= x_mem[v_x ? slot_x : rd_slot];                // valid at T_SUM
+        rng_rd <= rng_mem[slot_x];
+        st_rd <= st_mem[v_st ? slot_st : rd_slot];            // valid at T_BRK
+        rd_done <= done[rd_slot];
+        rd_absorbed <= absorbed_f[rd_slot];
+    end
+    assign rd_t = t_rd;
+    assign rd_x = x_rd;
+    assign rd_stats = st_rd;
+
     logic [63:0] tsum; logic big_s, stall_s;
     always_ff @(posedge clk) begin
-        tsum <= t_mem[slot_sum] + tau;
+        tsum <= t_rd + tau;
         big_s <= big;
         stall_s <= (tau == 0);
     end
@@ -385,23 +441,22 @@ module lane_a
     logic [7:0] negc, ovfc;
     logic [127:0] rng_new;
     always_ff @(posedge clk) begin
-        automatic logic [N*CB-1:0] xo = x_mem[slot_brk];
         automatic logic [7:0] nn = 0, no = 0;
         brk <= big_s || (tsum >= cfg_tint);
         stall_b <= stall_s;
         t_new <= tsum;
         for (int i = 0; i < N; i++) begin
-            automatic logic signed [CB+1:0] v = $signed({2'b00, xo[i*CB +: CB]}) + (CB+2)'(DELTA[int'(mu_d) * N + i]);
+            automatic logic signed [CB+1:0] v = $signed({2'b00, x_rd[i*CB +: CB]}) + (CB+2)'(DELTA[int'(mu_d) * N + i]);
             x_new[i*CB +: CB] <= v[CB-1:0];
             if (v < 0) nn++;
             if (v > $signed((CB+2)'((1 << CB) - 1))) no++;
         end
         negc <= nn;
         ovfc <= no;
-        rng_new <= xoro_next_state(xoro_next_state(rng_mem[slot_brk]));
+        rng_new <= xoro_next_state(xoro_next_state(rng_rd));
     end
     logic anynz_wb, gap_wb; logic [7:0] tc_wb;
-    dly #(.W(1), .N(T_BRK - T_E)) d_an (.clk(clk), .d(anynz15), .q(anynz_wb));
+    dly #(.W(1), .N(T_BRK - T_E)) d_an (.clk(clk), .d(anynz_t), .q(anynz_wb));
     dly #(.W(1), .N(T_BRK - T_R)) d_gp (.clk(clk), .d(gap16), .q(gap_wb));
     dly #(.W(8), .N(T_BRK - T_TC)) d_tc (.clk(clk), .d(tc19), .q(tc_wb));
 
@@ -414,10 +469,9 @@ module lane_a
             done[ld_slot] <= 1'b0;
             absorbed_f[ld_slot] <= 1'b0;
         end else if (v_wb && !done[slot_wb]) begin
-            automatic logic [167:0] so = st_mem[slot_wb];
-            automatic logic [39:0] ev = so[39:0];
-            automatic logic [31:0] stl = so[71:40], tr0 = so[103:72], gx = so[167:136];
-            automatic logic [15:0] ng = so[119:104], ov = so[135:120];
+            automatic logic [39:0] ev = st_rd[39:0];
+            automatic logic [31:0] stl = st_rd[71:40], tr0 = st_rd[103:72], gx = st_rd[167:136];
+            automatic logic [15:0] ng = st_rd[119:104], ov = st_rd[135:120];
             if (!anynz_wb) begin                         // absorbed: nothing else changes
                 done[slot_wb] <= 1'b1;
                 absorbed_f[slot_wb] <= 1'b1;
@@ -439,13 +493,6 @@ module lane_a
             end
         end
     end
-`ifdef LANE_DEBUG
-    int nwb = 0;
-    always_ff @(posedge clk) if (v_wb && nwb < 4 && slot_wb < 3) begin
-        $display("WB slot=%0d brk=%0d big=%0d tsum=%0d tint=%0d anynz=%0d t_new=%0d done=%0d", slot_wb, brk, big_s, tsum, cfg_tint, anynz_wb, t_new, done[slot_wb]);
-        nwb <= nwb + 1;
-    end
-`endif
 endmodule
 
 `default_nettype wire

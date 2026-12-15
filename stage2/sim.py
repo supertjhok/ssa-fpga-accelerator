@@ -7,7 +7,7 @@
 3. lane_a.exe (stage1/c, same model, same formats) runs the same K trajectories in `traj` mode.
 4. Every field of every slot must be identical.
 
-Usage: python stage2/sim.py MODEL.net T_END [--slots 48] [--seed 1] [--first 0] [--keep]
+Usage: python stage2/sim.py MODEL.net T_END [--slots 64] [--count-bits 17] [--seed 1] [--first 0] [--keep]
 """
 from __future__ import annotations
 
@@ -47,7 +47,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("net")
     ap.add_argument("T", type=float)
-    ap.add_argument("--slots", type=int, default=48)
+    ap.add_argument("--slots", type=int, default=64)
+    ap.add_argument("--count-bits", type=int, default=17)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--first", type=int, default=0)
     ap.add_argument("--build", type=Path, default=None)
@@ -57,7 +58,7 @@ def main() -> int:
     build = a.build or HERE / "build" / f"{name}_T{a.T:g}_s{a.seed}_f{a.first}"
     build.mkdir(parents=True, exist_ok=True)
     run([sys.executable, str(HERE / "gen_model.py"), a.net, str(a.T), str(build), "--slots", str(a.slots),
-         "--seed", str(a.seed), "--first", str(a.first)], build)
+         "--seed", str(a.seed), "--first", str(a.first), "--count-bits", str(a.count_bits)], build)
     t0 = time.time()
     run([tool("xvlog"), "-sv", str(build / "lane_model_pkg.sv"), *map(str, RTL), str(TB)], build)
     run([tool("xelab"), "-debug", "off", "-O3", "tb_lane_a", "-s", "tb_sim"], build)
@@ -69,7 +70,7 @@ def main() -> int:
     print(f"RTL: {m.group(2)} events in {m.group(1)} cycles ({float(m.group(3)):.3f} events/cycle), "
           f"simulated in {time.time() - t0:.0f} s")
     # C reference
-    cfg = LaneConfig()
+    cfg = LaneConfig(count_bits=a.count_bits)
     model = CompiledModel.from_net_file(a.net)
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
         f.write(export_text(model, cfg, a.T))

@@ -9,7 +9,10 @@ The RTL lane (stage2/rtl/lane_a.sv) is generic; everything model-specific comes 
   - Ft and T_int for the chosen T_end.
 Testbench input (`tb_init.hex`): one line per slot, the xoroshiro state of stream `first + i`.
 
-Usage: python stage2/gen_model.py MODEL.net T_END OUTDIR [--slots 48] [--seed 1] [--first 0]
+Usage: python stage2/gen_model.py MODEL.net T_END OUTDIR [--slots 64] [--count-bits 17] [--seed 1] [--first 0]
+
+Count bits: 17 covers every Design A model at the ranges stage1/ranges.py measured (largest 13 bits);
+the lane flags any count that would exceed it (the ovf statistic).
 """
 from __future__ import annotations
 
@@ -106,11 +109,12 @@ def main() -> int:
     ap.add_argument("net")
     ap.add_argument("T", type=float)
     ap.add_argument("outdir", type=Path)
-    ap.add_argument("--slots", type=int, default=48)
+    ap.add_argument("--slots", type=int, default=64)
+    ap.add_argument("--count-bits", type=int, default=17)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--first", type=int, default=0)
     a = ap.parse_args()
-    cfg = LaneConfig()
+    cfg = LaneConfig(count_bits=a.count_bits)
     m = CompiledModel.from_net_file(a.net)
     a.outdir.mkdir(parents=True, exist_ok=True)
     (a.outdir / "lane_model_pkg.sv").write_text(package(m, cfg, a.T, a.slots))
