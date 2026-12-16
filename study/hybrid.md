@@ -1,0 +1,102 @@
+# HRSSA-style hybrid: software prototype
+
+Study note, 2026-12-16. This is the prototype that [approximation_methods.md](approximation_methods.md) §3 item 2 asked
+for. Code:
+- [hybrid.c](hybrid.c) and [run_hybrid.py](run_hybrid.py);
+- benchmark [hybrid_bench.py](hybrid_bench.py), with results in `results/hybrid_bench.json` and `.log`;
+- growth checks [growth_check.py](growth_check.py) and [growth_ref.c](growth_ref.c), with results in
+  `results/growth_check.json`.
+
+## Method
+
+The idea follows HRSSA (Marchetti, Priami & Thanh 2016): exact rejection-based SSA for the slow part, with species bounds
+that absorb the drift of the continuous part.
+
+- **Partition.** Every T/NPART, a reaction is *fast* when every species it touches has at least θ molecules and its
+  propensity is at least FMIN per T/100. That is a rate test, independent of NPART. Species changed by a fast reaction
+  are *continuous*.
+  - Repartitions start at T·10⁻⁵ and double up to T/NPART, so the initial transient is partitioned too.
+  - A repartition is incremental. Only the intervals of species whose role changed, and the bounds of the reactions
+    that read them, are rebuilt. On BCR this is one full rebuild (24,388 bounds) per trajectory, not one per partition.
+- **Fast part.** The chemical Langevin equation (or the ODE, with the noise off) is integrated by Euler–Maruyama. The
+  step is limited by:
+  - a relative change EPSC per species;
+  - STAB/λ, where λ is the largest per-molecule consumption rate;
+  - the next slow candidate.
+- **Slow part.** RSSA thinning over the slow reactions only. Candidates come at rate Σ a_hi, the reaction is drawn in
+  proportion to a_hi, and it is accepted with probability a(x(t))/a_hi. The bounds hold while every species stays in its
+  interval [x(1−δ), x(1+δ)].
+  - Continuous species drift inside their intervals for free.
+  - An exit, whether from drift or from a slow event, rebuilds the bounds of the reactions that read that species.
+- **Exactness.** With θ = 0 the code is exact RSSA. The test models give |z| ≤ 1.7 against exact means and variances.
+
+## Results (1,000 trajectories each, 20 threads, against exact RSSA ensembles of the same size)
+
+Accuracy is over species with exact mean > 10. With n = 1,000, a variance ratio's own standard error is about 6%, so a
+median |variance error| of 4% is at the noise floor.
+
+| Network | Setting | Exact events / traj | Slow events / traj | Reduction | Mean z max | Species with \|z\| > 3 | Variance error (median / p90) | Wall time against exact |
+|---|---|---|---|---|---|---|---|---|
+| BCR, T = 1 | θ 1000, CLE | 3.08 × 10⁶ | 1.04 × 10⁵ | 30× | 2.3 | 0 | 4.0% / 10.6% | 3.5 s against 24.5 s (6.9×) |
+| | θ 1000, ODE | | 1.04 × 10⁵ | 30× | 2.6 | 0 | **−44% bias** (continuous variances lost) | 1.3 s |
+| | **θ 100, CLE** | | **2,078** | **1,481×** | 2.1 | 0 | 3.8% / 8.6% | **0.61 s (40×)** |
+| | θ 100, coarse step (EPSC 0.02, STAB 0.05) | | 2,033 | 1,513× | **5.1** | **23%** | 5.1% / 9.0% | 0.53 s |
+| egfr_net, T = 10 | θ 1000, CLE | 2.57 × 10⁶ | 1.15 × 10⁶ | 2.2× | 2.6 | 0 | 4.2% / 9.7% | 95.7 s against 21.3 s (**4.5× slower**) |
+| | θ 1000, ODE | | 1.15 × 10⁶ | 2.2× | 2.6 | 0 | −8% bias | 20.4 s (1.0×) |
+| | θ 100, CLE | | 6.4 × 10⁵ | 4.0× | 3.6 | 1.1% | 5.2% / 11% | 135 s (6.3× slower) |
+| multistate, T = 50 | θ 1000 | 7.0 × 10⁴ | 6.8 × 10⁴ | 1.0× (nothing fast) | 1.6 | 0 | 0.9% | 1.4 s against 1.8 s |
+| | θ 100, CLE | | 2.5 × 10⁴ | 2.9× | 3.6 | 1 of 7 | 0.5% | 1.7 s |
+
+Default steps are EPSC 0.005 and STAB 0.01 unless noted. Low-copy species (exact mean 1–10) stay within |z| ≤ 2.6
+everywhere.
+
+## What it shows
+
+1. **BCR is the hybrid's case.**
+   - About 11 reversible reactions among high-copy species carry 99.9% of the events.
+   - The CLE takes them in about 5,600 steps per trajectory, and about 2,000 events remain exact.
+   - Accuracy is at the noise floor of a 1,000-trajectory comparison.
+   - On the CPU alone this is **40× faster than exact RSSA**, more than the 3× estimated for an exact 2-lane Design B
+     ([README.md](README.md), recommendation 2).
+2. **The CLE, not the ODE, is required.**
+   - The ODE gives the right means but removes the variance of every continuous species: −44% on BCR's compared species.
+   - This is the classical Haseltine–Rawlings / PDMP trade-off.
+   - Euler–Maruyama must be fine enough: the coarse step biased BCR means by 5σ.
+3. **egfr_net does not pay.**
+   - Its fast set takes only 55–75% of the events.
+   - The 0.6–1.2 × 10⁶ slow candidates per trajectory each force a continuous step over 20–50 fast reactions with fresh
+     Gaussian noise, so a step costs about 20 exact events.
+   - This matches the flux measurement (egfr_net net share 38–45%, approximation_methods.md §2). Exact Design B stays its
+     path.
+4. **Partition details matter as much as θ.**
+   - A fast test tied to the repartition interval made finer partitions *less* hybrid (343k slow events at NPART = 1000).
+   - Without a warm-up, the whole first window ran exact; that silently hid the coarse step's bias.
+   - Both are fixed in the code. They are the kind of detail an RTL partitioner must get right.
+
+## Volume growth and division
+
+Implemented in the same code (env HYBRID_GROWTH, HYBRID_DIVIDE; `run_hybrid.run(growth=, divide=)`); see
+[spatial.md](spatial.md) §3.2 for the method and the hardware mapping.
+- **Validation:**
+  - Birth–death with growing production is exactly Poisson: z = −1.5 and +0.7; var/mean 1.011 and 1.005 (se 0.007),
+    without and with division.
+  - Dimerisation against an independent thinning reference: |z| ≤ 1.8 in exact and hybrid modes, with and without
+    division. Variance errors are within 2.4 standard errors.
+- **Cost on BCR:** +10% wall time. The 70 bound windows per trajectory rebuild every non-first-order bound.
+
+## For the hardware
+
+A Design B lane plus a hybrid needs a **CLE unit** next to the lane: about 11 fast reactions with a Gaussian source for
+BCR, stepping about 2.7 times per slow event. The ARM cannot keep up.
+- An A9 step of 11 reactions with Box–Muller is about 1 µs, so about 6 ms per BCR trajectory.
+- The lane's 2,000 exact events take about 20 µs.
+
+Since software alone gains 40× on BCR, the cheaper first step is the hybrid on the host CPU, or on the ARM for small
+ensembles, before any CLE RTL. The decision rule from the flux measurement holds:
+- net share of a few percent at high copy numbers (BCR) → hybrid;
+- net share ≥ 30% (egfr_net, multistate) → exact Design B.
+
+Caveats:
+- One time window per model (BCR T = 1, egfr T = 10).
+- Accuracy is from moments over 1,000 trajectories, not distributions.
+- θ and FMIN were not tuned per model beyond the two values shown.

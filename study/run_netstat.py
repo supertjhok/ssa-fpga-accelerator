@@ -45,7 +45,7 @@ def export(m: Model) -> str:
 
 
 def run(model: str, T: float, K=1, E=20, delta=0.1, wmin=4, eps=0.03, nsamp=100, seed=1, threads=20, nwin=0) -> dict:
-    m = Model.load(resolve(model))
+    m = model if hasattr(model, "network") else Model.load(resolve(model))   # a Model, or study/spatial.Spatial
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
         f.write(export(m))
         path = f.name

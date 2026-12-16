@@ -87,6 +87,9 @@ Reading:
    - Before any hardware: a software prototype on BCR and egfr_net, measuring accuracy against exact
      ensembles (means, variances, distributions of the slow species) and the exact-event reduction.
      It needs an adaptive partition (Hepp et al.; Ganguly et al.), as copy numbers move.
+   - **Done (2026-12-16), [hybrid.md](hybrid.md):**
+     - BCR: 1,481× fewer exact events at the noise floor of a 1,000-trajectory comparison, 40× faster on the CPU.
+     - egfr_net: 2–4×, and slower than exact, as the net share predicted.
 3. **Slow-scale reduction** needs non-mass-action propensities in the lane: rational functions, or
    the quadratic-root form for binding. It is worth considering only if a network class needs it
    that hybrids can't serve, i.e. low-copy churn like fceri_gamma2. That is a research question

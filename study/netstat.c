@@ -397,7 +397,12 @@ int main(int argc, char **argv) {
             printf(",\"nwin\":%d,\"pair_event_share\":%.6f,\"pair_net_over_gross\":%.6f,\"net_event_share\":%.6f",
                    NWIN, tot.pair_gross / ev, tot.pair_gross ? (double)tot.pair_net / tot.pair_gross : 0, (tot.pair_net + tot.unpaired) / ev);
     }
-    if (N <= 400) {
+    if (getenv("NETSTAT_FIRES")) {   /* per-reaction firing counts, summed over trajectories */
+        printf(",\"fires\":[");
+        for (int j = 0; j < M; ++j) printf("%s%lld", j ? "," : "", tot.fires[j]);
+        printf("]");
+    }
+    if (N <= 100000) {
         double n = (double)K * E;
         printf(",\"mean\":[");
         for (int i = 0; i < N; ++i) printf("%s%.6g", i ? "," : "", tot.xsum[i] / n);

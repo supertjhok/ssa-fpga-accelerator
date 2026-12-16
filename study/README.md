@@ -15,6 +15,8 @@ OpenMP and read the same model files as the rest of the repository.
 | Tool | What it does |
 |---|---|
 | [netstat.c](netstat.c), [run_netstat.py](run_netstat.py) | Exact RSSA, with fluctuation intervals optionally **shared by K trajectories** that advance round-robin, one candidate each, as lane slots would (K = 1 is plain RSSA). It counts acceptance, quick acceptance, interval exits, bound recomputations, the propensity updates a direct method would make, per-reaction firings, and, at sample times, the CGP tau-leap step (expected events per leap) and the copy-number profile. |
+| [hybrid.c](hybrid.c), [run_hybrid.py](run_hybrid.py) | HRSSA-style hybrid: exact RSSA for slow reactions and the CLE (or ODE) for fast ones, adaptive partition; also growing and dividing volumes. With θ = 0 it is exact RSSA. See [hybrid.md](hybrid.md). |
+| [spatial.py](spatial.py), [spatial_os.c](spatial_os.c) | Compartment and voxel networks from any model; an operator-splitting RDME simulator. See [spatial.md](spatial.md). |
 | [tauleap.c](tauleap.c), [run_tauleap.py](run_tauleap.py) | Adaptive explicit tau-leaping (Cao, Gillespie, Petzold 2006): critical reactions, exact-step fallback, retry on negative counts. Adds an optional stiffness cap `τ ≤ STAB/λ`, where λ is the largest per-molecule consumption rate. Reports means and variances at T, steps, firings per step and Poisson draws. |
 
 Build: `gcc -O2 -fopenmp -o study/netstat.exe study/netstat.c -lm` (and the same for `tauleap`).
@@ -257,6 +259,28 @@ It also measures the benchmark networks' flux structure. Main findings:
 - **fceri_gamma2:** 4–10× of its events are churn, but at low copy numbers.
 - **egfr_net:** only 2–3× to gain.
 
+## Hybrid prototype, growing volumes, and space (December 2026)
+
+**HRSSA-style hybrid**: [hybrid.md](hybrid.md), with [hybrid.c](hybrid.c). Exact RSSA for the slow reactions; the CLE
+for fast reactions among species with at least θ copies; an adaptive, incremental partition.
+- **BCR**: θ = 100 simulates **1,481× fewer exact events** (2,078 per trajectory) at mean z ≤ 2.1 and variance errors at
+  the noise floor. It is **40× faster than exact RSSA on the CPU** (0.61 s against 24.5 s for 1,000 trajectories).
+- **egfr_net**: only 2–4× fewer events, and 4–6× *slower*, because every slow candidate forces a continuous step.
+- **ODE in place of the CLE** loses the continuous species' variance (−44% on BCR).
+- **A coarse Euler–Maruyama step** biases means by 5σ.
+
+**Growing and dividing compartments**: in hybrid.c (exact tRSSA-style windows; binomial division). Validated against
+Poisson theory and an independent reference; +10% cost.
+
+**Spatial dependence**: [spatial.md](spatial.md), with [spatial.py](spatial.py) and [spatial_os.c](spatial_os.c).
+- Compartments and lattices are ordinary CMEs, so every tool here runs on them.
+- On a lattice, 96–99.85% of events are diffusion hops.
+- Operator splitting with per-link hop probabilities is accurate at k·dt ≤ 0.05. It is 18× faster than exact at about
+  840 molecules per voxel, and wins whenever voxels hold more than about 40 molecules per species.
+- It maps onto the lane as "voxels as slots" plus a diffusion stencil with a binomial sampler. No FPGA RDME has been
+  published.
+
+## Recommendation
 
 1. **MFK first, on the ARM, for every run** (done in software, measured on the board).
    - About 20 ms for a full lane-sized network.
@@ -289,7 +313,12 @@ It also measures the benchmark networks' flux structure. Main findings:
    - The slow path runs on nearly every event.
    - If this class matters, the next thing to study is a species-level method (partial-propensity
      SSA, whose cost scales with N, not M) rather than RSSA.
-5. **No tau-leap or MLMC hardware.**
+5. **BCR-class networks (a net share of a few percent at high copy numbers): the hybrid**, first in software on the host
+   (40× measured), and in hardware only with a CLE unit beside a Design B lane ([hybrid.md](hybrid.md)).
+6. **Spatial models**:
+   - compartments and growth through the compiler, with per-(compartment, order) scale registers;
+   - lattices through a voxels-as-slots operator-splitting lane, prototyped in a C model first ([spatial.md](spatial.md) §4).
+7. **No tau-leap or MLMC hardware.**
    - On these networks a leap does 15–18 Poisson draws per exact event.
    - It also biases variances by a few percent.
 

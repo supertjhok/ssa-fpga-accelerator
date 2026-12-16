@@ -17,7 +17,7 @@ EXE = HERE / "tauleap.exe"
 
 
 def run(model: str, T: float, eps: float, n: int = 20000, seed: int = 1, threads: int = 20, stab: float = 0) -> dict:
-    m = Model.load(resolve(model))
+    m = model if hasattr(model, "network") else Model.load(resolve(model))   # a Model, or study/spatial.Spatial
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
         f.write(export(m))
         path = f.name
