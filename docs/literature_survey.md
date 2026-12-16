@@ -358,6 +358,11 @@ Notation: M = reactions, N = species, D = dependency out-degree.
 | Spatial (NSM / RDME) | Elf & Ehrenberg, IEE Proc. Syst. Biol. 1:230 (2004), 10.1049/sb:20045021; MesoRD, Bioinformatics 21:2923 (2005), 10.1093/bioinformatics/bti431; URDME, BMC Syst. Biol. 6:76 (2012), 10.1186/1752-0509-6-76; PSRD, J. Chem. Phys. 135:244103 (2011), 10.1063/1.3666988; Isaacson, SIAM J. Appl. Math. (2009), 10.1137/070705039 | as listed | NSM: O(log K) over K subvolumes | Lattice locality suits FPGA tiling. Isaacson shows the RDME breaks down for bimolecular reactions as the voxel size shrinks. No FPGA RDME found. |
 | Exact batching (2025) | Petrack & Doty, arXiv:2508.04079; Solan & Getz, arXiv:2509.12631 | as listed | Sub-constant per reaction (large n) | New; hardware suitability unexplored |
 
+**Approximation methods beyond this table** (CLE, LNA and system-size expansion, moment closures,
+FSP and tensor-train CME solvers, stochastic QSSA, PDMP and jump-diffusion hybrids, network-free
+simulation, learned surrogates) are surveyed, with measurements on the benchmark networks, in
+[study/approximation_methods.md](../study/approximation_methods.md) (December 2026).
+
 **Hardware-suitability analyses in the literature.** These are thin:
 - DSD 2015: DM is O(m); FRM has the same order but is easier to parallelise; NRM is the hardest
   because of its shared global structure.

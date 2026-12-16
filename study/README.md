@@ -240,7 +240,23 @@ values are in combined standard errors).
   - Tau-leaping stays a host-side option for small high-copy networks: dimerisation_big-like systems,
     21–1,300× fewer steps.
 
-## Recommendation
+## Other approximation methods
+
+Tau-leaping is one family among several. [approximation_methods.md](approximation_methods.md) covers
+the others:
+- the chemical Langevin equation (CLE), LNA and moment closures;
+- finite state projection (FSP) and tensor-train master-equation solvers;
+- slow-scale SSA, nested SSA and stochastic QSSA;
+- the Haseltine–Rawlings, HRSSA, PDMP and jump-diffusion hybrids;
+- network-free simulation and learned surrogates.
+
+It also measures the benchmark networks' flux structure. Main findings:
+- **BCR:** 97 % of events touch only species at ≥ 1,000 copies, and fast reversible churn leaves
+  2–4 % net events. An **HRSSA-style hybrid on the Design B lane** (RSSA bounds absorbing
+  ODE-integrated species) could simulate a few percent of BCR's events exactly.
+- **fceri_gamma2:** 4–10× of its events are churn, but at low copy numbers.
+- **egfr_net:** only 2–3× to gain.
+
 
 1. **MFK first, on the ARM, for every run** (done in software, measured on the board).
    - About 20 ms for a full lane-sized network.

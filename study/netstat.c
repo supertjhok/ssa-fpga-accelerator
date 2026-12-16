@@ -12,7 +12,8 @@
  *   - firing count of every reaction (how concentrated the events are)
  *   - at sample times: CGP tau-leap step (expected events per leap), copy-number profile
  *
- * Usage: netstat MODEL.txt T K E SEED DELTA WMIN EPS NSAMP [THREADS] > out.json
+ * Usage: netstat MODEL.txt T K E SEED DELTA WMIN EPS NSAMP [THREADS] [NWIN] > out.json
+ *   NWIN       > 0 (with K = 1): reverse-pair flux per window of T/NWIN (near-equilibrium event share)
  *   MODEL.txt  "M N", x0 (N values), then per reaction: c nreac (s n)* nnet (s d)*
  *   DELTA      relative interval half-width (0.1);  WMIN  minimum half-width in molecules
  *   EPS        tau-leap accuracy (0.03);  NSAMP  sample times per trajectory over (0, T]
@@ -117,11 +118,58 @@ typedef struct {
     int64_t maxcount;
     double *xsum, *xsq;
     long long *fires, *fires_h1;   /* per reaction: all, and first half of [0, T] */
+    long long pair_gross, pair_net, unpaired, hi_r[3], hi_a[3];   /* hi_*: events with all reactants (r) / all touched species (a) >= 10, 100, 1000 */
 } Stats;
 
 static void stats_init(Stats *s) { memset(s, 0, sizeof *s); s->fires = calloc(M, sizeof(long long)); s->fires_h1 = calloc(M, sizeof(long long)); s->xsum = calloc(N, sizeof(double)); s->xsq = calloc(N, sizeof(double)); }
 
 static double DELTA, EPS; static int WMIN;
+/* Reverse-pair analysis (K = 1 only): reactions grouped by net change; group g pairs with RG[g], the group with
+   the opposite net change (-1 if none). Per trajectory and per window of T/NWIN, firings are summed per group;
+   a pair contributes |forward - reverse| net events and forward + reverse gross events. */
+static int NWIN, NG, *GID, *RG;
+static const int *KEYJ;
+static int cmp_key(const void *p, const void *q) {
+    const Rx *a = &R[*(const int *)p], *b = &R[*(const int *)q];
+    if (a->nnet != b->nnet) return a->nnet - b->nnet;
+    for (int k = 0; k < a->nnet; ++k) {
+        if (a->ns[k] != b->ns[k]) return a->ns[k] - b->ns[k];
+        if (a->nd[k] != b->nd[k]) return a->nd[k] - b->nd[k];
+    }
+    return 0;
+}
+static void make_groups(void) {
+    int *ix = malloc(sizeof(int) * M), *first = malloc(sizeof(int) * (M + 1));
+    for (int j = 0; j < M; ++j) ix[j] = j;
+    qsort(ix, M, sizeof(int), cmp_key);
+    GID = malloc(sizeof(int) * M);
+    NG = 0;
+    for (int q = 0; q < M; ++q) {
+        if (q == 0 || cmp_key(&ix[q - 1], &ix[q]) != 0) first[NG++] = ix[q];
+        GID[ix[q]] = NG - 1;
+    }
+    RG = malloc(sizeof(int) * NG);
+    /* the negation of group g's key, found by binary search over the groups' representatives (sorted) */
+    Rx neg; neg.ns = malloc(sizeof(int) * 4); neg.nd = malloc(sizeof(int) * 4);
+    for (int g = 0; g < NG; ++g) {
+        const Rx *a = &R[first[g]];
+        neg.nnet = a->nnet;
+        for (int k = 0; k < a->nnet; ++k) { neg.ns[k] = a->ns[k]; neg.nd[k] = -a->nd[k]; }
+        int lo = 0, hi = NG - 1; RG[g] = -1;
+        while (lo <= hi) {
+            int mid = (lo + hi) / 2;
+            const Rx *b = &R[first[mid]];
+            int c = 0;
+            if (neg.nnet != b->nnet) c = neg.nnet - b->nnet;
+            else for (int k = 0; k < neg.nnet && !c; ++k) c = neg.ns[k] != b->ns[k] ? neg.ns[k] - b->ns[k] : neg.nd[k] - b->nd[k];
+            if (!c) { RG[g] = mid; break; }
+            if (c < 0) hi = mid - 1; else lo = mid + 1;
+        }
+        if (neg.nnet == 0) RG[g] = -1;
+    }
+    (void)KEYJ;
+    free(ix); free(first); free(neg.ns); free(neg.nd);
+}
 
 static void interval(int64_t lo_x, int64_t hi_x, int64_t *lo, int64_t *hi) {
     int64_t w_lo = (int64_t)floor(DELTA * (double)lo_x), w_hi = (int64_t)ceil(DELTA * (double)hi_x);
@@ -159,6 +207,19 @@ static double cgp_events(const int64_t *x, double *a, double *mu, double *sg, lo
     return isinf(tau) ? 1e30 : a0 * tau;
 }
 
+static void flush(long long *g, Stats *st) {
+    for (int a = 0; a < NG; ++a) {
+        long long fa = g[a];
+        int b = RG[a];
+        if (b < 0) { st->unpaired += fa; continue; }
+        if (b < a) continue;   /* counted from the lower group */
+        long long fb = g[b];
+        st->pair_gross += fa + fb;
+        st->pair_net += fa > fb ? fa - fb : fb - fa;
+    }
+    memset(g, 0, sizeof(long long) * NG);
+}
+
 static void run_ensemble(int K, double T, uint64_t seed, int nsamp, Stats *st) {
     Rng g; seed_rng(&g, seed);
     int64_t *x = malloc(sizeof(int64_t) * (size_t)K * N);
@@ -175,6 +236,8 @@ static void run_ensemble(int K, double T, uint64_t seed, int nsamp, Stats *st) {
         for (int k = 0; k < R[j].nre; ++k) { xlo[R[j].rs[k]] = lo[R[j].rs[k]]; xhi[R[j].rs[k]] = hi[R[j].rs[k]]; }
         alo[j] = prop(&R[j], xlo); tree_set(&tr, j, prop(&R[j], xhi));
     }
+    long long *gcur = (NWIN > 0 && K == 1) ? calloc(NG, sizeof(long long)) : NULL;
+    double wend = T / (NWIN > 0 ? NWIN : 1);
     int live = K;
     while (live) {
         for (int k = 0; k < K; ++k) {
@@ -199,6 +262,7 @@ static void run_ensemble(int K, double T, uint64_t seed, int nsamp, Stats *st) {
             if (tn >= T) {
                 if (isinf(dt)) st->absorbed++;
                 done[k] = 1; live--; t[k] = T;
+                if (gcur) flush(gcur, st);
                 for (int i = 0; i < N; ++i) { st->xsum[i] += (double)xk[i]; st->xsq[i] += (double)xk[i] * (double)xk[i]; }
                 continue;
             }
@@ -209,6 +273,17 @@ static void run_ensemble(int K, double T, uint64_t seed, int nsamp, Stats *st) {
             if (u * ahi <= alo[j]) st->quick++;
             else if (u * ahi > prop(&R[j], xk)) continue;   /* rejected: time already advanced */
             st->events++; st->fires[j]++;
+            {
+                int okr[3] = {1, 1, 1}, oka[3] = {1, 1, 1};
+                static const int thr[3] = {10, 100, 1000};
+                for (int m = 0; m < R[j].nre; ++m) for (int q = 0; q < 3; ++q) if (xk[R[j].rs[m]] < thr[q]) { okr[q] = 0; oka[q] = 0; }
+                for (int m = 0; m < R[j].nnet; ++m) for (int q = 0; q < 3; ++q) if (xk[R[j].ns[m]] < thr[q]) oka[q] = 0;
+                for (int q = 0; q < 3; ++q) { st->hi_r[q] += okr[q]; st->hi_a[q] += oka[q]; }
+            }
+            if (gcur) {
+                while (tn >= wend) { flush(gcur, st); wend += T / NWIN; }
+                gcur[GID[j]]++;
+            }
             if (tn < T / 2) st->fires_h1[j]++;
             for (int q = 0; q < R[j].nnet; ++q) {
                 int s = R[j].ns[q];
@@ -234,7 +309,7 @@ static void run_ensemble(int K, double T, uint64_t seed, int nsamp, Stats *st) {
             }
         }
     }
-    free(x); free(t); free(nexts); free(done); free(lo); free(hi); free(xlo); free(xhi); free(alo); free(a); free(mu); free(sg); free(tr.t);
+    free(gcur); free(x); free(t); free(nexts); free(done); free(lo); free(hi); free(xlo); free(xhi); free(alo); free(a); free(mu); free(sg); free(tr.t);
 }
 
 static const long long *H1;
@@ -245,10 +320,12 @@ int main(int argc, char **argv) {
     if (argc < 10) die("usage: netstat MODEL.txt T K E SEED DELTA WMIN EPS NSAMP [THREADS]");
     load(argv[1]);
     double T = atof(argv[2]); int K = atoi(argv[3]), E = atoi(argv[4]);
+    make_groups();
     uint64_t seed = strtoull(argv[5], NULL, 10);
     DELTA = atof(argv[6]); WMIN = atoi(argv[7]); EPS = atof(argv[8]); int nsamp = atoi(argv[9]);
 #ifdef _OPENMP
     if (argc > 10) omp_set_num_threads(atoi(argv[10]));
+    NWIN = argc > 11 ? atoi(argv[11]) : 0;
     double w0 = omp_get_wtime();
 #endif
     Stats tot; stats_init(&tot);
@@ -262,6 +339,8 @@ int main(int argc, char **argv) {
             tot.dm_upd += s.dm_upd; tot.absorbed += s.absorbed; tot.samples += s.samples; tot.low10 += s.low10;
             tot.low100 += s.low100; tot.nzspec += s.nzspec; tot.tau_ge10 += s.tau_ge10; tot.tau_ge100 += s.tau_ge100;
             tot.crit_rx += s.crit_rx; tot.tau_sum_log += s.tau_sum_log;
+            tot.pair_gross += s.pair_gross; tot.pair_net += s.pair_net; tot.unpaired += s.unpaired;
+            for (int q = 0; q < 3; ++q) { tot.hi_r[q] += s.hi_r[q]; tot.hi_a[q] += s.hi_a[q]; }
             if (s.maxcount > tot.maxcount) tot.maxcount = s.maxcount;
             for (int b = 0; b < NB; ++b) tot.tau_hist[b] += s.tau_hist[b];
             for (int j = 0; j < M; ++j) { tot.fires[j] += s.fires[j]; tot.fires_h1[j] += s.fires_h1[j]; }
@@ -308,6 +387,16 @@ int main(int argc, char **argv) {
            tot.samples ? (double)tot.tau_ge100 / tot.samples : 0, tot.samples ? (double)tot.crit_rx / tot.samples : 0);
     for (int b = 0; b < NB; ++b) printf("%s%lld", b ? "," : "", tot.tau_hist[b]);
     printf("]");
+    {
+        double ev = tot.events ? (double)tot.events : 1;
+        int paired = 0;
+        for (int g = 0; g < NG; ++g) if (RG[g] >= 0) paired++;
+        printf(",\"groups\":%d,\"paired_groups\":%d,\"high_copy_events_reactants\":[%.6f,%.6f,%.6f],\"high_copy_events_all\":[%.6f,%.6f,%.6f]",
+               NG, paired, tot.hi_r[0] / ev, tot.hi_r[1] / ev, tot.hi_r[2] / ev, tot.hi_a[0] / ev, tot.hi_a[1] / ev, tot.hi_a[2] / ev);
+        if (NWIN > 0 && K == 1)
+            printf(",\"nwin\":%d,\"pair_event_share\":%.6f,\"pair_net_over_gross\":%.6f,\"net_event_share\":%.6f",
+                   NWIN, tot.pair_gross / ev, tot.pair_gross ? (double)tot.pair_net / tot.pair_gross : 0, (tot.pair_net + tot.unpaired) / ev);
+    }
     if (N <= 400) {
         double n = (double)K * E;
         printf(",\"mean\":[");

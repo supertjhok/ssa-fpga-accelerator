@@ -44,14 +44,14 @@ def export(m: Model) -> str:
     return "\n".join(out) + "\n"
 
 
-def run(model: str, T: float, K=1, E=20, delta=0.1, wmin=4, eps=0.03, nsamp=100, seed=1, threads=20) -> dict:
+def run(model: str, T: float, K=1, E=20, delta=0.1, wmin=4, eps=0.03, nsamp=100, seed=1, threads=20, nwin=0) -> dict:
     m = Model.load(resolve(model))
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
         f.write(export(m))
         path = f.name
     try:
         r = subprocess.run([str(EXE), path, f"{T:g}", str(K), str(E), str(seed), f"{delta:g}", str(wmin),
-                            f"{eps:g}", str(nsamp), str(threads)], capture_output=True, text=True,
+                            f"{eps:g}", str(nsamp), str(threads), str(nwin)], capture_output=True, text=True,
                            env=config.tool_env())
     finally:
         Path(path).unlink()

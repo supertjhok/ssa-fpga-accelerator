@@ -1,0 +1,134 @@
+[
+ {
+  "model": "multistate",
+  "T": 50,
+  "E": 200,
+  "net_share_w10": 0.109579,
+  "groups": 18,
+  "paired_groups": 16,
+  "pair_event_share": 0.996883,
+  "events_per_traj": 70131.395,
+  "high_copy_reactants": [
+   0.91198,
+   0.813946,
+   0.498381
+  ],
+  "high_copy_all": [
+   0.823277,
+   0.6503,
+   0.038563
+  ],
+  "net_share_w100": 0.134669,
+  "net_share_w1000": 0.245906
+ },
+ {
+  "model": "vilar_oscillator",
+  "T": 100,
+  "E": 200,
+  "net_share_w10": 0.633992,
+  "groups": 14,
+  "paired_groups": 12,
+  "pair_event_share": 0.606843,
+  "events_per_traj": 281851.72,
+  "high_copy_reactants": [
+   0.651761,
+   0.323538,
+   0.184532
+  ],
+  "high_copy_all": [
+   0.521738,
+   0.219079,
+   0.096373
+  ],
+  "net_share_w100": 0.656126,
+  "net_share_w1000": 0.667937
+ },
+ {
+  "model": "multisite2",
+  "T": 10,
+  "E": 200,
+  "net_share_w10": 0.980762,
+  "groups": 288,
+  "paired_groups": 192,
+  "pair_event_share": 0.513928,
+  "events_per_traj": 261965.325,
+  "high_copy_reactants": [
+   0.92307,
+   0.41574,
+   0.012954
+  ],
+  "high_copy_all": [
+   0.862175,
+   0.24409,
+   0.0
+  ],
+  "net_share_w100": 0.980889,
+  "net_share_w1000": 0.982526
+ },
+ {
+  "model": "egfr_net",
+  "T": 10,
+  "E": 40,
+  "net_share_w10": 0.37777,
+  "groups": 3749,
+  "paired_groups": 3720,
+  "pair_event_share": 0.990768,
+  "events_per_traj": 2565915.25,
+  "high_copy_reactants": [
+   0.98988,
+   0.927246,
+   0.721726
+  ],
+  "high_copy_all": [
+   0.981529,
+   0.881672,
+   0.580081
+  ],
+  "net_share_w100": 0.392595,
+  "net_share_w1000": 0.446658
+ },
+ {
+  "model": "BCR",
+  "T": 1,
+  "E": 8,
+  "net_share_w10": 0.018355,
+  "groups": 8131,
+  "paired_groups": 4446,
+  "pair_event_share": 0.999991,
+  "events_per_traj": 3076113.25,
+  "high_copy_reactants": [
+   0.999949,
+   0.99986,
+   0.983983
+  ],
+  "high_copy_all": [
+   0.999893,
+   0.999576,
+   0.966686
+  ],
+  "net_share_w100": 0.024235,
+  "net_share_w1000": 0.042643
+ },
+ {
+  "model": "fceri_gamma2",
+  "T": 100,
+  "E": 16,
+  "net_share_w10": 0.100222,
+  "groups": 57508,
+  "paired_groups": 52740,
+  "pair_event_share": 0.984329,
+  "events_per_traj": 332356.8125,
+  "high_copy_reactants": [
+   0.01585,
+   0.000442,
+   0.0
+  ],
+  "high_copy_all": [
+   0.007124,
+   0.0,
+   0.0
+  ],
+  "net_share_w100": 0.151772,
+  "net_share_w1000": 0.254858
+ }
+]
