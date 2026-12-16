@@ -51,3 +51,4 @@ stage0/results/*.tmp
 stage1/c/*.txt
 stage2/build/
 stage3/build/
+study/mfk_arm/mfk_model.h

@@ -1,0 +1,37 @@
+{
+ "multistate": {
+  "mean_disagree_rel": 0.0010600161439941528,
+  "mean_disagree_sd": 0.02234727228572822,
+  "max_cv": 0.14226131881327117,
+  "nfev_full": 1352,
+  "nfev_per_unknown": 1352.0
+ },
+ "multisite2": {
+  "mean_disagree_rel": 0.0006767123615741973,
+  "mean_disagree_sd": 0.003291371130605504,
+  "max_cv": 0.20910514174960684,
+  "nfev_full": 45177,
+  "nfev_per_unknown": 45177.0
+ },
+ "egfr_net": {
+  "mean_disagree_rel": 0.00014554745788852134,
+  "mean_disagree_sd": 0.001696547680695294,
+  "max_cv": 0.3145182643039207,
+  "nfev_full": 1262,
+  "nfev_per_unknown": 1262.0
+ },
+ "vilar_oscillator": {
+  "mean_disagree_rel": 0.9956085040707268,
+  "mean_disagree_sd": 1.0001264932529412,
+  "max_cv": 0.9984714630047993,
+  "nfev_full": 570784,
+  "nfev_per_unknown": 570784.0
+ },
+ "dimerisation": {
+  "mean_disagree_rel": 0.004993766658419802,
+  "mean_disagree_sd": 0.03595062783464072,
+  "max_cv": 0.13890624334546367,
+  "nfev_full": 149,
+  "nfev_per_unknown": 149.0
+ }
+}

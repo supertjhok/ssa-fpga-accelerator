@@ -152,6 +152,16 @@ explains DSD 2015's BRAM limit: it stored the expanded graph, whose width grows 
 **Open questions that decide Design B.** These are to be settled in the software model before any
 RTL:
 
+> **Measured (2026-12-16, [study/README.md](../study/README.md)).**
+> 1. The update storm does not happen: shared intervals make exits rarer. At K = 64, egfr_net and BCR
+>    keep acceptance 0.78–0.81 with about 0.001–0.002 bound updates per event.
+> 2. Low copy numbers need a minimum interval width of 0. With it, low-copy *large* networks
+>    (fceri_gamma2) still collapse under shared intervals (acceptance 0.0025 at K = 64): they stay on
+>    the CPU.
+> 3. Still open.
+> 4. The slow path can live on the ARM: about 9,000 exits/s at full rate on egfr_net, and only the
+>    exiting slot waits.
+
 1. **SRSSA's update rate at ensemble scale.** In SRSSA an interval exit by *any* trajectory updates
    the shared bounds for all of them. If each trajectory exits about 900 times per 10⁷ events, as
    RSSA-CR does on BCR, 256 trajectories trigger an update on about 2 % of events. Each update

@@ -1,0 +1,2 @@
+{"mode":"mfk","N":2,"M":2,"ok":1,"nfev":181,"steps":28,"rejects":2,"host_us":6.7,"events":7.375,"mean":[0.75,0.25],"var":[0.1874992,0.1874992]}
+{"mode":"lna","N":2,"M":2,"ok":1,"nfev":181,"steps":28,"rejects":2,"host_us":7.1,"events":7.375,"mean":[0.75,0.25],"var":[0.1874992,0.1874992]}

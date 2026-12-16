@@ -1,0 +1,13 @@
+multistate        delta=0.1 K=  1 E=512 acc=0.8423 quick=0.7259 exits/ev=0.0994 bupd/ev=   0.296 dm/ev=    7.4 wall=0.2
+multistate        delta=0.1 K=  4 E=128 acc=0.6320 quick=0.4486 exits/ev=0.0017 bupd/ev=   0.005 dm/ev=    7.4 wall=0.2
+multistate        delta=0.1 K= 16 E= 32 acc=0.5891 quick=0.4034 exits/ev=0.0003 bupd/ev=   0.001 dm/ev=    7.4 wall=0.3
+multistate        delta=0.1 K= 64 E=  8 acc=0.5614 quick=0.3739 exits/ev=0.0001 bupd/ev=   0.000 dm/ev=    7.4 wall=0.5
+multistate        delta=0.1 K=256 E=  4 acc=0.5375 quick=0.3493 exits/ev=0.0000 bupd/ev=   0.000 dm/ev=    7.4 wall=1.8
+multistate        delta=0.2 K=  1 E=512 acc=0.7145 quick=0.5337 exits/ev=0.0763 bupd/ev=   0.228 dm/ev=    7.4 wall=0.3
+multistate        delta=0.2 K=  4 E=128 acc=0.5491 quick=0.3407 exits/ev=0.0009 bupd/ev=   0.002 dm/ev=    7.4 wall=0.3
+multistate        delta=0.2 K= 16 E= 32 acc=0.5162 quick=0.3054 exits/ev=0.0002 bupd/ev=   0.000 dm/ev=    7.4 wall=0.3
+multistate        delta=0.2 K= 64 E=  8 acc=0.4853 quick=0.2813 exits/ev=0.0000 bupd/ev=   0.000 dm/ev=    7.4 wall=0.6
+multistate        delta=0.2 K=256 E=  4 acc=0.4548 quick=0.2604 exits/ev=0.0000 bupd/ev=   0.000 dm/ev=    7.4 wall=2.1
+vilar_oscillator  delta=0.1 K=  1 E=512 acc=0.7623 quick=0.6829 exits/ev=0.3271 bupd/ev=   0.868 dm/ev=    4.1 wall=1.2
+vilar_oscillator  delta=0.1 K=  4 E=128 acc=0.0006 quick=0.0001 exits/ev=0.0011 bupd/ev=   0.002 dm/ev=    4.1 wall=783.1
+vilar_oscillator  delta=0.1 K= 16 E= 32 acc=0.0005 quick=0.0001 exits/ev=0.0001 bupd/ev=   0.000 dm/ev=    4.1 wall=930.3
