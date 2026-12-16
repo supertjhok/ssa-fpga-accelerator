@@ -211,6 +211,22 @@ def _gpu_rate(M: int) -> float:
     return float(np.exp(np.interp(math.log(max(M, 1)), xs, ys)))
 
 
+def _mfk_solve(model, T: float, mode: str) -> dict:
+    from mfk import MFK
+    r = MFK(model).solve(T, mode=mode)
+    return dict(success=bool(r["success"]), events=float(r["events"]))
+
+
+def _mfk_isolated(model, T: float, mode: str, timeout: float = 600.0) -> dict:
+    """MFK in a worker process. SciPy's LSODA (Fortran with Python callbacks) crashed the whole
+    process twice with an access violation on Python 3.14, each time after hours of analyses
+    (benchmark runs, 2026-12-16); in a worker, a crash costs only this advisory estimate."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn")) as ex:
+        return ex.submit(_mfk_solve, model, T, mode).result(timeout=timeout)
+
+
 GPU_PROBE_N = 64          # trajectories in the GPU's latency probe: about the smallest job it is given
 
 
@@ -297,8 +313,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
     ev_hint = None
     if p.N <= 400 and p.max_order <= 2:
         try:
-            from mfk import MFK
-            r = MFK(p.model).solve(p.T, mode="full" if p.N <= 150 else "diag")
+            r = _mfk_isolated(p.model, p.T, "full" if p.N <= 150 else "diag")
             if r["success"]:
                 ev_hint = r["events"]
                 prof["mfk_events_per_traj"] = ev_hint
