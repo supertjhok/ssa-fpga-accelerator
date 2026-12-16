@@ -1,7 +1,10 @@
 // AXI4-Lite slave -> ssa_top register bus. One transaction at a time: a write waits for both its
 // address and data, issues one bus write and answers OKAY; a read issues one bus read and returns
-// bus_rdata when bus_rvalid arrives. Byte address bits [13:2] are the bus's word address (16 KiB).
-module ssa_axil (
+// bus_rdata when bus_rvalid arrives. Byte address bits [AW+1:2] are the bus's word address
+// (AW = 12: 16 KiB, the register map; the 10G images use AW = 17 to reach the mailbox too).
+module ssa_axil #(
+    parameter int AW = 12
+) (
     input  wire         clk,
     input  wire         rst,
     // AXI4-Lite
@@ -25,7 +28,7 @@ module ssa_axil (
     // ssa_top bus
     output logic        bus_we,
     output logic        bus_re,
-    output logic [11:0] bus_addr,
+    output logic [AW-1:0] bus_addr,
     output logic [31:0] bus_wdata,
     input  wire  [31:0] bus_rdata,
     input  wire         bus_rvalid
@@ -33,7 +36,7 @@ module ssa_axil (
     typedef enum logic [2:0] {IDLE, WRESP, RWAIT, RRESP} st_t;
     st_t st;
     logic aw_ok, w_ok;
-    logic [11:0] awa;
+    logic [AW-1:0] awa;
     logic [31:0] wd;
 
     assign s_bresp = 2'b00;
@@ -48,7 +51,7 @@ module ssa_axil (
         case (st)
             IDLE: begin
                 // collect a write's address and data (either may come first)
-                if (s_awvalid && !aw_ok && !s_awready) begin s_awready <= 1'b1; awa <= s_awaddr[13:2]; aw_ok <= 1'b1; end
+                if (s_awvalid && !aw_ok && !s_awready) begin s_awready <= 1'b1; awa <= s_awaddr[AW+1:2]; aw_ok <= 1'b1; end
                 if (s_wvalid && !w_ok && !s_wready) begin s_wready <= 1'b1; wd <= s_wdata; w_ok <= 1'b1; end
                 if (aw_ok && w_ok) begin
                     bus_we <= 1'b1; bus_addr <= awa; bus_wdata <= wd;
@@ -57,7 +60,7 @@ module ssa_axil (
                     st <= WRESP;
                 end else if (s_arvalid && !aw_ok && !w_ok && !s_arready) begin
                     s_arready <= 1'b1;
-                    bus_re <= 1'b1; bus_addr <= s_araddr[13:2];
+                    bus_re <= 1'b1; bus_addr <= s_araddr[AW+1:2];
                     st <= RWAIT;
                 end
             end

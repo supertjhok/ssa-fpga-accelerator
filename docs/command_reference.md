@@ -181,7 +181,9 @@ and tables for the same model and T next time.
 
 | Command | What it does |
 |---|---|
-| `python stage3/run_board.py --size M N LANE... [options]` | As `ssafpga board`. Also takes `--power-period US` (power sample period). |
+| `python stage3/run_board.py --size M N LANE... [options]` | As `ssafpga board`. Also takes `--power-period US` (power sample period). `run_board.py --program-only BIT` resets the Zynq and loads a bitstream, nothing else. |
+| `python stage3/net_check.py --image DIR --size M N --lanes L [--refill N] [--program] [--repeat K] [--batches B] [--json F] LANE...` | The 10G path end to end: brings the board up (image + job server over JTAG) if it is not serving, runs the job over UDP with the moment drain, and checks the merged moments against the C copy's records for the per-slot counts the board reports (to 1e-9). Prints the PC's, the ARM's and the drain's times. |
+| `sh stage3/tb/run_tb_net.sh` | Simulates the UDP mailbox (`stage3/rtl/ssa_net_mbox.sv`) in xsim |
 | `stage3/pwr.py` | A module, not a command: decodes the UCD90120A power records |
 
 ### Baselines (stage 0)
@@ -200,10 +202,10 @@ and tables for the same model and T next time.
 |---|---|
 | `vivado -mode batch -source <repo>/stage2/synth_ooc.tcl -tclargs PERIOD_NS [synth\|impl]`, from a directory with `lane_model_pkg.sv` | One lane out of context: utilisation, timing, power |
 | `vivado -mode batch -source <repo>/stage2/synth_top.tcl -tclargs PERIOD_NS LANES [BP]`, from the same | The whole lane array out of context |
-| `vivado -mode batch -source <repo>/stage3/synth/build_image.tcl -tclargs LANES [BP]`, from `stage3/build/img_<L>x<M>x<N>` holding `lane_model_pkg.sv` (`gen_model.py --configurable M N`) | The board image. Writes `ssa_zc706.bit` only if timing is met, and `ssa_zc706_ps7_init.tcl`. Set `SSA_BD_ONLY=1` to stop after the block design. |
+| `vivado -mode batch -source <repo>/stage3/synth/build_image.tcl -tclargs LANES [BP [NET M]]`, from `stage3/build/img_<L>x<M>x<N>` holding `lane_model_pkg.sv` (`gen_model.py --configurable M N`) | The board image. Writes `ssa_zc706.bit` only if timing is met, and `ssa_zc706_ps7_init.tcl`. Set `SSA_BD_ONLY=1` to stop after the block design. `NET = 1` builds the 10G image (`stage3/build/img_<L>x<M>x<N>_net` by convention); it needs `SSA_VETH` and `SSA_FDFD_ZC706`. `sh stage3/synth/run_net_builds.sh DIR:L:M ...` builds several side by side. |
 | `stage2/check_ram_we.tcl` | Sourced by both build scripts after synthesis; fails the build if a block RAM writes on every cycle |
 | `vivado -mode batch -source <repo>/stage3/arm/mk_xsa.tcl`, from `$SSA_ARM_WORK` | The PS-only platform `zc706_ps.xsa` for the ARM programs |
-| `vitis -s <repo>/stage3/arm/mk_ssarun.py` | Builds `ssarun` (core 0) and `pwrmon1` (core 1) at -O2 in `$SSA_ARM_WORK/ws` |
+| `vitis -s <repo>/stage3/arm/mk_ssarun.py` | Builds `ssarun` (core 0), `pwrmon1` (core 1) and `ssajob` (core 0, the 10G job server) at -O2 in `$SSA_ARM_WORK/ws` |
 | `vivado -mode batch -source stage3/synth/program_zc706.tcl -tclargs BIT` | Programs the ZC706 (`ssafpga board --program` does this after a system reset) |
 
 ## 4. The C model `lane_a.exe`
@@ -235,6 +237,11 @@ The program needs the OpenMP runtime DLL from `$SSA_MINGW_BIN` on PATH.
 | `SSA_VITIS_BIN` | `C:/AMDDesignTools/2026.1/Vitis/bin` | `stage3/run_board.py` (xsdb), `ssafpga` |
 | `SSA_MINGW_BIN` | `C:/msys64/mingw64/bin` | everything that runs `lane_a.exe`, and `ssafpga build-c` |
 | `SSA_ARM_WORK` | `C:/temp/ssa_arm` | `stage3/arm/mk_ssarun.py`, `stage3/run_board.py` |
+| `SSA_VETH` | `C:/temp/fdfd_board_build/verilog-ethernet` | `build_image.tcl` with NET = 1: the verilog-ethernet checkout (commit 77320a9) |
+| `SSA_FDFD_ZC706` | `C:/dev/FDFD_PE_ZC706/boards/zc706` | `build_image.tcl` with NET = 1: FDFD_PE's 10G PHY wrapper, gearbox shim, Si5324 start-up and GTX wizard script |
+| `SSA_NET_IP` | `169.254.241.2` | `ssafpga/net.py`: the board's address |
+| `SSA_NET_LOCAL` | unset | `ssafpga/net.py`: the PC address to send from (pins the 10G adapter when several share 169.254/16) |
+| `SSA_NET_CHUNK` | `1448` | `ssafpga/net.py`: bytes per datagram; 8192 with jumbo frames on the adapter |
 | `SSA_SLOW` | unset | `compiler/tests`: set it to include the four large networks (about 20 min) |
 | `SSA_BD_ONLY` | unset | `build_image.tcl`: stop after the block design |
 | `SSA_MOMENTS` | unset | every engine (`lane_a.exe`, `study/*.exe`, `ssa_dm*.exe`): print the merge-ready central sums n, mean, M2, M3, M4 (`include/ssa_moments.h`) |

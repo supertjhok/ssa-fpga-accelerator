@@ -6,11 +6,28 @@
 # programs are built against a PS-only platform, as FDFD_PE's are (stage3/arm).
 #
 # Usage, from a build directory holding lane_model_pkg.sv (gen_model.py --configurable M N):
-#   vivado -mode batch -source <path>/build_image.tcl -tclargs <lanes> [<bp>]
+#   vivado -mode batch -source <path>/build_image.tcl -tclargs <lanes> [<bp> [<net> <M>]]
+# net = 1 adds 10G Ethernet (ssa_zc706_net_top: SFP+ P2, UDP mailbox at 0x4004_0000); it needs the
+# environment variables SSA_VETH (verilog-ethernet, commit 77320a9) and SSA_FDFD_ZC706 (FDFD_PE's
+# boards/zc706: PHY wrapper, gearbox shim, Si5324 start-up, GTX wizard script). M is the lane's
+# reaction count (16, 24 or 32), reported by the image over UDP.
 
 set lanes [lindex $argv 0]
 set bp    [lindex $argv 1]
 if {$bp == ""} { set bp 2 }
+set use_net [lindex $argv 2]
+if {$use_net == ""} { set use_net 0 }
+set mm    [lindex $argv 3]
+if {$mm == ""} { set mm 16 }
+# image id: 0x55A1 LL MM (10G images)
+set image_id [format "32'h55A1%02X%02X" $lanes $mm]
+if {$use_net} {
+    foreach v {SSA_VETH SSA_FDFD_ZC706} {
+        if {![info exists ::env($v)]} { error "net images need the environment variable $v" }
+    }
+    set veth [file normalize $::env(SSA_VETH)]
+    set fdfd [file normalize $::env(SSA_FDFD_ZC706)]
+}
 set here  [file dirname [file normalize [info script]]]
 set s2    [file normalize $here/../../stage2/rtl]
 set s3    [file normalize $here/../rtl]
@@ -70,7 +87,7 @@ set_property CONFIG.FREQ_HZ [get_property CONFIG.FREQ_HZ $clk] $pclk
 assign_bd_address
 set seg [get_bd_addr_segs -of_objects [get_bd_addr_spaces ps7/Data]]
 set_property offset 0x40000000 $seg
-set_property range 64K $seg
+set_property range [expr {$use_net ? "512K" : "64K"}] $seg
 foreach dseg [get_bd_addr_segs -of_objects [get_bd_addr_spaces s_dma]] {
     puts "SSA_DMA_SEG [get_property NAME $dseg] [get_property OFFSET $dseg] [get_property RANGE $dseg]"
 }
@@ -88,9 +105,40 @@ if {[info exists ::env(SSA_BD_ONLY)]} { puts "BD_ONLY done"; exit }
 read_verilog -sv lane_model_pkg.sv
 foreach f {ssa_regs.sv ssa_common.sv lane_a.sv lane_slice.sv rec_dma.sv ssa_top.sv} { read_verilog -sv $s2/$f }
 foreach f {ssa_axil.sv ssa_zc706_top.sv} { read_verilog -sv $s3/$f }
-
-synth_design -top ssa_zc706_top -part xc7z045ffg900-2 -flatten_hierarchy rebuilt -retiming \
-    -generic L=$lanes -generic BP=$bp
+if {$use_net} {
+    source $fdfd/synth/zc706_gtx_10g.tcl
+    create_zc706_gtx_10g
+    foreach f {rtl/i2c_master.v rtl/zc706_si5324_init.v} { read_verilog $fdfd/$f }
+    foreach f {rtl/zc706_10g_gearbox_shim.sv rtl/zc706_10g_phy_wrapper.sv} { read_verilog -sv $fdfd/$f }
+    foreach f {
+        rtl/eth_mac_10g_fifo.v rtl/eth_mac_10g.v rtl/axis_xgmii_rx_64.v rtl/axis_xgmii_tx_64.v
+        rtl/eth_phy_10g.v rtl/eth_phy_10g_rx.v rtl/eth_phy_10g_rx_if.v rtl/eth_phy_10g_rx_frame_sync.v
+        rtl/eth_phy_10g_rx_ber_mon.v rtl/eth_phy_10g_rx_watchdog.v rtl/eth_phy_10g_tx.v rtl/eth_phy_10g_tx_if.v
+        rtl/xgmii_baser_dec_64.v rtl/xgmii_baser_enc_64.v rtl/lfsr.v rtl/eth_axis_rx.v rtl/eth_axis_tx.v
+        rtl/udp_complete_64.v rtl/udp_checksum_gen_64.v rtl/udp_64.v rtl/udp_ip_rx_64.v rtl/udp_ip_tx_64.v
+        rtl/ip_complete_64.v rtl/ip_64.v rtl/ip_eth_rx_64.v rtl/ip_eth_tx_64.v rtl/ip_arb_mux.v rtl/arp.v
+        rtl/arp_cache.v rtl/arp_eth_rx.v rtl/arp_eth_tx.v rtl/eth_arb_mux.v lib/axis/rtl/arbiter.v
+        lib/axis/rtl/priority_encoder.v lib/axis/rtl/axis_fifo.v lib/axis/rtl/axis_async_fifo.v
+        lib/axis/rtl/axis_async_fifo_adapter.v lib/axis/rtl/axis_adapter.v lib/axis/rtl/sync_reset.v
+    } { read_verilog $veth/$f }
+    foreach f {ssa_net_mbox.sv ssa_net.sv ssa_zc706_net_top.sv} { read_verilog -sv $s3/$f }
+    read_xdc $here/ssa_net.xdc
+    synth_design -top ssa_zc706_net_top -part xc7z045ffg900-2 -flatten_hierarchy rebuilt -retiming \
+        -generic L=$lanes -generic BP=$bp -generic IMAGE_ID=$image_id -generic MM=$mm
+    foreach f {syn/vivado/eth_mac_fifo.tcl lib/axis/syn/vivado/axis_async_fifo.tcl lib/axis/syn/vivado/sync_reset.tcl} {
+        source $veth/$f
+    }
+    proc mmcm_clk {pat} { get_clocks -of_objects [get_pins -hier -filter "NAME =~ $pat"] }
+    set_clock_groups -asynchronous \
+        -group [get_clocks clk_fpga_0] \
+        -group [mmcm_clk */u_sys_mmcm/CLKOUT0] \
+        -group [mmcm_clk */u_sys_mmcm/CLKOUT1] \
+        -group [mmcm_clk */u_phy_wrap/u_tx_mmcm/CLKOUT0] \
+        -group [mmcm_clk */u_phy_wrap/u_rx_mmcm/CLKOUT0]
+} else {
+    synth_design -top ssa_zc706_top -part xc7z045ffg900-2 -flatten_hierarchy rebuilt -retiming \
+        -generic L=$lanes -generic BP=$bp
+}
 source [file join [file dirname [file normalize [info script]]] ../../stage2/check_ram_we.tcl]
 report_utilization -file reports/util_synth.txt
 opt_design
@@ -105,7 +153,7 @@ report_power -file reports/power_impl.txt
 write_checkpoint -force image_routed.dcp
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 set whs [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]
-puts "RESULT lanes=$lanes bp=$bp wns=$wns whs=$whs"
+puts "RESULT lanes=$lanes bp=$bp net=$use_net image_id=$image_id wns=$wns whs=$whs"
 if {$wns >= 0 && $whs >= 0} {
     write_bitstream -force ssa_zc706.bit
     puts "IMAGE ssa_zc706.bit"

@@ -274,6 +274,17 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
     for name in list(elig):
         eng = elig[name]
         lr = learned.get(name, {}).get("rate")
+        if lr and name == "board":
+            # the board's per-call costs depend on the path (10G or JTAG) and on whether the image is loaded
+            if lr.get("path", "jtag") != ("10G" if eng.net_image(p) else "jtag"):
+                lr = None
+            else:
+                eng.probe(p)
+                fx, prg, _ = eng.costs(p)
+                rates[name] = Rate(name, eng.device, lr["traj_per_s"],
+                                   fx + (prg if E.Board.loaded != p.lane_size else 0.0), lr.get("events_per_traj"),
+                                   "log")
+                continue
         if lr:
             rates[name] = Rate(name, eng.device, lr["traj_per_s"], eng.fixed_s, lr.get("events_per_traj"), "log")
             continue
@@ -298,9 +309,12 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             prof["excluded"]["dm_gpu"] = "no events-per-trajectory estimate to cost it"
     if "board" in elig and "board" not in rates:
         if ev:
-            tps = 1.0 / (1.0 / min(BOARD_RATE[p.lane_size] / ev, BOARD_DRAIN) + E.Board.readback_s)
-            fixed = E.Board.fixed_s + (E.Board.program_s if E.Board.loaded != p.lane_size else 0.0)
-            rates["board"] = Rate("board", "board", tps, fixed, ev, "table + measured JTAG overheads")
+            E.Board().probe(p)
+            fx, prg, per = E.Board().costs(p)
+            tps = 1.0 / (1.0 / min(BOARD_RATE[p.lane_size] / ev, E.Board().drain_rate(p)) + per)
+            fixed = fx + (prg if E.Board.loaded != p.lane_size else 0.0)
+            rates["board"] = Rate("board", "board", tps, fixed, ev,
+                                  "table + 10G job costs" if per == 0 else "table + measured JTAG overheads")
         else:
             prof["excluded"]["board"] = "no events-per-trajectory estimate to cost it"
     # kurtosis, for sizing n from a precision target
@@ -521,6 +535,10 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
         survivors = [x for x in names if not any(e.startswith(x + ":") for e in errors)]
         if not survivors:
             raise RuntimeError("every engine failed: " + "; ".join(errors))
+        if not errors:
+            # the tail rule left a remainder no engine would take: the one that finishes it soonest does
+            # (alone, so the rule no longer applies)
+            survivors = [min(survivors, key=lambda x: rates[x].fixed_s + state["left"] / rates[x].traj_per_s)]
         out += _execute(p, pl, rates, engines, prefs, seed, streams, state["left"], survivors)
     for e in errors:
         print("engine error:", e)
@@ -660,9 +678,18 @@ def _log(prof, chunks, bc, best, wall, energy, n):
                          "tauleap_cpu": "TauLeapCpu", "split_cpu": "SplitCpu", "dm_gpu": "DmGpu",
                          "board": "Board"}[name]).fixed_s
         busy = max(tot_w - fx * len(cs), 0.2 * tot_w)
+        extra = {}
+        if name == "board":
+            # the lanes' own time: the ARM's drain on the 10G path; on the JTAG path the wall time less
+            # the per-call overheads (and the image load, when the chunk did it)
+            ten = all(c.info.get("path") == "10G" for c in cs)
+            busy = sum(c.info["drain_s"] if ten else
+                       max(c.wall_s - E.Board.fixed_s - (E.Board.program_s if c.info.get("programmed") else 0.0),
+                           0.2 * c.wall_s) for c in cs)
+            extra["path"] = "10G" if ten else "jtag"
         ev = sum(c.work for c in cs) / tot_n if name in ("lane_c", "rssa_cpu", "dm_gpu", "board") else None
         rates[name] = dict(traj_per_s=tot_n / busy, trajectories=tot_n, wall_s=tot_w, chunks=len(cs),
-                           events_per_traj=ev)
+                           events_per_traj=ev, **extra)
     rec = dict(time=time.strftime("%Y-%m-%dT%H:%M:%S"), key=prof["key"], model=prof["name"], n=n, plan=best.label(),
                predicted_s=best.time_s, predicted_J=best.energy_j, wall_s=wall, energy=energy, rates=rates,
                bias_check=bc)

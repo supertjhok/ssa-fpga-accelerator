@@ -113,7 +113,7 @@ print(ens.table())
   - gcc with OpenMP;
   - pytest for the tests: `python -m pytest stage1 compiler tests`.
 - **RTL simulation and images:** AMD Vivado and Vitis 2026.1.
-- **Board:** a ZC706 evaluation board. Current images are loaded and driven over JTAG; the board's 10G Ethernet link (as FDFD_PE uses it) is being added to them (docs/supervisor_scope.md §8.4).
+- **Board:** a ZC706 evaluation board. The stage-3 images are driven over JTAG. The 10G images (`*_net`) take jobs over the board's SFP+ link (10GBASE-R, as FDFD_PE uses it) and return moments; JTAG is used only to load the image ([stage3/README.md](stage3/README.md)). The PC needs a 10G adapter on the board's link-local subnet (169.254.0.0/16).
 - **Baselines** (optional): Julia with JumpProcesses and Catalyst, a CUDA toolkit, and a JDK for
   RSSALib.
 - **COPASI cross-check** (optional): `pip install python-copasi copasi-basico`.

@@ -21,6 +21,10 @@ VARS = {
     "SSA_VITIS_BIN": ("C:/AMDDesignTools/2026.1/Vitis/bin", "Vitis (vitis, xsdb)"),
     "SSA_MINGW_BIN": ("C:/msys64/mingw64/bin", "gcc with OpenMP, and the runtime DLLs of lane_a.exe"),
     "SSA_ARM_WORK": ("C:/temp/ssa_arm", "ARM build workspace (ws/) and board run files (run/)"),
+    "SSA_VETH": ("C:/temp/fdfd_board_build/verilog-ethernet",
+                 "verilog-ethernet checkout (commit 77320a9), for the 10G images"),
+    "SSA_FDFD_ZC706": ("C:/dev/FDFD_PE_ZC706/boards/zc706",
+                       "FDFD_PE's boards/zc706 (10G PHY wrapper, Si5324 start-up, GTX wizard script)"),
 }
 
 

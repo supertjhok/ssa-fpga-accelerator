@@ -401,10 +401,10 @@ lane C copy agree too.
   - The cost model uses these figures only until the 10G path (§8.4 item 1) replaces them.
 - With them, at w = 0.5 the GPU wins Vilar ensembles up to about 10⁶ trajectories. The board enters at 10⁶ with w = 1
   (2.7 kJ against the GPU's 5.1 kJ), and at 10⁷ with w = 0.5 (GPU + board).
-- This is the measured case for tier 0 item 4 and tier 1 item 5 (§5):
+- This was the measured case for tier 0 item 4 and tier 1 item 5 (§5):
   - jobs and results over the 10G link (FDFD_PE's UDP shell in the SSA image), so xsdb is used only to load images;
   - moments reduced on the ARM, so a job returns 32 × 5 × N numbers instead of every record.
-  - Together they would bring the board's fixed cost from about 48 s toward the PL's actual run time.
+- **Done the same day (§8.5):** the board's per-call cost fell from about 48 s to 22–24 ms.
 
 **Lessons built in:**
 - **Rare species.** A species that is non-zero in a handful of trajectories has no usable jackknife error. The first
@@ -430,13 +430,39 @@ lane C copy agree too.
 
 ### 8.4 Next
 
-1. **10G board path** (tier 0 item 4 + tier 1 item 5; started 2026-12-16):
-   - FDFD_PE's 10GbE/UDP shell in the SSA image, with jobs in and statistics out over UDP;
-   - ARM-side moment reduction;
-   - measured against the JTAG figures above.
-
-   This is the largest single improvement available to the supervisor.
+1. **The dispatcher's chunking.** The three-device split of §8.5 ran 1.6× slower than predicted.
+   Per-chunk fixed costs (0.6 s per GPU chunk) are paid more often than the plan assumes.
 2. **Bias-check power.** The check sizes n_check for the mean. Kurtosis biases near the limit need about 24× more
    exact trajectories; the report states what was resolvable.
 3. **A 12 V meter** (§7 item 3), to replace the board's predicted energy.
+
+### 8.5 The 10G board path (2026-12-16)
+
+The SSA images now carry the board's SFP+ link (FDFD_PE's PHY and the verilog-ethernet UDP
+stack) and a 256 KiB mailbox. An ARM job server folds every record into per-batch moments on the
+board (Pébay's update, 32 batches) and counts records per slot. Details and measurements:
+[stage3/README.md](../stage3/README.md), "10G images".
+
+- **Exact:** a lane's record set is deterministic given the per-slot counts the board reports. The
+  merged moments matched the C copy's records to 3 × 10⁻¹² relative or better, on both images tried.
+- **Per call:** 22–24 ms from the PC, against about 48 s over JTAG. Bring-up (image and job server
+  over JTAG) costs about 100 s, once per board session.
+- **Supervisor:** the board engine uses the 10G path whenever an `_net` image exists for the lane
+  size, with costs from these measurements. A quick UDP probe tells a new session that the board
+  is already serving, so it is not charged the bring-up again.
+
+| Vilar, T = 50 | Plan | Predicted | Measured |
+|---|---|---|---|
+| n = 10⁵, board only | board | 8.0 s | 8.0 s (JTAG path: 115 s) |
+| n = 10⁵, w = 0 (speed) | CPU + board + GPU | 3.7 s | 6.1 s: board 50 %, GPU 44 %, CPU 6 %; moments agree with the board-only run |
+
+Plan-only, Vilar, with the 10G costs:
+- **w ≥ 0.5:** the board alone, from 10⁴ trajectories (0.8 s, 7 J) to 10⁷ (736 s, 6.6 kJ).
+- **w = 0:** CPU + board + GPU.
+
+Before the 10G path, the GPU won at w = 0.5 up to about 10⁶ trajectories.
+
+The run also exposed a dispatcher bug. When the tail rule made every engine decline a small
+remainder, the retry repeated itself without end. The remainder now goes to the engine that
+finishes it soonest, and a test covers it.
 

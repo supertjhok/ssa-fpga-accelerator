@@ -315,7 +315,12 @@ def foreign_board_tools() -> list[str]:
 class Board(Engine):
     """Design A lanes on the ZC706 (stage 3 images, refill + record DMA, ARM-run). The first chunk
     of a session programs the image for the model's lane size (the board is shared with FDFD_PE,
-    which loads its own image); later chunks reuse it."""
+    which loads its own image); later chunks reuse it.
+
+    Two paths. With a 10G image (stage3/build/img_<L>x<M>x<N>_net) the job goes over UDP to the
+    ARM job server (ssafpga/net.py, stage3/arm/ssajob.c), which reduces the records to moments on
+    the board; JTAG is used once, to load the image and start the server. Without one, the
+    stage-3 JTAG path (run_board.py: xsdb per call, every record read back)."""
     name, device, method, exact, uses_streams = "board", "board", "direct method, Design A lanes", True, True
     # JTAG bring-up path (the stage-3 images have no 10G link yet; docs/supervisor_scope.md 8.4):
     # measured 2026-12-16 (vilar, 10x16x16): per call ~48 s of xsdb work (ps7_init, ELF and bus-program
@@ -324,7 +329,52 @@ class Board(Engine):
     fixed_s = 48.0
     program_s = 69.0
     readback_s = 1.06e-4
+    # 10G path, measured 2026-12-16 (img_5x32x16_net): a whole job call from the PC (program upload,
+    # polling, results) 22-24 ms beyond the lanes' own time; system reset + image load + job-server
+    # start over JTAG 100 s; the ARM folds records into moments at 0.27 us + 0.086 us per species
+    # (2.3 M records/s with 2 species, 0.96 M/s with 9)
+    net_fixed_s = 0.03
+    net_program_s = 100.0
     loaded: tuple | None = None    # lane size of the image this session loaded
+    link = None                    # net.Link of the session (10G path)
+
+    def net_image(self, p) -> Path | None:
+        img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}_net".format(BOARD_IMAGES[p.lane_size], *p.lane_size)
+        elf = config.arm_work() / "ws" / "ssajob" / "build" / "ssajob.elf"
+        return img if (img / "ssa_zc706.bit").exists() and elf.exists() else None
+
+    def image_id(self, p) -> int:
+        return int("55A1{:02X}{:02X}".format(self.lanes(p), p.lane_size[0]), 16)
+
+    def probe(self, p) -> bool:
+        """Is the board already serving this lane size's 10G image? (one quick UDP request; a
+        session that finds it so skips the bring-up.)"""
+        if p.lane_size is None or not self.net_image(p):
+            return False
+        from . import net
+        link = Board.link or net.Link(timeout=0.2, tries=2)
+        try:
+            ok = link.info()["image_id"] == self.image_id(p) and net.serving(link)
+        except net.NetError:
+            ok = False
+        if ok:
+            Board.loaded, Board.link = p.lane_size, link
+            link.tries = 8
+        elif link is not Board.link:
+            link.close()
+        return ok
+
+    def drain_rate(self, p) -> float:
+        """Records per second the ARM can take from the record DMA."""
+        if p.lane_size is not None and self.net_image(p):
+            return 1.0 / (0.27e-6 + 0.086e-6 * p.N)
+        return 2.8e6
+
+    def costs(self, p) -> tuple[float, float, float]:
+        """(fixed per call, extra for loading the image, per record) in seconds."""
+        if p.lane_size is not None and self.net_image(p):
+            return Board.net_fixed_s, Board.net_program_s, 0.0
+        return Board.fixed_s, Board.program_s, Board.readback_s
 
     def __init__(self, allow: bool = True):
         self.allow = allow
@@ -341,7 +391,7 @@ class Board(Engine):
         if not isinstance(p.model, Model) or not Path(p.model.path).exists():
             return "the board runs a model loaded from a .net file"
         img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}".format(BOARD_IMAGES[p.lane_size], *p.lane_size)
-        if not (img / "ssa_zc706.bit").exists():
+        if not (img / "ssa_zc706.bit").exists() and not self.net_image(p):
             return f"no image {img.name}"
         busy = foreign_board_tools()
         if busy:
@@ -349,6 +399,8 @@ class Board(Engine):
         return None
 
     def run(self, p, n, seed, first=0, threads=20, timeout=None):
+        if self.net_image(p):
+            return self._run_net(p, n, seed, first or 0, timeout)
         from . import hw
         L = self.lanes(p)
         per_lane = -(-n // L)
@@ -377,6 +429,51 @@ class Board(Engine):
         return Chunk(self.name, len(X), seed, first, parts, float(res.get("events", 0)), wall,
                      dict(run_s=res.get("run_s"), programmed=program, streams=64 * L, refill=refill,
                           log=[l for l in r.log.splitlines() if "PC wait" in l or "PASS" in l][-3:]))
+
+    def _run_net(self, p, n, seed, first, timeout):
+        from . import net
+        s2 = str(config.ROOT / "stage2")
+        if s2 not in sys.path:
+            sys.path.insert(0, s2)
+        import host
+        import sim_top
+        from ssa_model.lane_a import CompiledModel, LaneConfig
+        L = self.lanes(p)
+        img = self.net_image(p)
+        t0 = time.perf_counter()
+        if Board.link is None:
+            Board.link = net.Link()
+        want = self.image_id(p)
+        programmed = False
+        try:
+            ok = net.serving(Board.link) and Board.link.info()["image_id"] == want
+        except net.NetError:
+            ok = False
+        if not ok or Board.loaded != p.lane_size:
+            if not ok:
+                busy = foreign_board_tools()
+                if busy:
+                    raise RuntimeError("JTAG tools already running (" + ", ".join(busy) + ")")
+                net.bring_up(img, Board.link, program=True)
+                programmed = True
+            Board.loaded = p.lane_size
+        per_lane = -(-n // L)
+        refill = max(1, per_lane - 64)        # refill mode: records go through the DMA to the moment drain
+        g = host.Geometry(*p.lane_size)
+        m = CompiledModel.from_net_file(str(p.model.path))
+        specs = [dict(path=str(p.model.path), T=p.T, seed=seed, first=first + 64 * l, m=m) for l in range(L)]
+        prog = sim_top.build_program(specs, g, LaneConfig(count_bits=g.CB), L, refill, (0x10000000, 20), 2)
+        r = net.run_job(Board.link, net.encode(prog.ops), nsp=p.N, cb=g.CB, batches=BATCHES,
+                        timeout=timeout or 3600.0)
+        if r.status != net.ST_DONE:
+            raise RuntimeError(f"board job failed: error {r.err[0]} at program word {r.err[1]}")
+        if r.records != L * (64 + refill):
+            raise RuntimeError(f"board job returned {r.records} records, expected {L * (64 + refill)}")
+        parts = [Moments(float(b[0, 0]), b[:, 1].copy(), b[:, 2].copy(), b[:, 3].copy(), b[:, 4].copy())
+                 for b in r.mom if b[0, 0] > 0]
+        return Chunk(self.name, r.records, seed, first, parts, float(r.events), time.perf_counter() - t0,
+                     dict(path="10G", programmed=programmed, streams=64 * L, refill=refill, drain_s=r.drain_s,
+                          job_s=r.job_s, wall_s=r.wall_s, flagged=r.flagged, udp=r.udp))
 
     def streams(self, p) -> int:
         return 64 * self.lanes(p)

@@ -147,6 +147,72 @@ the same code. `--dma 24` drains records through a 16 MB ring, `--hash` keeps on
 runs too big to read back). `--power 8` adds an 8 s idle baseline and logs power on core 1.
 `--program` resets the whole Zynq before loading the bitstream (see the HP0 trap below).
 
+## 10G images: jobs over Ethernet (2026-12-16)
+
+The images above are driven over JTAG: every call runs xsdb (ps7_init, ELF and program download,
+status polling, readback), about 48 s plus 0.1 ms per record, while the lanes themselves run for
+seconds. The 10G images add the board's SFP+ link, which FDFD_PE already uses, so JTAG is needed
+only to load the image and start the ARM program once per board session.
+
+- [rtl/ssa_net.sv](rtl/ssa_net.sv): SFP+ cage P2 → 10GBASE-R PHY → MAC → IP/UDP/ARP, from
+  verilog-ethernet (commit 77320a9). The PHY wrapper, gearbox shim, Si5324 start-up and GTX wizard
+  script are FDFD_PE's (`boards/zc706`), read from `$SSA_FDFD_ZC706` at build time and not copied
+  here. Board address 169.254.241.2, UDP port 1234, as FDFD_PE.
+- [rtl/ssa_net_mbox.sv](rtl/ssa_net_mbox.sv): a 256 KiB true dual-port mailbox. The PC reads
+  and writes it over UDP: write, read (≤ 8 KiB per datagram) and info requests, each one
+  idempotent, so a lost reply is simply repeated. The ARM reaches it at 0x4004_0000 over
+  M_AXI_GP0 (the AXI4-Lite window is 512 KiB; the lane registers stay at 0x4000_0000). The PL
+  gives its contents no meaning. Simulated in xsim: [tb/tb_net_mbox.sv](tb/tb_net_mbox.sv).
+- [rtl/ssa_zc706_net_top.sv](rtl/ssa_zc706_net_top.sv): `ssa_zc706_top` plus the network
+  block. The image ID, readable over UDP, is 0x55A1_LLMM.
+- [arm/ssajob.c](arm/ssajob.c): the job server on core 0. It polls the mailbox for a new
+  sequence number, copies the bus program to PS DDR, and runs it with `ssarun`'s interpreter. The
+  new drain op 9 (`S`) folds each record into per-batch moments of the species counts (Pébay's
+  online update, double precision, batch = record index mod 32) and counts records per slot. It
+  then writes the output words, the moments and the timings back, with the sequence number last.
+- [../ssafpga/net.py](../ssafpga/net.py): the PC side (UDP transport with retries, `run_job`,
+  `bring_up`). The supervisor's board engine uses it whenever a 10G image exists for the lane size.
+- [net_check.py](net_check.py): the check. The set of records a lane produces is deterministic
+  (only the refill order depends on timing), so the board's merged moments must equal moments of
+  the C copy's records for the per-slot counts the board reports, to rounding.
+
+**Images** (the 10G block costs about 5.6 k LUT and 79 block RAMs: no lane is lost):
+
+| Image | WNS | LUT | Slices | BRAM | Vectorless power |
+|---|---:|---:|---:|---:|---:|
+| `img_10x16x16_net` | +0.082 ns | 200.3 k (92 %) | 54.4 k (99.6 %) | 295 | 14.3 W |
+| `img_9x16x16_net` (spare) | +0.086 ns | 181.0 k (83 %) | 52.2 k (95 %) | 273.5 | 12.9 W |
+| `img_5x32x16_net` | +0.082 ns | 171.3 k (78 %) | 50.1 k (92 %) | 187.5 | 11.0 W |
+
+**On the board (2026-12-16).** Every job's merged moments matched the C copy's records to
+3 × 10⁻¹² relative or better. No UDP request needed a retry.
+
+| Image, job | Records | Events | Lanes' drain | PC, whole call |
+|---|---:|---:|---:|---:|
+| 10×16×16, Vilar T=50 × 10, refill 2,000 | 20,640 | 2.99 × 10⁹ | 1.527 s (1.96 × 10⁹ events/s) | 1.534 s |
+| 5×32×16, Vilar T=50 × 5, refill 2,000 | 10,320 | 1.49 × 10⁹ | 1.525 s (0.98 × 10⁹ events/s) | 1.550 s |
+| 5×32×16, dimerisation T=5 × 5, refill 20,000 (2 species) | 100,320 | 6.9 × 10⁶ | 0.044 s (2.3 M records/s) | 0.067 s |
+| 5×32×16, Vilar T=0.2 × 5, refill 20,000 (9 species) | 100,320 | 9.8 × 10⁶ | 0.105 s (0.96 M records/s) | 0.128 s |
+| 5×32×16, dimerisation, refill 1 (bare call) | 325 | 2.2 × 10⁴ | < 1 ms | 22–24 ms |
+
+- **Per call:** 22–24 ms on the PC beyond the lanes' own time, against about 48 s over JTAG.
+- **Bring-up:** about 100 s, once per board session (system reset, image load, job-server start over
+  JTAG). After that the board answered over UDP at once.
+- **The moment drain on the ARM:** about 0.27 µs per record plus 0.086 µs per species. It matters
+  only for trajectories of under about 100 events; long trajectories are lane-bound, as before.
+- **Through the supervisor:** 100,000 Vilar trajectories on the board in 8.0 s, against a predicted
+  8.0 s. Over JTAG the same job took 115 s.
+
+Build (each in its own directory; see the command reference for `SSA_VETH` and `SSA_FDFD_ZC706`):
+
+    vivado -mode batch -source ../../synth/build_image.tcl -tclargs L 2 1 M
+    sh stage3/synth/run_net_builds.sh img_10x16x16_net:10:16 img_9x16x16_net:9:16 img_5x32x16_net:5:32
+
+Run:
+
+    python stage3/net_check.py --image stage3/build/img_10x16x16_net --size 16 16 --lanes 10 \
+        --refill 2000 stage0/models/vilar_oscillator.net:50 ...
+
 ## Traps found on the board
 
 - **Vivado built `t_mem`/`st_mem` as RAMs that write on every cycle**, with data =
@@ -173,7 +239,9 @@ runs too big to read back). `--power 8` adds an 8 s idle baseline and logs power
 ## Next
 
 - Whole-board power: a 12 V meter (the PS rails are not on the UCD).
-- Short trajectories are still drain-bound on the ARM (2.8 M records/s): a second consumer on
+- The 7×24×16 10G image (being built 2026-12-16).
+- Short trajectories are still drain-bound on the ARM (2.8 M records/s copying, 1–2.3 M records/s
+  folding into moments): a second consumer on
   core 1, or an L2-prefetchable ring, or reducing records on the PL (per-lane histograms or sums
   instead of whole records) for studies that need only statistics.
 - A per-model fast image (stage 2: a per-model Vilar lane is 11.6 k LUT against 18.0 k for a configurable 16×16 one).

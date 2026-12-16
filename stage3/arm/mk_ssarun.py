@@ -4,6 +4,7 @@ PS-only platform (ZC706 preset, ARM 800 MHz) from zc706_ps.xsa: the BSP does not
 so the same platform serves every PL image (FDFD_PE does the same). The PL clock comes from the
 image's own ps7_init.tcl at run time. Workspace C:/temp/ssa_arm/ws:
   ssarun   core 0, domain a9_0: the bus-program runner (ssarun.c)
+  ssajob   core 0, domain a9_0: the job server of the 10G images (ssajob.c)
   pwrmon1  core 1, domain a9_1 (USE_AMP=1: no SCU/L2 setup), linked at 0x01000000 (14 MiB, clear of
            ssarun's code at 0x00100000 and its data from 0x01F00000): the power monitor (pwrmon1.c)
 Core 0 must start first: its boot code invalidates the SCU tags. Both apps build at -O2.
@@ -29,7 +30,7 @@ if not os.path.isdir(os.path.join(WS, "zc706_ps/export/zc706_ps/sw/a9_1")):
     d1.set_config(option="proc", param="proc_extra_compiler_flags", value="-g -Wall -Wextra -DUSE_AMP=1")
     plat.build()
 
-for name, dom, src in (("ssarun", "a9_0", "ssarun.c"), ("pwrmon1", "a9_1", "pwrmon1.c")):
+for name, dom, src in (("ssarun", "a9_0", "ssarun.c"), ("pwrmon1", "a9_1", "pwrmon1.c"), ("ssajob", "a9_0", "ssajob.c")):
     try:
         app = client.get_component(name=name)
     except Exception:

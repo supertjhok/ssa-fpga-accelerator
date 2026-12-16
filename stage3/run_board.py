@@ -234,6 +234,9 @@ disconnect
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["--program-only"]:          # load a bitstream (after a Zynq reset), nothing else
+        program_fpga(Path(sys.argv[2]))
+        return 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("lane", nargs="+", help="MODEL:T[:SEED[:FIRST]] per lane")
     ap.add_argument("--size", nargs=2, type=int, required=True, metavar=("M", "N"))

@@ -118,3 +118,23 @@ def test_regroup_keeps_the_ensemble():
     assert 28 <= len(g) <= 33 and sum(q.n for q in g) == 3000
     assert np.allclose(Moments.merge_all(g).M4, Moments.from_samples(X).M4, rtol=1e-9)
     assert all(q.M2.min() > 0 for q in g)
+
+
+def test_execute_tail_remainder_is_taken():
+    """Three engines whose tail rule would all decline a small remainder: it still gets run."""
+    from ssafpga import supervise as S, engines as E
+
+    class Fake(E.Engine):
+        exact, uses_streams, device, method = True, False, "cpu", "fake"
+
+        def __init__(self, name, rate, fixed):
+            self.name, self.rate, self.fixed = name, rate, fixed
+
+        def run(self, p, n, seed, first=None, threads=20, timeout=None):
+            X = np.random.default_rng(seed).poisson(5, size=(n, 1))
+            return E.Chunk(self.name, n, seed, first, [Moments.from_samples(X)], float(n), self.fixed + n / self.rate, {})
+
+    engs = {"a": Fake("a", 1e4, 0.5), "b": Fake("b", 3e4, 0.6), "c": Fake("c", 2e4, 0.4)}
+    rates = {k: S.Rate(k, "cpu", e.rate, e.fixed, 10.0, "test") for k, e in engs.items()}
+    chunks = S._execute(None, None, rates, engs, S.Preferences(), 1, {"next": 0}, 50_123, list(engs))
+    assert sum(c.n for c in chunks) == 50_123

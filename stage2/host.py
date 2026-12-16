@@ -93,8 +93,9 @@ class Program:
     def dma_drain(self, lanes: int, nwords: int, mode: int = 0) -> None:
         """Consume the record DMA ring until every lane in the mask is done and all is written.
         mode 0: copy the records out; 1 (board only): fold them into per-lane hashes and per-slot
-        counts (stage3/arm/ssarun.c)."""
-        self.ops.append(f"D {lanes:x} {nwords:x}" if mode == 0 else f"H {lanes:x} {nwords:x}")
+        counts (stage3/arm/ssarun.c); 2 (10G images only): fold them into per-batch moments of the
+        species counts (stage3/arm/ssajob.c)."""
+        self.ops.append(f"{'DHS'[mode]} {lanes:x} {nwords:x}")
 
     def cmd(self, op: int, idx: int = 0) -> None:
         self.w(A_CMD, (op << 28) | idx)

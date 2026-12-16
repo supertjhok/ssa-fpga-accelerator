@@ -155,6 +155,23 @@ with seeds and streams), `energy` (measured), `bias_check`, `profile` (the analy
 `ssafpga.moments.Moments` holds n, mean, M2, M3, M4 per value: `merge`, `merge_all`, `from_samples`,
 `from_json`, and the statistics; `jackknife_se(chunks)` and `compare(a, b)` give standard errors and z-scores.
 
+## The board over 10G Ethernet (`ssafpga.net`)
+
+For the 10G images (`stage3/build/img_<L>x<M>x<N>_net`; [stage3/README.md](../stage3/README.md)).
+
+- `Link(ip="169.254.241.2", timeout=0.25, tries=8, chunk=None)`: UDP requests to the board's
+  mailbox, each repeated until answered. Methods: `info()` (image id, lanes, lane size),
+  `write(addr, data)`, `read(addr, n)`, `words(addr, n)`.
+- `bring_up(image_dir, link=None, program=True) -> dict`: resets the Zynq and loads the image
+  (JTAG), starts the job server `ssajob.elf` on core 0, and waits until it answers over UDP.
+- `serving(link) -> bool`: is the job server up?
+- `run_job(link, prog_words, nsp, cb=17, batches=32, timeout=1800) -> JobResult`: sends a bus
+  program (`encode(host.Program.ops)`) and waits for it. The result holds the status, records,
+  events, the drain's and the job's time, the output words and the moments
+  (`[batch, species, (n, mean, M2, M3, M4)]`).
+
+The supervisor's board engine uses this path whenever a 10G image exists for the lane size.
+
 ## Configuration
 
 `ssafpga.config` resolves tool paths from the `SSA_*` environment variables:

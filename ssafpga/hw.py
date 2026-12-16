@@ -93,6 +93,16 @@ def check_top(lanes, size: tuple[int, int], n_lanes: int | None = None, refill: 
     return _run("stage2/sim_top.py", args, echo)
 
 
+def program_image(bit: str | Path, echo: bool = False) -> None:
+    """Reset the Zynq and load a bitstream (stage3/run_board.py --program-only)."""
+    r = subprocess.run([sys.executable, str(ROOT / "stage3" / "run_board.py"), "--program-only", str(bit)],
+                       capture_output=True, text=True, cwd=ROOT)
+    if echo or r.returncode:
+        sys.stdout.write(r.stdout + r.stderr)
+    if r.returncode:
+        raise RuntimeError(f"programming {bit} failed")
+
+
 def run_board(lanes, size: tuple[int, int], n_lanes: int, image: str | Path | None = None,
               program: bool = False, refill: int = 0, dma: int | None = None, hash_only: bool = False,
               power: float | None = None, pl_reset: bool = False, timeout: float | None = None,
