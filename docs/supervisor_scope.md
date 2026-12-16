@@ -509,3 +509,19 @@ Two traps on the way, both in the worker:
   10,400/s), most likely from shared cache lines. Each copy is now made once, inside the task of
   the thread that uses it.
 
+#### The GPU's smallest job (2026-12-16)
+
+Below full occupancy a GPU chunk lasts as long as its slowest trajectory, each running on one GPU
+thread: on multisite2 one trajectory takes 5.0 s, 64 take 13.0 s and 438 took 17.4 s, where the rate
+(813/s) said 0.5 s. The first benchmark suite chose CPU + GPU for 1,000 multisite2 trajectories
+(predicted 1.2 s, measured 17.4 s), and the log then learned a GPU rate of 26/s from that chunk.
+Now each rate carries `min_s`, its smallest job's run time: the planner charges an engine with work
+at least `fixed + min_s`, the dispatcher treats it like the board's slot round (taken in the tail
+only if it ends within 1.25 T), and the log learns `min_s`, not the rate, from GPU chunks below
+full occupancy. The GPU's `min_s` comes from the log, else from a 64-trajectory probe during the
+analysis (skipped when the estimate events x reactions / 1.5e7 is negligible or already beyond the
+probe's limit).
+
+`run()` also prepares the plan's engines before its clock starts (`setup_s` in the profile): with
+rates from the log no pilot runs, and the first JumpProcesses call paid the 25 s Julia compile.
+

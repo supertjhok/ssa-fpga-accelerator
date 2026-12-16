@@ -85,6 +85,8 @@ class Rate:
     fixed_s: float
     events_per_traj: float | None
     source: str                            # pilot / table / log
+    min_s: float = 0.0                     # run time of the smallest job, beyond fixed_s: a GPU chunk below
+                                           # full occupancy lasts as long as its slowest trajectory
 
 
 @dataclass
@@ -193,7 +195,10 @@ def _learned(key: str) -> dict:
         if d.get("key") != key:
             continue
         for eng, r in d.get("rates", {}).items():
-            out.setdefault(eng, {})["rate"] = r
+            if "traj_per_s" in r:
+                out.setdefault(eng, {})["rate"] = r
+            if "min_s" in r:
+                out.setdefault(eng, {})["min_s"] = r["min_s"]
         bc = d.get("bias_check")
         if bc and "worst_significant" in bc:        # checks made before the current rules are ignored
             out.setdefault(bc["engine"], {})["bias"] = bc["worst_significant"]
@@ -204,6 +209,31 @@ def _gpu_rate(M: int) -> float:
     xs = np.log([m for m, _ in GPU_RATE])
     ys = np.log([r for _, r in GPU_RATE])
     return float(np.exp(np.interp(math.log(max(M, 1)), xs, ys)))
+
+
+GPU_PROBE_N = 64          # trajectories in the GPU's latency probe: about the smallest job it is given
+
+
+def _gpu_min_s(eng: E.Engine, p: E.Problem, prefs: Preferences, ev: float | None, learned: float | None) -> float:
+    """The GPU's smallest job time: below full occupancy a chunk lasts as long as its slowest
+    trajectory, each on one GPU thread (multisite2: 13 s for 64 trajectories, 17 s for 438, against
+    0.5 s from the rate). From the log, else a probe; skipped when an optimistic estimate (direct
+    method, about 1.5e7 events x reactions per second per thread) is negligible or already too long."""
+    if learned is not None:
+        return float(learned)
+    est = (ev or 0.0) * p.M / 1.5e7
+    if est < 0.02:
+        return 0.0
+    limit = 4 * prefs.pilot_s
+    if est > limit:
+        return est
+    try:
+        c = eng.run(p, GPU_PROBE_N, 7_000_123, timeout=limit)
+        return max(c.wall_s - eng.fixed_s, 0.0)
+    except subprocess.TimeoutExpired:
+        return limit
+    except Exception:
+        return est
 
 
 def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | None) -> tuple[Rate, list]:
@@ -314,6 +344,10 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             rates["dm_gpu"] = Rate("dm_gpu", "gpu", _gpu_rate(p.M) / ev, E.DmGpu.fixed_s, ev, "table")
         else:
             prof["excluded"]["dm_gpu"] = "no events-per-trajectory estimate to cost it"
+    if "dm_gpu" in rates:
+        rates["dm_gpu"] = replace(rates["dm_gpu"], min_s=_gpu_min_s(elig["dm_gpu"], p, prefs, ev,
+                                                                    learned.get("dm_gpu", {}).get("min_s")))
+        prof["gpu_min_s"] = rates["dm_gpu"].min_s
     if "board" in elig and "board" not in rates:
         if ev:
             E.Board().probe(p)
@@ -366,9 +400,11 @@ def _schedule(rates: list[Rate], n: float) -> tuple[float, dict]:
         R = sum(r.traj_per_s for r in act)
         T = (n + sum(r.traj_per_s * r.fixed_s for r in act)) / R
         if T > act[-1].fixed_s:
+            # an engine whose share is shorter than its smallest job ends later than T
+            T = max([T] + [r.fixed_s + r.min_s for r in act])
             return T, {r.engine: r.traj_per_s * (T - r.fixed_s) / n for r in act}
     r = rs[0]
-    return r.fixed_s + n / r.traj_per_s, {r.engine: 1.0}
+    return r.fixed_s + max(n / r.traj_per_s, r.min_s), {r.engine: 1.0}
 
 
 def _energy(rates: list[Rate], shares: dict, n: float, T: float, prefs: Preferences) -> float:
@@ -557,16 +593,18 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                     if i + 1 == len(xs) or T <= start[xs[i + 1]]:
                         break
                 share = r.traj_per_s * (T - start[name])
+                job_s = max(unit / r.traj_per_s, r.min_s)          # the smallest job's run time
                 if share < want:
-                    # tail: take this engine's share; the board's smallest job is a whole slot round,
-                    # worth taking only if it ends not much after T
-                    if share < unit and not (r.fixed_s + unit / r.traj_per_s <= 1.25 * T or len(act) == 1):
+                    # tail: take this engine's share; the smallest job (the board's whole slot round, a GPU
+                    # chunk's slowest trajectory) is worth taking only if it ends not much after T
+                    if ((share < unit or share / r.traj_per_s < r.min_s)
+                            and not (r.fixed_s + job_s <= 1.25 * T or len(act) == 1)):
                         act.discard(name)
                         return
                     want = max(share, min(unit, left))
                 k = int(max(1, min(want, state["left"])))
                 state["left"] -= k
-                state["free_at"][name] = now + r.fixed_s + max(k, unit) / r.traj_per_s
+                state["free_at"][name] = now + r.fixed_s + max(max(k, unit) / r.traj_per_s, r.min_s)
                 first = None
                 if eng.uses_streams:
                     first = streams["next"]
@@ -674,6 +712,10 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
         say(f"   alt: {q.label():45s} {q.time_s:9.1f} s {q.energy_j:9.0f} J  score {q.score:.3f}")
     if plan_only:
         return Result(p.name, T, asdict(prefs), best, plans[1:], p.species, {}, {}, 0, [], 0.0, {}, None, prof)
+    t_set = time.perf_counter()
+    for x in set(best.engines) | ({best.check} if best.check else set()):
+        engines[x].prepare(p, prefs.threads)        # one-time set-up (e.g. a Julia compile), not timed
+    prof["setup_s"] = time.perf_counter() - t_set
     meter = _Meter()
     meter.start()
     t0 = time.perf_counter()
@@ -747,10 +789,18 @@ def _log(prof, chunks, bc, best, wall, energy, n):
     rates = {}
     for name in {c.engine for c in chunks}:
         cs = [c for c in chunks if c.engine == name]
+        extra = {}
+        if name == "dm_gpu":
+            small = [c for c in cs if c.n < E.DmGpu.full_occupancy]
+            if small:
+                extra["min_s"] = max(c.wall_s - E.DmGpu.fixed_s for c in small)
+            cs = [c for c in cs if c.n >= E.DmGpu.full_occupancy]
+            if not cs:
+                rates[name] = extra
+                continue
         tot_n, tot_w = sum(c.n for c in cs), sum(c.wall_s for c in cs)
         fx = next(c for c in E.ALL if c.name == name).fixed_s
         busy = max(tot_w - fx * len(cs), 0.2 * tot_w)
-        extra = {}
         if name == "board":
             # the lanes' own time: the ARM's drain on the 10G path; on the JTAG path the wall time less
             # the per-call overheads (and the image load, when the chunk did it)

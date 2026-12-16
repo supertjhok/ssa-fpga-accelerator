@@ -138,3 +138,15 @@ def test_execute_tail_remainder_is_taken():
     rates = {k: S.Rate(k, "cpu", e.rate, e.fixed, 10.0, "test") for k, e in engs.items()}
     chunks = S._execute(None, None, rates, engs, S.Preferences(), 1, {"next": 0}, 50_123, list(engs))
     assert sum(c.n for c in chunks) == 50_123
+
+
+def test_schedule_charges_the_smallest_job():
+    # a GPU share shorter than its smallest job (one slow trajectory per thread) ends at fixed + min_s
+    cpu = S.Rate("rssa_cpu", "cpu", 700.0, 0.05, None, "pilot")
+    gpu = S.Rate("dm_gpu", "gpu", 800.0, 0.6, None, "table", min_s=13.0)
+    T_cpu, _ = S._schedule([cpu], 1000)
+    T_both, _ = S._schedule([cpu, gpu], 1000)
+    assert abs(T_cpu - (0.05 + 1000 / 700)) < 1e-9
+    assert T_both >= 13.6 - 1e-9                  # so the planner keeps the GPU out at this n
+    T_big, _ = S._schedule([cpu, gpu], 1_000_000)
+    assert T_big < 1_000_000 / 800               # at large n the floor does not bind
