@@ -317,6 +317,7 @@ class Board(Engine):
     of a session programs the image for the model's lane size (the board is shared with FDFD_PE,
     which loads its own image); later chunks reuse it."""
     name, device, method, exact, uses_streams = "board", "board", "direct method, Design A lanes", True, True
+    # JTAG bring-up path (the stage-3 images have no 10G link yet; docs/supervisor_scope.md 8.4):
     # measured 2026-12-16 (vilar, 10x16x16): per call ~48 s of xsdb work (ps7_init, ELF and bus-program
     # download, status polling, output readback set-up); ~0.106 ms per record of JTAG readback;
     # ~69 s more when the image is loaded. The PL itself ran at the table's 1.99e9 events/s.

@@ -166,6 +166,11 @@ displaces.
 3. MFK on the ARM, wired into the run (exists as a standalone program).
 4. A board job protocol: the ARM program accepts "model + plan chunk" jobs from PS DDR and returns reductions. Today's
    bus-program interpreter (`ssarun.c`) is the base.
+   - **Carried over the board's 10G Ethernet, not JTAG.** The SFP+ cage is wired to the PL transceivers, so the link
+     exists only in images that contain a MAC and UDP stack. The stage-3 SSA images do not: they were brought up with
+     the ARM runner driven by xsdb over JTAG.
+   - That leaves out FDFD_PE's 10GbE shell, measured at 794 MB/s reads and 421 MB/s writes, which docs/design_space.md
+     planned the lanes to sit behind. Putting it in needs RTL, so this item belongs to S1 (§6) despite its tier.
 
 ### Tier 1: small changes to the Design A lane
 
@@ -388,12 +393,16 @@ lane C copy agree too.
 | 20,000 | no | 52.7 s | 1.48 s |
 
 - The PL runs at the table's 1.99 × 10⁹ events/s.
-- Everything else is the JTAG control path: about 48 s per call, plus about 0.106 ms per record of readback, plus about
-  69 s to load the image. The cost model now uses these figures.
+- Everything else is the **JTAG bring-up path** these images were built with: about 48 s per call, plus about 0.106 ms
+  per record of readback, plus about 69 s to load the image.
+  - This is not a property of the board. The ZC706's 10G SFP+ link is connected to the PC but absent from the SSA
+    bitstreams, so control and readback fall back to xsdb.
+  - S0 should have flagged that, not just calibrated it.
+  - The cost model uses these figures only until the 10G path (§8.4 item 1) replaces them.
 - With them, at w = 0.5 the GPU wins Vilar ensembles up to about 10⁶ trajectories. The board enters at 10⁶ with w = 1
   (2.7 kJ against the GPU's 5.1 kJ), and at 10⁷ with w = 0.5 (GPU + board).
 - This is the measured case for tier 0 item 4 and tier 1 item 5 (§5):
-  - a job protocol that keeps xsdb out of the loop (a fast host link);
+  - jobs and results over the 10G link (FDFD_PE's UDP shell in the SSA image), so xsdb is used only to load images;
   - moments reduced on the ARM, so a job returns 32 × 5 × N numbers instead of every record.
   - Together they would bring the board's fixed cost from about 48 s toward the PL's actual run time.
 
@@ -421,8 +430,12 @@ lane C copy agree too.
 
 ### 8.4 Next
 
-1. **S1 board path** (tier 0 item 4 + tier 1 item 5): ARM-side moment reduction and a job protocol, measured against
-   the 48 s per call above. This is the largest single improvement available to the supervisor.
+1. **10G board path** (tier 0 item 4 + tier 1 item 5; started 2026-12-16):
+   - FDFD_PE's 10GbE/UDP shell in the SSA image, with jobs in and statistics out over UDP;
+   - ARM-side moment reduction;
+   - measured against the JTAG figures above.
+
+   This is the largest single improvement available to the supervisor.
 2. **Bias-check power.** The check sizes n_check for the mean. Kurtosis biases near the limit need about 24× more
    exact trajectories; the report states what was resolvable.
 3. **A 12 V meter** (§7 item 3), to replace the board's predicted energy.

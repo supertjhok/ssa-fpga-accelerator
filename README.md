@@ -113,7 +113,7 @@ print(ens.table())
   - gcc with OpenMP;
   - pytest for the tests: `python -m pytest stage1 compiler tests`.
 - **RTL simulation and images:** AMD Vivado and Vitis 2026.1.
-- **Board:** a ZC706 evaluation board over JTAG.
+- **Board:** a ZC706 evaluation board. Current images are loaded and driven over JTAG; the board's 10G Ethernet link (as FDFD_PE uses it) is being added to them (docs/supervisor_scope.md §8.4).
 - **Baselines** (optional): Julia with JumpProcesses and Catalyst, a CUDA toolkit, and a JDK for
   RSSALib.
 - **COPASI cross-check** (optional): `pip install python-copasi copasi-basico`.
