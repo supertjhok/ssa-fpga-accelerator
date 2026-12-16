@@ -74,6 +74,7 @@ Lane sizes are reactions × species. The current design targets small networks o
 | [stage2/](stage2/README.md) | RTL (lane, multi-lane top, record DMA), testbenches, simulation and synthesis scripts |
 | [stage3/](stage3/README.md) | ZC706 top, block design, ARM programs, board runner, board results |
 | [refs/](refs/README.md) | Pointers to source documents (no PDFs are committed) |
+| [include/](include/) | `ssa_moments.h`: the merge-ready moment accumulators every engine shares |
 | [tests/](tests/) | Tests of the Python API and command |
 
 ## Getting started
@@ -85,6 +86,8 @@ python stage0/test_models.py                      # exact-answer test models
 ssafpga info stage0/models/vilar_oscillator.net   # species, reactions, which board image fits
 ssafpga simulate third_party/converted/tests/dimerisation.net 10 -n 20000
 ssafpga check stage1/tests/models/decay.net 5     # RTL lane vs the C model, in xsim (needs Vivado)
+ssafpga supervise stage0/models/vilar_oscillator.net 50 --accuracy 0.05 --weight 0.5
+                                                  # plan and run across board, GPU and CPU (docs/supervisor_scope.md)
 ```
 
 or from Python:

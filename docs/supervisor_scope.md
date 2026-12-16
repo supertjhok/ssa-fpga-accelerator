@@ -265,16 +265,165 @@ S0 comes first because it turns every later hardware decision into a measured co
 supervisor would otherwise choose. S1 is the smallest RTL with the widest reach: time courses alone are needed by every
 real user.
 
-## 7. Open decisions
+## 7. Decisions (2026-12-16)
 
-1. **The preference interface:** constraints + one weight (recommended, §2.1), or three free weights.
-2. **Concurrent splitting of one ensemble across engines** (fastest, more energy), or one engine per job (simplest,
-   least energy). The recommendation is to allow both, with w choosing.
-3. **A whole-board power meter on the 12 V input.**
-   - The supervisor's energy decisions are only as good as its energy figures.
-   - Today the board's PS side is unmeasured, and the PC's figures carry ±10 W of background drift.
-   - Without the meter, the FPGA-vs-CPU energy comparisons above stay estimates.
-4. **Board sharing with FDFD_PE.** A lock file or service that both projects respect, so the supervisor never takes the
-   board mid-run or reprograms it under the other project.
-5. **Scope of "accuracy".** Moments only, or distributions too. Distributions need a validator: FSP on the host for
-   small models (approximation_methods.md §3 item 4), or the exact sub-ensemble.
+1. **Preferences:** an accuracy limit plus one speed ↔ energy weight (§2.1), with optional deadline and energy
+   budget.
+   - Accuracy is in standardized units, the same for every model: the mean's bias in standard deviations, the
+     variance's relative bias, and skewness and excess kurtosis as absolute biases. 0 means exact methods only.
+   - The precision target (the standard error wanted) is in the same units. That sizes n without a model-specific
+     scale: for kurtosis, n ≈ 24 / precision².
+2. **One ensemble may run on several engines at once.** The weight decides when that is worth its extra energy.
+3. **Whole-board power meter: wanted, but the board cannot provide it.**
+   - The ZC706's UCD90120A power controller watches five PL-side rails (VCCINT, VCCAUX, VCC1V5_PL, VADJ, VCC3V3).
+     It has no sense on the 12 V input, and none on the PS supplies, the transceiver supplies, regulator losses or
+     the fan (FDFD_PE `boards/zc706/docs/board_power_measured.md`).
+   - A meter has to sit in the 12 V supply cable, outside the board. Two ways to read it:
+     - (a) a logging inline DC power meter with a USB or serial interface, read by the PC;
+     - (b) a current/voltage monitor IC (INA228 class: shunt plus I²C, rated well above 12 V) spliced into the cable,
+       read by the PC through a USB–I²C adapter.
+   - Both are read on the host, which is where the supervisor needs the number. Reading through the ZC706's own I²C
+     would mean wiring to a PMOD header and adding PL logic, for no benefit.
+   - Either is a purchase decision. Until one exists, board energy in the supervisor is *predicted*: UCD-measured PL
+     power plus an estimated idle, and the report says so.
+4. **Board sharing:** the board is reprogrammed between the FDFD_PE and SSA projects. So the supervisor does not
+   assume what is loaded:
+   - before using the board, it refuses if any JTAG tool (hw_server, xsdb, Vitis) is already running, since another
+     project may be mid-run;
+   - the first board chunk of a session programs the image for the model's lane size. That load is part of the
+     board's fixed cost in the plan.
+5. **Accuracy covers the first four moments:** mean, variance, skewness and excess kurtosis (`order`, default 4).
+   Distributions (histograms, quantiles) are out of scope for now.
+
+## 8. Phase S0 as built (2026-12-16)
+
+`ssafpga.supervise` (Python API) and `ssafpga supervise` (command line). Results are measured in §8.3.
+
+### 8.1 Moments merged across engines
+
+- Every engine now prints the central sums n, mean, M2, M3, M4 per species when `SSA_MOMENTS` is set
+  ([include/ssa_moments.h](../include/ssa_moments.h)). They are accumulated online and merged exactly with Pébay's
+  formulas, so a split ensemble needs no trajectories kept.
+  - Engines covered: the lane C copy, the study engines (RSSA, hybrid, tau-leap, operator splitting), the CUDA
+    kernel, and the board (from its records).
+- With `SSA_MOMENT_BATCHES` = B (the supervisor uses 32), each engine also reports B batches (trajectory k goes to
+  batch k mod B).
+- Standard errors of all four statistics come from a weighted delete-a-group jackknife over the batches
+  ([ssafpga/moments.py](../ssafpga/moments.py)). So they do not depend on how the work was chunked, and they need no
+  higher moments.
+- Checked: over 400 ensembles of 20,000 gamma samples (20 groups), the jackknife's RMS standard error is within 1.5%
+  of the empirical spread for the mean, variance, skewness and excess kurtosis.
+- With only 8–10 groups, the jackknife's own error made exact-vs-exact comparisons reach |z| ≈ 4. That is why every
+  chunk now reports 32 batches.
+
+### 8.2 Engines, analysis, plans, dispatch
+
+- **Engines** ([ssafpga/engines.py](../ssafpga/engines.py)):
+
+  | Engine | Method | Notes |
+  |---|---|---|
+  | lane_c | lane C copy | |
+  | rssa_cpu | RSSA (hybrid.c with θ = 0, not the instrumented netstat.c) | |
+  | hybrid_cpu | HRSSA-style hybrid, θ 100 | approximate |
+  | tauleap_cpu | tau-leap, ε 0.03 | approximate |
+  | split_cpu | operator splitting, k·dt 0.05 | approximate; lattices only |
+  | dm_gpu | CUDA direct method, float32 | |
+  | board | Design A via `run_board.py --no-check` | |
+
+  - `--no-check` is new. It skips the C-copy comparison for production runs and writes the decoded trajectories.
+  - Streams: lane_c and the board draw disjoint xoroshiro stream ranges of one seed, from a shared counter. The other
+    engines get a derived seed per chunk.
+- **Analysis:**
+  - eligibility per engine, with the reason when an engine is excluded;
+  - MFK for events per trajectory (models up to 400 species);
+  - a time-budgeted pilot per eligible CPU engine;
+  - GPU and board rates from the stage-0/3 tables, scaled by events per trajectory. The board is capped at the drain
+    rate of 2.8 M records/s.
+  - A measured rate in the log (`logs/supervisor_runs.jsonl`) replaces the pilot or table for the same model and T.
+- **Plans:**
+  - every non-empty set of exact engines, at most one per device;
+  - every approximate engine whose bias (prior, or the logged upper bound from earlier bias checks) is within the
+    accuracy limit on every requested moment. It runs alone, followed by an exact bias-check run, or together with
+    exact GPU or board engines, whose trajectories are then the check.
+  - Time: shares that make all engines finish together, with per-call fixed costs.
+  - Energy: busy power × busy time, plus idle power in the "gross" basis.
+  - Score: (1 − w) ln(T/T_best) + w ln(E/E_best) over the plans that meet the deadline and the energy budget.
+- **Dispatch:** one thread per engine pulls chunks from a shared pool:
+  - chunk size about max(2 s, 5 × fixed cost) of work, with GPU chunks at least 16,384 trajectories and board chunks
+    at least one load of every slot;
+  - a tail rule that keeps a slow engine from finishing last;
+  - a failed engine's chunk goes back to the pool.
+- **Bias check:**
+  - per species and statistic: the standardized difference between approximate and exact trajectories, and its z
+    against a Student-t threshold, Bonferroni-corrected over the tests;
+  - it fails only where a difference is both significant and above the accuracy limit;
+  - on failure the approximate trajectories are dropped and replaced by exact ones, unless `--no-fallback` is given;
+  - the logged upper bound (difference + 2 SE) becomes that engine's bias for this model next time.
+- **Energy, measured during the run:**
+  - CPU package (RAPL) and GPU board (NVML), gross and net of an idle baseline taken just before the run;
+  - board: predicted (§7 item 3).
+
+### 8.3 Measured (2026-12-16)
+
+**Exact engines agree.** multistate, T = 20, 800,000 trajectories each: RSSA, the CUDA kernel in float32 and in
+float64 all agree, with max |z| ≤ 2.1 over 9 species × 4 statistics and none over 3. With 200,000 each, RSSA and the
+lane C copy agree too.
+
+**Runs** (CPU 20 threads, RTX 4060 Ti, ZC706 image 10×16×16):
+
+| Model, T | Asked | Plan chosen | Predicted | Measured | Notes |
+|---|---|---|---|---|---|
+| multistate, 20 | exact, n = 10⁵, w 0.5 | dm_gpu | 2.4 s, 177 J | 2.0 s; GPU 118 J net, CPU 4 J net | one chunk, 32 jackknife batches |
+| BCR (24,388 × 1,122), 1 | accuracy 0.1, n = 2·10⁴, w 0.5 | hybrid_cpu, then a 1,000-trajectory exact check on rssa_cpu | 28 s, 1.7 kJ | 31.7 s; CPU 2.6 kJ net | check PASS on 20 testable species (99 too rare to test); worst bias: mean 0.08 SD, variance 0.11, skewness 0.10 |
+| BCR, 1 | exact, n = 2·10⁴ | rssa_cpu | 316 s, 19 kJ | 342 s; CPU 23.6 kJ net | the alternative the hybrid plan beat by 11× in time and about 9× in energy |
+| vilar, 50 | exact, n = 10⁵, board only | board | 23 s (old table) | 115 s | led to the overhead measurement below |
+| A + B ⇌ C on 4³ voxels, 10⁵ copies (992 × 192 expanded), 1 | accuracy 0.1, n = 2,000, w 0.5 | split_cpu, then a 1,000-trajectory exact check on rssa_cpu ([study/supervise_spatial.py](../study/supervise_spatial.py)) | 98 s, 5.9 kJ | 120 s; CPU 8.9 kJ net | check PASS on all 192 species; worst mean bias 0.12 SD = the check's detection floor; the hybrid was excluded (its pilot could not finish one trajectory per thread in 3 s) |
+
+**Board overheads in S0.** Three calls of `run_board.py --no-check` (Vilar, T = 50, 10 lanes):
+
+| Trajectories | Image loaded first | Wall | PL run (between the marks) |
+|---|---|---|---|
+| 100,000 | yes | 135 s | 7.27 s |
+| 100,000 | no | 66.5 s | 7.27 s |
+| 20,000 | no | 52.7 s | 1.48 s |
+
+- The PL runs at the table's 1.99 × 10⁹ events/s.
+- Everything else is the JTAG control path: about 48 s per call, plus about 0.106 ms per record of readback, plus about
+  69 s to load the image. The cost model now uses these figures.
+- With them, at w = 0.5 the GPU wins Vilar ensembles up to about 10⁶ trajectories. The board enters at 10⁶ with w = 1
+  (2.7 kJ against the GPU's 5.1 kJ), and at 10⁷ with w = 0.5 (GPU + board).
+- This is the measured case for tier 0 item 4 and tier 1 item 5 (§5):
+  - a job protocol that keeps xsdb out of the loop (a fast host link);
+  - moments reduced on the ARM, so a job returns 32 × 5 × N numbers instead of every record.
+  - Together they would bring the board's fixed cost from about 48 s toward the PL's actual run time.
+
+**Lessons built in:**
+- **Rare species.** A species that is non-zero in a handful of trajectories has no usable jackknife error. The first
+  BCR bias check "failed" on such species: 6× relative variance on a species with mean 0.005. A species is now tested
+  only when ≥ 75% of the batches on both sides vary, and the rest are reported as untested.
+  - Skewness and kurtosis accuracy is absolute while the value is O(1) and relative beyond, because rare species have
+    kurtoses in the thousands.
+  - n is sized from the 90th-percentile kurtosis, capped at 20, and the report says what share of species missed the
+    precision.
+- **Learning from checks.** A bias check that is merely underpowered no longer excludes a method next time. Only
+  biases that are significant at the Bonferroni-t threshold raise the method's bias above its prior.
+- **Exact fallback.** It runs only when it costs at most 5× the plan. Otherwise the approximate result is kept, with
+  the failed statistics named.
+- **The exact CPU engine** is `hybrid.c` with θ = 0. `netstat.c`'s per-event instrumentation made BCR trajectories
+  several hundred times slower.
+- **Pilots** have a hard timeout.
+- **Regrouping.** Batches are merged into about 32 groups of similar size before the jackknife and the bias check.
+  A slow engine's 2 s chunk can hold one trajectory per batch, and the first lattice check then saw "no variation"
+  in any species.
+- **Planning the check.** An approximate plan must deliver n_check exact trajectories. Exact engines running
+  alongside count toward them, and any shortfall is planned and run after. The first lattice plan counted about 30
+  GPU trajectories as a check.
+
+### 8.4 Next
+
+1. **S1 board path** (tier 0 item 4 + tier 1 item 5): ARM-side moment reduction and a job protocol, measured against
+   the 48 s per call above. This is the largest single improvement available to the supervisor.
+2. **Bias-check power.** The check sizes n_check for the mean. Kurtosis biases near the limit need about 24× more
+   exact trajectories; the report states what was resolvable.
+3. **A 12 V meter** (§7 item 3), to replace the board's predicted energy.
+

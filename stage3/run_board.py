@@ -254,6 +254,9 @@ def main() -> int:
                          "IDLE_S seconds of idle for the baseline (core 1 needs ~3-4 s to start logging: use >= 8)")
     ap.add_argument("--power-period", type=int, default=20000, metavar="US")
     ap.add_argument("--json", type=Path, default=None)
+    ap.add_argument("--no-check", action="store_true",
+                    help="skip the comparison with the C copy (production runs: the supervisor's board engine); "
+                         "the decoded trajectories are written to board_traj.txt either way")
     a = ap.parse_args()
     cfg = LaneConfig(count_bits=17)
     g = host.Geometry(*a.size)
@@ -282,7 +285,19 @@ def main() -> int:
     if a.power:                                     # drop the idle marks for the check
         k = [i for i, l in enumerate(lines) if l.startswith("M ")][:2]
         lines = [l for i, l in enumerate(lines) if i not in k]
-    rc = sim_top.check(specs, g, cfg, a.lanes, a.refill, lines)
+    traj = []                                       # every record as a line of the C copy's traj output
+    for l in lines:
+        if l.startswith("REC "):
+            tok = l.split()
+            s = specs[int(tok[1])]
+            traj.append(host.decode_record(g, [int(w, 16) for w in tok[2:]], s["first"], len(s["m"].x0))[1])
+    (WORK / "board_traj.txt").write_text("\n".join(traj) + "\n")
+    if a.no_check:
+        rc = 0
+        sim_top.LAST["events"] = sum(int(x.split()[1]) for x in traj)
+        print(f"PASS (not checked): {len(traj)} records")
+    else:
+        rc = sim_top.check(specs, g, cfg, a.lanes, a.refill, lines)
     run_gt = gt[-2:] if not a.power else gt[2:4]
     run_s = (run_gt[1] - run_gt[0]) / GT_HZ
     ev = sim_top.LAST.get("events", 0)

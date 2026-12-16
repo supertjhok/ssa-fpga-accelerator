@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../include/ssa_moments.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -184,6 +185,8 @@ int main(int argc, char **argv) {
     double w0 = omp_get_wtime();
 #endif
     double *sum = calloc(N, sizeof(double)), *sq = calloc(N, sizeof(double));
+    int MB = mom_batches();
+    Mom *mom = mom_new(MB * N);
     Cnt tot = {0};
     #pragma omp parallel
     {
@@ -191,19 +194,21 @@ int main(int argc, char **argv) {
         double *a = malloc(sizeof(double) * M), *mu = malloc(sizeof(double) * N), *sg = malloc(sizeof(double) * N);
         char *crit = calloc(M, 1);
         double *ls = calloc(N, sizeof(double)), *lq = calloc(N, sizeof(double));
+        Mom *lm = mom_new(MB * N);
         Cnt c = {0};
         #pragma omp for schedule(dynamic, 16)
         for (int k = 0; k < K; ++k) {
             Rng g; seed_rng(&g, seed * 1000003ull + (uint64_t)k);
             run_traj(T, &g, x, a, crit, mu, sg, xn, kf, &c);
-            for (int i = 0; i < N; ++i) { ls[i] += (double)x[i]; lq[i] += (double)x[i] * (double)x[i]; }
+            for (int i = 0; i < N; ++i) { ls[i] += (double)x[i]; lq[i] += (double)x[i] * (double)x[i]; mom_add(&lm[(size_t)(k % MB) * N + i], (double)x[i]); }
         }
         #pragma omp critical
         {
             for (int i = 0; i < N; ++i) { sum[i] += ls[i]; sq[i] += lq[i]; }
+            mom_merge_all(mom, lm, MB * N);
             tot.leaps += c.leaps; tot.ssa += c.ssa; tot.retries += c.retries; tot.firings += c.firings; tot.draws += c.draws; tot.pfire += c.pfire; tot.capped += c.capped;
         }
-        free(x); free(xn); free(kf); free(a); free(mu); free(sg); free(crit); free(ls); free(lq);
+        free(x); free(xn); free(kf); free(a); free(mu); free(sg); free(crit); free(ls); free(lq); free(lm);
     }
     double wall = 0;
 #ifdef _OPENMP
@@ -221,6 +226,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < N; ++i) { double m = sum[i] / K; printf("%s%.8g", i ? "," : "", sq[i] / K - m * m); }
         printf("]");
     }
+    if (mom_wanted()) mom_print_b(stdout, mom, N, MB);
     printf("}\n");
     return 0;
 }

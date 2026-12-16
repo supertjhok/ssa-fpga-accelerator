@@ -106,6 +106,22 @@ def cmd_board(a) -> int:
     return 0 if r else 1
 
 
+def cmd_supervise(a) -> int:
+    from . import supervise as S
+    devices = tuple(d for d in ("cpu", "gpu", "board") if not getattr(a, f"no_{d}"))
+    prefs = S.Preferences(accuracy=a.accuracy, weight=a.weight, order=a.order, n=a.n, precision=a.precision,
+                          deadline_s=a.deadline, energy_j=a.energy, energy_basis=a.energy_basis,
+                          devices=devices, threads=a.threads or 20, fallback_exact=not a.no_fallback)
+    r = S.run(_load(a), a.T, prefs, seed=a.seed, plan_only=a.plan_only)
+    if a.plan_only:
+        return 0
+    print(r.report(top=a.top))
+    if a.json:
+        Path(a.json).write_text(json.dumps(r.to_json(), indent=1, default=float))
+        print(f"results -> {a.json}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ssafpga", description="Stochastic simulation (Gillespie SSA) "
                                  "of reaction networks: bit-exact software model, RTL and ZC706 board.")
@@ -181,6 +197,30 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--timeout", type=float)
     p.add_argument("--json", metavar="FILE", help="write the run's results as JSON")
     p.set_defaults(fn=cmd_board)
+
+    p = sub.add_parser("supervise", help="plan and run an ensemble across the board, GPU and CPU for your "
+                                         "accuracy and speed/energy preferences (docs/supervisor_scope.md)")
+    model_args(p)
+    p.add_argument("T", type=float, help="end time")
+    p.add_argument("--accuracy", type=float, default=0.0,
+                   help="tolerated bias per moment (mean in SDs, variance relative, skewness and excess "
+                        "kurtosis absolute); 0 = exact methods only (default)")
+    p.add_argument("--weight", type=float, default=0.5, help="0 = fastest .. 1 = least energy (default 0.5)")
+    p.add_argument("--order", type=int, default=4, help="moments 1..ORDER (default 4)")
+    p.add_argument("-n", type=int, help="trajectories (default: from --precision, else 10000)")
+    p.add_argument("--precision", type=float, help="target standard error, in the units of --accuracy")
+    p.add_argument("--deadline", type=float, metavar="S", help="hard limit on the run time")
+    p.add_argument("--energy", type=float, metavar="J", help="hard limit on the energy")
+    p.add_argument("--energy-basis", choices=("marginal", "gross"), default="marginal")
+    for d in ("cpu", "gpu", "board"):
+        p.add_argument(f"--no-{d}", action="store_true", help=f"do not use the {d}")
+    p.add_argument("--no-fallback", action="store_true", help="keep approximate results whose bias check fails")
+    p.add_argument("--plan-only", action="store_true", help="analyse and plan, run nothing")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--threads", type=int)
+    p.add_argument("--top", type=int, default=20, help="species shown (default 20)")
+    p.add_argument("--json", metavar="FILE", help="write the full result (plan, moments, errors, provenance)")
+    p.set_defaults(fn=cmd_supervise)
 
     a = ap.parse_args(argv)
     try:

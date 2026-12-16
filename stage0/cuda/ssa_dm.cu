@@ -29,6 +29,7 @@
 #include <chrono>
 #include <cuda_runtime.h>
 #include <curand_kernel.h>
+#include "../../include/ssa_moments.h"
 
 #ifndef ACC
 #define ACC double          // accumulator for a0 and the selection scan; -DACC=float to compare
@@ -225,9 +226,18 @@ int main(int argc, char** argv) {
            "\"t_end\":%g,\"trajectories\":%d,\"seed\":%llu,\"acc\":\"%s\",\"prop\":\"%s\","
            "\"events_per_launch\":%d,\"launches\":%d,\"events\":%llu,\"events_min\":%llu,\"events_max\":%llu,"
            "\"negative_counts\":%d,\"sim_wall_s\":%.4f,\"events_per_s\":%.6g,"
-           "\"mean\":[%s],\"var\":[%s]}\n",
+           "\"mean\":[%s],\"var\":[%s]",
            p.name, name.c_str(), m.N, m.M, T, K, seed, sizeof(ACC) == 8 ? "double" : "float",
            sizeof(PROP) == 8 ? "double" : "float", epl, launches, ev, evmin, evmax, neg, wall, ev / wall,
            ms.str().c_str(), vs.str().c_str());
+    if (mom_wanted()) {           // every species, merged-able central sums (include/ssa_moments.h)
+        int MB = mom_batches();
+        Mom* mm = mom_new(MB * m.N);
+        for (int i = 0; i < m.N; ++i)
+            for (int k = 0; k < K; ++k) mom_add(&mm[(size_t)(k % MB) * m.N + i], (double)x[(size_t)i * K + k]);
+        mom_print_b(stdout, mm, m.N, MB);
+        free(mm);
+    }
+    printf("}\n");
     return neg ? 1 : 0;
 }

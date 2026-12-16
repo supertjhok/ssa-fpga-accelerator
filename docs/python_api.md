@@ -119,6 +119,42 @@ Runs on the ZC706 and checks against the C model. The parameters are the options
 ([command_reference.md](command_reference.md#ssafpga-board---size-m-n---lanes-l-lane)). `image`
 defaults to `stage3/build/img_<n_lanes>x<M>x<N>`.
 
+`no_check=True` skips the C-model comparison; the decoded trajectories are written to
+`$SSA_ARM_WORK/run/board_traj.txt` either way.
+
+## The supervisor (`ssafpga.supervise`)
+
+```python
+from ssafpga import Model, supervise
+prefs = supervise.Preferences(accuracy=0.1, weight=0.5)        # see the table below
+r = supervise.run(Model.load("model.net"), T=1.0, prefs=prefs)
+print(r.report())
+r.stats["skew"], r.se["skew"]                                  # arrays over r.species
+```
+
+`supervise.run(model, T, prefs=None, lattice=None, seed=1, plan_only=False, allow_board=True, verbose=True) -> Result`
+analyses the model, chooses a plan and runs it. `lattice` is an `engines.Lattice` (base network, shape, per-link hop
+rates); `model` is then the expanded network (`study/spatial.py`).
+
+| `Preferences` field | Default | |
+|---|---|---|
+| `accuracy` | 0.0 | tolerated bias per moment, standardized; 0 = exact only |
+| `weight` | 0.5 | 0 fastest .. 1 least energy |
+| `order` | 4 | moments 1..order |
+| `n`, `precision` | None | trajectories, or the target standard error (then n is sized from it) |
+| `deadline_s`, `energy_j` | None | hard limits |
+| `energy_basis` | "marginal" | or "gross" |
+| `devices` | ("cpu", "gpu", "board") | |
+| `threads`, `pilot_s`, `fallback_exact` | 20, 3.0, True | |
+
+`Result` holds `stats` and `se` (dicts of arrays by statistic: mean, var, skew, exkurt), `species`, `n`, `plan` and
+`alternatives` (`Plan`: engines, predicted time and energy, predicted bias, shares, score), `chunks` (what ran where,
+with seeds and streams), `energy` (measured), `bias_check`, `profile` (the analysis), `notes`; `report()` and
+`to_json()`.
+
+`ssafpga.moments.Moments` holds n, mean, M2, M3, M4 per value: `merge`, `merge_all`, `from_samples`,
+`from_json`, and the statistics; `jackknife_se(chunks)` and `compare(a, b)` give standard errors and z-scores.
+
 ## Configuration
 
 `ssafpga.config` resolves tool paths from the `SSA_*` environment variables:

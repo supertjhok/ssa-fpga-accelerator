@@ -1,0 +1,384 @@
+"""The engines the supervisor farms work out to. Each runs a chunk of trajectories of one problem
+and returns merge-ready moments (ssafpga/moments.py).
+
+| name        | device | method                                   | exact |
+|-------------|--------|------------------------------------------|-------|
+| lane_c      | cpu    | direct method, the bit-exact lane C copy | yes   |
+| rssa_cpu    | cpu    | RSSA (study/hybrid.c with theta 0)       | yes   |
+| hybrid_cpu  | cpu    | HRSSA-style hybrid, CLE fast part        | no    |
+| tauleap_cpu | cpu    | Cao-Gillespie-Petzold tau-leaping        | no    |
+| split_cpu   | cpu    | operator-split RDME (lattices only)      | no    |
+| dm_gpu      | gpu    | direct method, CUDA (stage 0)            | yes*  |
+| board       | board  | Design A lanes on the ZC706              | yes   |
+
+* float32 propensity sums: the algorithm is exact, the rounding (about 1e-7 relative in the
+  selection) is far below any accuracy limit the supervisor accepts.
+
+Streams: lane_c and board draw from the xoroshiro128** streams of one seed, in disjoint ranges
+handed out by the supervisor (`first`); the other engines get one derived seed per chunk.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from . import config
+from .moments import Moments
+
+STUDY = config.ROOT / "study"
+if str(STUDY) not in sys.path:
+    sys.path.insert(0, str(STUDY))
+STAGE0 = config.ROOT / "stage0"
+if str(STAGE0) not in sys.path:
+    sys.path.insert(0, str(STAGE0))
+
+GPU_EXE = config.ROOT / "stage0" / "cuda" / "ssa_dm_f32.exe"
+BOARD_IMAGES = {(16, 16): 10, (24, 16): 7, (32, 16): 5}        # lane size -> lanes in the image
+
+
+BATCHES = 32                   # jackknife groups per chunk (SSA_MOMENT_BATCHES): >= 20 keeps the
+                               # standard errors of the 3rd and 4th moments trustworthy from one chunk
+
+
+def _env(**extra) -> dict:
+    return dict(config.tool_env(), SSA_MOMENTS="1", SSA_MOMENT_BATCHES=str(BATCHES), **extra)
+
+
+def _parts(d: dict) -> list[Moments]:
+    """The chunk's batches (non-empty ones), or the whole chunk as one part."""
+    if "mom_b" in d:
+        parts = [Moments.from_json(b) for b in d["mom_b"]]
+        parts = [q for q in parts if q.n > 0]
+        if parts:
+            return parts
+    return [Moments.from_json(d["mom"])]
+
+
+def _last_json(text: str) -> dict:
+    for line in reversed(text.strip().splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            return json.loads(line)
+    raise RuntimeError("no JSON in the engine's output:\n" + text[-2000:])
+
+
+def _tmp(text: str, suffix: str = ".txt") -> str:
+    fd, path = tempfile.mkstemp(suffix=suffix, prefix="ssa_sup_")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    return path
+
+
+@dataclass
+class Lattice:
+    """A spatial problem: a base network on a lattice of voxels (study/spatial.py conventions)."""
+    base: object                         # bngnet.Network
+    shape: tuple[int, ...]
+    hop: dict[str, float]                # per-link hop rate per species (D / h^2)
+    init: object = "uniform"
+    where: dict | None = None
+
+
+@dataclass
+class Problem:
+    """What to simulate. model: an ssafpga Model, or anything with .network/.name/.species (a
+    study/spatial.Spatial for lattices, then `lattice` is set too)."""
+    model: object
+    T: float
+    lattice: Lattice | None = None
+
+    @property
+    def network(self):
+        return self.model.network
+
+    @property
+    def name(self) -> str:
+        return self.model.name
+
+    @property
+    def species(self) -> list[str]:
+        return list(self.model.species)
+
+    @property
+    def M(self) -> int:
+        return len(self.network.reactions)
+
+    @property
+    def N(self) -> int:
+        return len(self.network.species)
+
+    @property
+    def max_order(self) -> int:
+        return max((r.order() for r in self.network.reactions), default=0)
+
+    @property
+    def lane_size(self):
+        from .model import Model
+        return self.model.lane_size if isinstance(self.model, Model) else None
+
+
+@dataclass
+class Chunk:
+    engine: str
+    n: int
+    seed: int
+    first: int | None
+    parts: list[Moments]           # batches: independent groups of trajectories, merged = the chunk
+    work: float                    # events (exact engines), else the engine's own unit
+    wall_s: float
+    info: dict = field(default_factory=dict)
+
+    @property
+    def mom(self) -> Moments:
+        return Moments.merge_all(self.parts)
+
+
+class Engine:
+    name = "?"
+    device = "cpu"
+    method = "?"
+    exact = True
+    uses_streams = False           # draws from the shared xoroshiro stream ranges
+    fixed_s = 0.05                 # per-call overhead (process start, model load)
+
+    def eligible(self, p: Problem) -> str | None:
+        """None if the engine can run p, else the reason it cannot."""
+        return None
+
+    def run(self, p: Problem, n: int, seed: int, first: int | None = None, threads: int = 20,
+            timeout: float | None = None) -> Chunk:
+        """timeout (s): kill the run and raise subprocess.TimeoutExpired (used by the pilots)."""
+        raise NotImplementedError
+
+
+class LaneC(Engine):
+    name, device, method, exact, uses_streams = "lane_c", "cpu", "direct method (lane C copy)", True, True
+    fixed_s = 0.1
+
+    def eligible(self, p):
+        if p.lattice is not None:
+            return "lattice problems run expanded on the general engines"
+        if p.lane_size is None:
+            return "does not fit a lane (max 32 reactions x 16 species, order <= 2)"
+        return None
+
+    def run(self, p, n, seed, first=0, threads=20, timeout=None):
+        from .simulate import _run
+        os.environ["SSA_MOMENTS"] = "1"
+        os.environ["SSA_MOMENT_BATCHES"] = str(BATCHES)
+        t0 = time.perf_counter()
+        out, _ = _run(p.model, p.T, n, seed, first or 0, threads, "moments", 17)
+        d = _last_json(out)
+        flags = {k: d[k] for k in ("stalls", "truncated_to_zero", "negative", "overflow")}
+        return Chunk(self.name, n, seed, first, _parts(d), float(d["events"]),
+                     time.perf_counter() - t0, dict(flags=flags))
+
+
+class _StudyEngine(Engine):
+    """A study/ tool that takes the netstat model text."""
+    exe = ""
+
+    def _text(self, p):
+        from run_netstat import export
+        return export(p.model)
+
+    def _args(self, p, n, seed, threads) -> list[str]:
+        raise NotImplementedError
+
+    def _work(self, d, n) -> float:
+        return float(d.get("events", 0))
+
+    def run(self, p, n, seed, first=None, threads=20, timeout=None):
+        path = _tmp(self._text(p))
+        t0 = time.perf_counter()
+        try:
+            r = subprocess.run([str(STUDY / self.exe), path, *self._args(p, n, seed, threads)],
+                               capture_output=True, text=True, env=_env(), timeout=timeout)
+        finally:
+            Path(path).unlink()
+        if r.returncode != 0:
+            raise RuntimeError(f"{self.exe} failed: {r.stderr[-2000:]}")
+        d = _last_json(r.stdout)
+        info = {k: v for k, v in d.items() if not isinstance(v, (list, dict))}
+        return Chunk(self.name, n, seed, None, _parts(d), self._work(d, n),
+                     time.perf_counter() - t0, info)
+
+
+class RssaCpu(_StudyEngine):
+    """Exact RSSA: study/hybrid.c with theta = 0 (no fast set). Not study/netstat.c: its per-event
+    instrumentation made BCR trajectories several hundred times slower (measured 2026-12-16)."""
+    name, device, method, exact, exe = "rssa_cpu", "cpu", "RSSA (exact)", True, "hybrid.exe"
+
+    def _args(self, p, n, seed, threads):
+        return [f"{p.T:g}", str(n), str(seed), "0", "100", "100", "1", "0.1", "0.005", "0.01", str(threads)]
+
+    def _work(self, d, n):
+        return float(d.get("slow_events_per_traj", 0)) * n
+
+
+class HybridCpu(_StudyEngine):
+    name, device, method, exact, exe = "hybrid_cpu", "cpu", "hybrid RSSA + CLE (theta 100)", False, "hybrid.exe"
+    theta, fmin, npart, epsc, stab = 100.0, 100.0, 100, 0.005, 0.01
+
+    def _args(self, p, n, seed, threads):
+        return [f"{p.T:g}", str(n), str(seed), f"{self.theta:g}", f"{self.fmin:g}", str(self.npart), "1",
+                "0.1", f"{self.epsc:g}", f"{self.stab:g}", str(threads)]
+
+    def _work(self, d, n):
+        return float(d.get("slow_events_per_traj", 0) + d.get("steps_per_traj", 0)) * n
+
+
+class TauLeapCpu(_StudyEngine):
+    name, device, method, exact, exe = "tauleap_cpu", "cpu", "tau-leaping (eps 0.03)", False, "tauleap.exe"
+    eps = 0.03
+
+    def _args(self, p, n, seed, threads):
+        return [f"{p.T:g}", str(n), str(seed), f"{self.eps:g}", str(threads), "0"]
+
+    def _work(self, d, n):
+        return float(d.get("leaps", 0) + d.get("ssa_steps", 0))
+
+
+class SplitCpu(_StudyEngine):
+    name, device, method, exact, exe = "split_cpu", "cpu", "operator-split RDME (k dt 0.05)", False, "spatial_os.exe"
+    kdt = 0.05
+
+    def eligible(self, p):
+        return None if p.lattice is not None else "not a lattice problem"
+
+    def dt(self, p) -> float:
+        k = max(p.lattice.hop.values()) if p.lattice.hop else 0.0
+        return min(p.T, self.kdt / k) if k > 0 else p.T
+
+    def _text(self, p):
+        from spatial import os_input
+        L = p.lattice
+        return os_input(L.base, L.shape, L.hop, L.init, L.where)
+
+    def _args(self, p, n, seed, threads):
+        return [f"{p.T:g}", str(n), str(seed), f"{self.dt(p):g}", str(threads)]
+
+    def _work(self, d, n):
+        return float(d.get("reaction_events_per_traj", 0) + d.get("binomial_draws_per_traj", 0)) * n
+
+
+class DmGpu(Engine):
+    name, device, method, exact = "dm_gpu", "gpu", "direct method, CUDA float32", True
+    fixed_s = 0.6                  # process start + CUDA context
+    full_occupancy = 16384         # trajectories for the full rate (small models)
+
+    def eligible(self, p):
+        if not GPU_EXE.exists():
+            return f"{GPU_EXE.name} not built (stage0/cuda/build.bat)"
+        if p.M > 5000:
+            return "more than 5000 reactions (stage 0 never ran one on the GPU)"
+        return None
+
+    def run(self, p, n, seed, first=None, threads=20, timeout=None):
+        path = _tmp(p.network.to_flat())
+        t0 = time.perf_counter()
+        try:
+            r = subprocess.run([str(GPU_EXE), path, f"{p.T:g}", str(n), str(seed)], capture_output=True, text=True,
+                               env=_env(), timeout=timeout)
+        finally:
+            Path(path).unlink()
+        if r.returncode != 0:
+            raise RuntimeError(f"ssa_dm_f32 failed ({r.returncode}): {(r.stdout + r.stderr)[-2000:]}")
+        d = _last_json(r.stdout)
+        return Chunk(self.name, n, seed, None, _parts(d), float(d["events"]),
+                     time.perf_counter() - t0, dict(launches=d.get("launches"), sim_wall_s=d.get("sim_wall_s")))
+
+
+def foreign_board_tools() -> list[str]:
+    """JTAG tools that are running (another project may be using the board): hw_server, xsdb,
+    Vitis' java server. Empty when the board is free."""
+    try:
+        out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True).stdout
+    except OSError:
+        return []
+    names = set()
+    for line in out.splitlines():
+        nm = line.split(",")[0].strip('"').lower()
+        if nm in ("hw_server.exe", "xsdb.exe", "rdi_xsdb.exe", "cs_server.exe") or nm.startswith("vitis"):
+            names.add(nm)
+    return sorted(names)
+
+
+class Board(Engine):
+    """Design A lanes on the ZC706 (stage 3 images, refill + record DMA, ARM-run). The first chunk
+    of a session programs the image for the model's lane size (the board is shared with FDFD_PE,
+    which loads its own image); later chunks reuse it."""
+    name, device, method, exact, uses_streams = "board", "board", "direct method, Design A lanes", True, True
+    # measured 2026-12-16 (vilar, 10x16x16): per call ~48 s of xsdb work (ps7_init, ELF and bus-program
+    # download, status polling, output readback set-up); ~0.106 ms per record of JTAG readback;
+    # ~69 s more when the image is loaded. The PL itself ran at the table's 1.99e9 events/s.
+    fixed_s = 48.0
+    program_s = 69.0
+    readback_s = 1.06e-4
+    loaded: tuple | None = None    # lane size of the image this session loaded
+
+    def __init__(self, allow: bool = True):
+        self.allow = allow
+
+    def lanes(self, p) -> int:
+        return BOARD_IMAGES[p.lane_size]
+
+    def eligible(self, p):
+        if not self.allow:
+            return "board not allowed for this job"
+        if p.lattice is not None or p.lane_size is None:
+            return "does not fit a lane (max 32 reactions x 16 species, order <= 2)"
+        from .model import Model
+        if not isinstance(p.model, Model) or not Path(p.model.path).exists():
+            return "the board runs a model loaded from a .net file"
+        img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}".format(BOARD_IMAGES[p.lane_size], *p.lane_size)
+        if not (img / "ssa_zc706.bit").exists():
+            return f"no image {img.name}"
+        busy = foreign_board_tools()
+        if busy:
+            return "JTAG tools already running (" + ", ".join(busy) + "): the board may be in use"
+        return None
+
+    def run(self, p, n, seed, first=0, threads=20, timeout=None):
+        from . import hw
+        L = self.lanes(p)
+        per_lane = -(-n // L)
+        refill = max(0, per_lane - 64)
+        program = Board.loaded != p.lane_size
+        lanes = [hw.LaneSpec(p.model.path, p.T, seed, (first or 0) + 64 * l) for l in range(L)]
+        fd, jname = tempfile.mkstemp(suffix=".json", prefix="ssa_board_")
+        os.close(fd)                       # Windows: an open handle blocks the unlink below
+        jf = Path(jname)
+        t0 = time.perf_counter()
+        r = hw.run_board(lanes, p.lane_size, L, program=program, refill=refill, dma=20, no_check=True,
+                         json_out=jf, echo=False, pl_reset=program)
+        wall = time.perf_counter() - t0
+        if not r.passed:
+            raise RuntimeError("board run failed: " + r.summary + "\n" + r.log[-3000:])
+        Board.loaded = p.lane_size
+        res = json.loads(jf.read_text())
+        jf.unlink()
+        X = []
+        for line in (config.arm_work() / "run" / "board_traj.txt").read_text().splitlines():
+            v = line.split()
+            if len(v) > 9:
+                X.append([int(x) for x in v[9:9 + p.N]])
+        X = np.array(X, dtype=float)
+        parts = [Moments.from_samples(X[b::BATCHES]) for b in range(min(BATCHES, len(X)))]
+        return Chunk(self.name, len(X), seed, first, parts, float(res.get("events", 0)), wall,
+                     dict(run_s=res.get("run_s"), programmed=program, streams=64 * L, refill=refill,
+                          log=[l for l in r.log.splitlines() if "PC wait" in l or "PASS" in l][-3:]))
+
+    def streams(self, p) -> int:
+        return 64 * self.lanes(p)
+
+
+ALL = [LaneC, RssaCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, Board]

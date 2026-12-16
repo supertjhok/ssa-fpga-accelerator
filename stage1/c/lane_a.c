@@ -19,6 +19,7 @@
 #include <time.h>
 #ifdef _OPENMP
 #include <omp.h>
+#include "../../include/ssa_moments.h"
 #endif
 
 typedef unsigned __int128 u128;
@@ -378,6 +379,15 @@ int main(int argc, char **argv) {
         for (long i = 0; i < ntraj; ++i) { double d = X[(size_t)i * m.N + q] - mu[q]; s4 += d * d * d * d; }
         printf("%s%.10g", q ? "," : "", s4 / ntraj);
     }
-    printf("]}\n");
+    printf("]");
+    if (mom_wanted()) {           /* every species, merged-able central sums (include/ssa_moments.h) */
+        int MB = mom_batches();
+        Mom *mm = mom_new(MB * m.N);
+        for (long i = 0; i < ntraj; ++i)
+            for (int q = 0; q < m.N; ++q) mom_add(&mm[(size_t)(i % MB) * m.N + q], (double)X[(size_t)i * m.N + q]);
+        mom_print_b(stdout, mm, m.N, MB);
+        free(mm);
+    }
+    printf("}\n");
     return 0;
 }

@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../include/ssa_moments.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -117,11 +118,12 @@ typedef struct {
     double tau_sum_log;
     int64_t maxcount;
     double *xsum, *xsq;
+    Mom *mom;
     long long *fires, *fires_h1;   /* per reaction: all, and first half of [0, T] */
     long long pair_gross, pair_net, unpaired, hi_r[3], hi_a[3];   /* hi_*: events with all reactants (r) / all touched species (a) >= 10, 100, 1000 */
 } Stats;
 
-static void stats_init(Stats *s) { memset(s, 0, sizeof *s); s->fires = calloc(M, sizeof(long long)); s->fires_h1 = calloc(M, sizeof(long long)); s->xsum = calloc(N, sizeof(double)); s->xsq = calloc(N, sizeof(double)); }
+static void stats_init(Stats *s) { memset(s, 0, sizeof *s); s->fires = calloc(M, sizeof(long long)); s->fires_h1 = calloc(M, sizeof(long long)); s->xsum = calloc(N, sizeof(double)); s->xsq = calloc(N, sizeof(double)); s->mom = mom_new(N); }
 
 static double DELTA, EPS; static int WMIN;
 /* Reverse-pair analysis (K = 1 only): reactions grouped by net change; group g pairs with RG[g], the group with
@@ -263,7 +265,7 @@ static void run_ensemble(int K, double T, uint64_t seed, int nsamp, Stats *st) {
                 if (isinf(dt)) st->absorbed++;
                 done[k] = 1; live--; t[k] = T;
                 if (gcur) flush(gcur, st);
-                for (int i = 0; i < N; ++i) { st->xsum[i] += (double)xk[i]; st->xsq[i] += (double)xk[i] * (double)xk[i]; }
+                for (int i = 0; i < N; ++i) { st->xsum[i] += (double)xk[i]; st->xsq[i] += (double)xk[i] * (double)xk[i]; mom_add(&st->mom[i], (double)xk[i]); }
                 continue;
             }
             t[k] = tn;
@@ -329,6 +331,8 @@ int main(int argc, char **argv) {
     double w0 = omp_get_wtime();
 #endif
     Stats tot; stats_init(&tot);
+    int MB = mom_batches();
+    free(tot.mom); tot.mom = mom_new(MB * N);
     #pragma omp parallel for schedule(dynamic, 1)
     for (int e = 0; e < E; ++e) {
         Stats s; stats_init(&s);
@@ -345,8 +349,9 @@ int main(int argc, char **argv) {
             for (int b = 0; b < NB; ++b) tot.tau_hist[b] += s.tau_hist[b];
             for (int j = 0; j < M; ++j) { tot.fires[j] += s.fires[j]; tot.fires_h1[j] += s.fires_h1[j]; }
             for (int i = 0; i < N; ++i) { tot.xsum[i] += s.xsum[i]; tot.xsq[i] += s.xsq[i]; }
+            mom_merge_all(tot.mom + (size_t)(e % MB) * N, s.mom, N);
         }
-        free(s.fires); free(s.fires_h1); free(s.xsum); free(s.xsq);
+        free(s.mom); free(s.fires); free(s.fires_h1); free(s.xsum); free(s.xsq);
     }
     double wall = 0;
 #ifdef _OPENMP
@@ -410,6 +415,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < N; ++i) { double mm = tot.xsum[i] / n; printf("%s%.6g", i ? "," : "", tot.xsq[i] / n - mm * mm); }
         printf("]");
     }
+    if (mom_wanted()) mom_print_b(stdout, tot.mom, N, MB);
     printf("}\n");
     return 0;
 }

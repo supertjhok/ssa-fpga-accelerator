@@ -1,0 +1,120 @@
+"""The supervisor's pieces: exact moment merging, jackknife errors, the engines' moment output,
+scheduling and plan choice. Fast; the engine test needs stage1/c/lane_a.exe and study/netstat.exe."""
+import json
+import os
+import subprocess
+
+import numpy as np
+import pytest
+
+from ssafpga import Model, config
+from ssafpga import supervise as S
+from ssafpga.moments import Moments, compare, jackknife_se
+
+ROOT = config.ROOT
+DIMER = ROOT / "third_party" / "converted" / "tests" / "dimerisation.net"
+need_lane = pytest.mark.skipif(not config.lane_exe().exists(), reason="build stage1/c/lane_a.exe first")
+need_netstat = pytest.mark.skipif(not (ROOT / "study" / "netstat.exe").exists(), reason="build study/netstat.exe")
+
+
+def test_merge_is_exact():
+    rng = np.random.default_rng(3)
+    X = rng.gamma(2.0, 3.0, size=(30000, 4)) + 1e4          # offset: raw power sums would lose it all
+    parts = [Moments.from_samples(c) for c in np.array_split(X, 13)]
+    m, f = Moments.merge_all(parts), Moments.from_samples(X)
+    assert np.allclose(m.mean, f.mean, rtol=1e-14)
+    for k in ("M2", "M3", "M4"):
+        assert np.allclose(getattr(m, k), getattr(f, k), rtol=1e-8)
+    assert m.merge(Moments.empty(4)).n == m.n
+
+
+def test_jackknife_is_calibrated():
+    rng = np.random.default_rng(11)
+    est, jk = {s: [] for s in ("var", "exkurt")}, {s: [] for s in ("var", "exkurt")}
+    for _ in range(150):
+        ch = [Moments.from_samples(c) for c in np.array_split(rng.gamma(2, 3, size=(8000, 1)), 24)]
+        m, se = Moments.merge_all(ch), jackknife_se(ch)
+        for s in est:
+            est[s].append(m.stat(s)[0])
+            jk[s].append(se[s][0] ** 2)
+    for s in est:
+        assert 0.8 < np.sqrt(np.mean(jk[s])) / np.std(est[s], ddof=1) < 1.25
+
+
+@need_lane
+def test_c_moments_match_trajectories():
+    from ssafpga.simulate import _run
+    m = Model.load(DIMER)
+    os.environ["SSA_MOMENTS"], os.environ["SSA_MOMENT_BATCHES"] = "1", "5"
+    out, _ = _run(m, 10.0, 2000, 3, 0, 4, "moments", 17)
+    d = json.loads(out.strip().splitlines()[-1])
+    traj, _ = _run(m, 10.0, 2000, 3, 0, 4, "traj", 17)
+    X = np.array([[int(v) for v in l.split()[9:]] for l in traj.splitlines() if l.strip()])
+    c, p = Moments.from_json(d["mom"]), Moments.from_samples(X)
+    for k in ("mean", "M2", "M3", "M4"):
+        assert np.allclose(getattr(c, k), getattr(p, k), rtol=1e-10, atol=1e-9)
+    b = [Moments.from_json(q) for q in d["mom_b"]]
+    assert len(b) == 5 and sum(q.n for q in b) == 2000
+    assert np.allclose(Moments.merge_all(b).M4, c.M4, rtol=1e-10)
+    del os.environ["SSA_MOMENT_BATCHES"]
+
+
+@need_lane
+@need_netstat
+def test_two_exact_engines_agree():
+    from ssafpga import engines as E
+    p = E.Problem(Model.load(DIMER), 10.0)
+    a = E.LaneC().run(p, 20000, 1, first=0, threads=8).parts
+    b = E.RssaCpu().run(p, 20000, 2, threads=8).parts
+    c = compare(a, b)
+    assert all(c[s]["max_abs_z"] < 4.5 for s in c)
+
+
+def _rates(**tps):
+    dev = dict(lane_c="cpu", rssa_cpu="cpu", hybrid_cpu="cpu", tauleap_cpu="cpu", dm_gpu="gpu", board="board")
+    fixed = dict(dm_gpu=0.6, board=15.0)
+    return {k: S.Rate(k, dev[k], v, fixed.get(k, 0.05), 1000.0, "test") for k, v in tps.items()}
+
+
+def test_schedule_finishes_together():
+    r = list(_rates(rssa_cpu=1000.0, dm_gpu=4000.0).values())
+    T, sh = S._schedule(r, 100000)
+    assert abs(sum(sh.values()) - 1) < 1e-9
+    assert abs(1000 * (T - 0.05) + 4000 * (T - 0.6) - 100000) < 1e-6
+    T1, sh1 = S._schedule(list(_rates(rssa_cpu=1000.0, board=1e6).values()), 100)   # board's fixed cost too big
+    assert list(sh1) == ["rssa_cpu"] and abs(sh1["rssa_cpu"] - 1) < 1e-12
+
+
+def test_plan_respects_accuracy_and_weight():
+    prof = dict(key="test-no-log")
+    rates = _rates(rssa_cpu=100.0, hybrid_cpu=5000.0, dm_gpu=400.0)
+    exact_only = S.plan(prof, rates, S.Preferences(accuracy=0.0, weight=0.0), 10000)
+    assert all(p.approx is None for p in exact_only)
+    loose = S.plan(prof, rates, S.Preferences(accuracy=0.2, weight=0.0), 10000)
+    assert loose[0].approx == "hybrid_cpu"                       # 50x faster wins on speed
+    tight = S.plan(prof, rates, S.Preferences(accuracy=0.04, weight=0.0), 10000)
+    assert all(p.approx is None for p in tight)                  # its prior bias (var 0.05) is over the limit
+    fast = S.plan(prof, rates, S.Preferences(accuracy=0.0, weight=0.0), 10000)[0]
+    frugal = S.plan(prof, rates, S.Preferences(accuracy=0.0, weight=1.0), 10000)[0]
+    assert fast.time_s <= frugal.time_s and frugal.energy_j <= fast.energy_j
+    assert len(fast.engines) >= len(frugal.engines)              # splitting buys time with energy
+    late = S.plan(prof, rates, S.Preferences(accuracy=0.0, deadline_s=1e-3), 10000)
+    assert not late[0].feasible                                  # reported, not refused
+
+
+def test_n_from_precision():
+    prof = dict(pilot_exkurt_p90=0.5)
+    assert S._n_for(S.Preferences(precision=0.05, order=4), prof) == 9600
+    assert S._n_for(S.Preferences(precision=0.05, order=2), prof) == 1000    # (2 + 0.5) / 0.05^2
+    assert S._n_for(S.Preferences(n=123), prof) == 123
+
+
+def test_regroup_keeps_the_ensemble():
+    from ssafpga.moments import regroup
+    rng = np.random.default_rng(5)
+    X = rng.poisson(50, size=(3000, 2)).astype(float)
+    tiny = [Moments.from_samples(X[i:i + 1]) for i in range(3000)]       # one trajectory per part
+    g = regroup(tiny, 32)
+    assert 28 <= len(g) <= 33 and sum(q.n for q in g) == 3000
+    assert np.allclose(Moments.merge_all(g).M4, Moments.from_samples(X).M4, rtol=1e-9)
+    assert all(q.M2.min() > 0 for q in g)

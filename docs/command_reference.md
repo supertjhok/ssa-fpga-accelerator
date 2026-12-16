@@ -121,6 +121,32 @@ exit status is 0 on PASS.
 | `--timeout S` | 1800 | give up waiting for the ARM after S seconds |
 | `--json FILE` | | write the run's numbers (events, board time, power) as JSON |
 
+`stage3/run_board.py --no-check` skips the C-model comparison (production runs; the supervisor uses
+it). Either way the decoded trajectories go to `$SSA_ARM_WORK/run/board_traj.txt`.
+
+### `ssafpga supervise MODEL T`
+
+Plans and runs an ensemble across the board, the GPU and the CPU, for your accuracy and speed/energy
+preferences, then reports the first four moments of every species with standard errors, the plan, and
+predicted and measured time and energy. Design: [supervisor_scope.md](supervisor_scope.md).
+
+| Option | Default | |
+|---|---|---|
+| `--accuracy A` | 0 (exact only) | tolerated bias per moment: the mean in standard deviations, the variance relative, skewness and excess kurtosis absolute. Approximate methods are considered only when A > 0, and are checked against exact trajectories |
+| `--weight W` | 0.5 | 0 = fastest, 1 = least energy |
+| `--order K` | 4 | moments 1..K (mean, variance, skewness, excess kurtosis) |
+| `-n N` | from `--precision`, else 10000 | trajectories |
+| `--precision P` | accuracy / 2 | target standard error, in the units of `--accuracy` |
+| `--deadline S`, `--energy J` | | hard limits |
+| `--energy-basis` | marginal | `gross` also charges the idle power of every device used |
+| `--no-cpu`, `--no-gpu`, `--no-board` | | keep a device out of the plan |
+| `--no-fallback` | | keep approximate results whose bias check fails (default: replace them with exact ones) |
+| `--plan-only` | | analyse and plan, run nothing |
+| `--seed`, `--threads`, `--top`, `--json FILE` | 1, 20, 20 | |
+
+Measured rates and bias checks are appended to `logs/supervisor_runs.jsonl` and replace the pilots
+and tables for the same model and T next time.
+
 ## 2. Stage scripts
 
 ### Models and compiler
@@ -211,3 +237,5 @@ The program needs the OpenMP runtime DLL from `$SSA_MINGW_BIN` on PATH.
 | `SSA_ARM_WORK` | `C:/temp/ssa_arm` | `stage3/arm/mk_ssarun.py`, `stage3/run_board.py` |
 | `SSA_SLOW` | unset | `compiler/tests`: set it to include the four large networks (about 20 min) |
 | `SSA_BD_ONLY` | unset | `build_image.tcl`: stop after the block design |
+| `SSA_MOMENTS` | unset | every engine (`lane_a.exe`, `study/*.exe`, `ssa_dm*.exe`): print the merge-ready central sums n, mean, M2, M3, M4 (`include/ssa_moments.h`) |
+| `SSA_MOMENT_BATCHES` | 1 | with `SSA_MOMENTS`: also print them for B batches (trajectory k in batch k mod B), the supervisor's jackknife groups |

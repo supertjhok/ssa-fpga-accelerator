@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../include/ssa_moments.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -173,11 +174,14 @@ int main(int argc, char **argv) {
     int steps = (int)ceil(T / DT - 1e-9);
     double *sum = calloc((size_t)V * N, sizeof(double)), *sq = calloc((size_t)V * N, sizeof(double));
     Cnt tot = {0};
+    int MB = mom_batches();
+    Mom *mom = mom_new(MB * V * N);
     #pragma omp parallel
     {
         int64_t *x = malloc(sizeof(int64_t) * V * N), *mv = malloc(sizeof(int64_t) * V * N);
         double *a = malloc(sizeof(double) * M), *ls = calloc((size_t)V * N, sizeof(double)), *lq = calloc((size_t)V * N, sizeof(double));
         Cnt c = {0};
+        Mom *lm = mom_new(MB * V * N);
         #pragma omp for schedule(dynamic, 4)
         for (int k = 0; k < K; ++k) {
             Rng g; seed_rng(&g, seed * 1000003ull + (uint64_t)k);
@@ -188,14 +192,15 @@ int main(int argc, char **argv) {
                 for (int v = 0; v < V; ++v) react(x, v, h, &g, a, &c);
                 diffuse(x, mv, h / 2, &g, &c);
             }
-            for (int q = 0; q < V * N; ++q) { ls[q] += (double)x[q]; lq[q] += (double)x[q] * (double)x[q]; }
+            for (int q = 0; q < V * N; ++q) { ls[q] += (double)x[q]; lq[q] += (double)x[q] * (double)x[q]; mom_add(&lm[(size_t)(k % MB) * V * N + q], (double)x[q]); }
         }
         #pragma omp critical
         {
             for (int q = 0; q < V * N; ++q) { sum[q] += ls[q]; sq[q] += lq[q]; }
+            mom_merge_all(mom, lm, MB * V * N);
             tot.rx_events += c.rx_events; tot.hops += c.hops; tot.draws += c.draws;
         }
-        free(x); free(mv); free(a); free(ls); free(lq);
+        free(x); free(mv); free(a); free(ls); free(lq); free(lm);
     }
     double wall = 0;
 #ifdef _OPENMP
@@ -207,6 +212,8 @@ int main(int argc, char **argv) {
     for (int q = 0; q < V * N; ++q) printf("%s%.8g", q ? "," : "", sum[q] / K);
     printf("],\"var\":[");
     for (int q = 0; q < V * N; ++q) { double m = sum[q] / K; printf("%s%.8g", q ? "," : "", sq[q] / K - m * m); }
-    printf("]}\n");
+    printf("]");
+    if (mom_wanted()) mom_print_b(stdout, mom, V * N, MB);
+    printf("}\n");
     return 0;
 }

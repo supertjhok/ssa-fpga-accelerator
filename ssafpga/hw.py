@@ -96,7 +96,7 @@ def check_top(lanes, size: tuple[int, int], n_lanes: int | None = None, refill: 
 def run_board(lanes, size: tuple[int, int], n_lanes: int, image: str | Path | None = None,
               program: bool = False, refill: int = 0, dma: int | None = None, hash_only: bool = False,
               power: float | None = None, pl_reset: bool = False, timeout: float | None = None,
-              json_out: str | Path | None = None, echo: bool = True) -> CheckResult:
+              json_out: str | Path | None = None, echo: bool = True, no_check: bool = False) -> CheckResult:
     """Run on the ZC706 and check against the C copy (stage3/run_board.py). image defaults to
     stage3/build/img_<n_lanes>x<M>x<N>; program=True loads its bitstream first (after a Zynq reset)."""
     image = Path(image) if image else ROOT / "stage3" / "build" / f"img_{n_lanes}x{size[0]}x{size[1]}"
@@ -112,6 +112,8 @@ def run_board(lanes, size: tuple[int, int], n_lanes: int, image: str | Path | No
         args += ["--dma", str(dma)]
     if hash_only:
         args.append("--hash")
+    if no_check:
+        args.append("--no-check")
     if power is not None:
         args += ["--power", f"{power:g}"]
     if timeout:

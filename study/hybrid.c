@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../include/ssa_moments.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -310,21 +311,25 @@ int main(int argc, char **argv) {
     double w0 = omp_get_wtime();
 #endif
     double *sum = calloc(N, sizeof(double)), *sq = calloc(N, sizeof(double));
+    int MB = mom_batches();
+    Mom *mom = mom_new(MB * N);
     Cnt tot = {0};
     #pragma omp parallel
     {
         Work w; work_init(&w);
         double *ls = calloc(N, sizeof(double)), *lq = calloc(N, sizeof(double));
+        Mom *lm = mom_new(MB * N);
         Cnt c = {0};
         #pragma omp for schedule(dynamic, 1)
         for (int k = 0; k < K; ++k) {
             Rng g; seed_rng(&g, seed * 1000003ull + (uint64_t)k);
             run_traj(T, &g, &w, &c);
-            for (int i = 0; i < N; ++i) { ls[i] += w.x[i]; lq[i] += w.x[i] * w.x[i]; }
+            for (int i = 0; i < N; ++i) { ls[i] += w.x[i]; lq[i] += w.x[i] * w.x[i]; mom_add(&lm[(size_t)(k % MB) * N + i], w.x[i]); }
         }
         #pragma omp critical
         {
             for (int i = 0; i < N; ++i) { sum[i] += ls[i]; sq[i] += lq[i]; }
+            mom_merge_all(mom, lm, MB * N);
             tot.slow_events += c.slow_events; tot.cand += c.cand; tot.steps += c.steps; tot.fast_evals += c.fast_evals;
             tot.gauss += c.gauss; tot.exits += c.exits; tot.parts += c.parts; tot.nfast_sum += c.nfast_sum; tot.negclamp += c.negclamp;
             tot.rebuilds += c.rebuilds; tot.divisions += c.divisions; tot.windows += c.windows;
@@ -344,6 +349,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < N; ++i) printf("%s%.8g", i ? "," : "", sum[i] / K);
     printf("],\"var\":[");
     for (int i = 0; i < N; ++i) { double m = sum[i] / K; printf("%s%.8g", i ? "," : "", sq[i] / K - m * m); }
-    printf("]}\n");
+    printf("]");
+    if (mom_wanted()) mom_print_b(stdout, mom, N, MB);
+    printf("}\n");
     return 0;
 }

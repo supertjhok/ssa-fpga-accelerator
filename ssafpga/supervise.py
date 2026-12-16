@@ -1,0 +1,671 @@
+"""The supervisor (docs/supervisor_scope.md, phase S0): take a model and a question, analyse the
+model, choose methods and engines (board, GPU, CPU) for the user's preferences, farm the
+trajectories out, merge the moments, check any approximation against exact trajectories, and
+report what ran where with predicted and measured time and energy.
+
+Preferences (decided 2026-12-16):
+- accuracy: the tolerated bias, in standardized units, of every requested moment: the mean in
+  standard deviations, the variance relative, skewness and excess kurtosis absolute. 0 = exact only.
+- weight w in [0, 1]: 0 = fastest, 1 = least energy; plans are scored by
+  (1 - w) ln(T / T_best) + w ln(E / E_best).
+- order: moments 1..order (mean, variance, skewness, excess kurtosis); default 4.
+- n trajectories, or precision: the target standard error in the same units as accuracy.
+- optional deadline (s) and energy budget (J): hard limits.
+One ensemble may be split across several engines at once (allowed, 2026-12-16).
+
+    from ssafpga import Model, supervise
+    r = supervise.run(Model.load("model.net"), T=10, prefs=supervise.Preferences(accuracy=0.05, weight=0.5))
+    print(r.report())
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import subprocess
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from itertools import combinations
+from pathlib import Path
+
+import numpy as np
+
+from . import config
+from . import engines as E
+from .moments import STATS, Moments, jackknife_se, regroup, scale, standardized_bias
+
+LOG = config.ROOT / "logs" / "supervisor_runs.jsonl"
+
+# ---- cost and bias tables (seeds; measured values replace them, see _learned) ----------------
+# Power, W: (marginal while busy, idle of the device). Estimates from stage 0 (RAPL, NVML: net
+# nJ/event x events/s) and stage 3 (UCD PL rails); the board's idle is the FDFD_PE estimate for the
+# whole board, which has no meter on its 12 V input; "board" busy includes ~5 W of host-side xsdb.
+POWER = {"cpu": (60.0, 40.0), "gpu": (75.0, 12.0), "board": (9.0, 17.0)}
+# GPU direct method, float32, full occupancy: reactions -> events/s (stage 0, RTX 4060 Ti)
+GPU_RATE = [(16, 2.14e9), (18, 1.81e9), (288, 2.13e8), (3749, 4.59e6)]
+# Board, Design A: lane size -> events/s with every lane busy (stage 3); records drain at 2.8e6/s
+BOARD_RATE = {(16, 16): 1.99e9, (24, 16): 1.40e9, (32, 16): 1.00e9}
+BOARD_DRAIN = 2.8e6
+# Prior bias of the approximate engines, standardized units (study/hybrid.md, approximation_methods.md,
+# spatial.md: provisional). A bias check measures it on every run and the log keeps the result.
+BIAS_PRIOR = {"hybrid_cpu": dict(mean=0.03, var=0.05, skew=0.05, exkurt=0.10),
+              "tauleap_cpu": dict(mean=0.03, var=0.06, skew=0.10, exkurt=0.20),
+              "split_cpu": dict(mean=0.03, var=0.05, skew=0.05, exkurt=0.10)}
+SE_FACTOR = dict(mean=1.0, var=2.0, skew=6.0, exkurt=24.0)    # n * SE^2 for a normal distribution
+
+
+@dataclass
+class Preferences:
+    accuracy: float = 0.0
+    weight: float = 0.5
+    order: int = 4
+    n: int | None = None
+    precision: float | None = None
+    deadline_s: float | None = None
+    energy_j: float | None = None
+    energy_basis: str = "marginal"         # or "gross": add the idle power of every device used
+    devices: tuple = ("cpu", "gpu", "board")
+    threads: int = 20
+    pilot_s: float = 3.0                   # time budget per pilot
+    fallback_exact: bool = True            # rerun exactly if the bias check fails ...
+    fallback_max: float = 5.0              # ... unless that would take more than this x the plan's time
+
+    @property
+    def stats(self) -> list[str]:
+        return list(STATS[:max(1, min(4, self.order))])
+
+
+@dataclass
+class Rate:
+    engine: str
+    device: str
+    traj_per_s: float
+    fixed_s: float
+    events_per_traj: float | None
+    source: str                            # pilot / table / log
+
+
+@dataclass
+class Plan:
+    engines: list[str]
+    approx: str | None                     # the approximate engine, if any
+    check: str | None                      # exact engine run after, as the bias check (None: in-plan)
+    n: int
+    n_check: int
+    time_s: float
+    energy_j: float
+    bias: dict
+    shares: dict
+    score: float = 0.0
+    feasible: bool = True
+    why: str = ""
+
+    def label(self) -> str:
+        s = " + ".join(self.engines)
+        if self.check:
+            s += f", then check on {self.check}"
+        return s
+
+
+@dataclass
+class Result:
+    problem: str
+    T: float
+    prefs: dict
+    plan: Plan
+    alternatives: list[Plan]
+    species: list[str]
+    stats: dict                            # name -> array
+    se: dict
+    n: int
+    chunks: list[dict]
+    wall_s: float
+    energy: dict
+    bias_check: dict | None
+    profile: dict
+    notes: list[str] = field(default_factory=list)
+
+    def report(self, top: int = 12) -> str:
+        L = [f"{self.problem}, T = {self.T:g}: {self.n} trajectories in {self.wall_s:.1f} s",
+             f"plan: {self.plan.label()}  (predicted {self.plan.time_s:.1f} s, {self.plan.energy_j:.0f} J)"]
+        mix = {}
+        for c in self.chunks:
+            mix[c["engine"]] = mix.get(c["engine"], 0) + c["n"]
+        L.append("work: " + ", ".join(f"{k} {v} ({100 * v / max(1, self.n):.0f}%)" for k, v in mix.items()))
+        e = self.energy
+        parts = []
+        for dev in ("cpu", "gpu"):
+            if f"{dev}_gross_J" in e:
+                parts.append(f"{dev} {e[dev + '_gross_J']:.0f} J gross / {e[dev + '_net_J']:.0f} J net "
+                             f"(idle {e[dev + '_idle_W'] or 0:.0f} W)")
+        if "board_predicted_J" in e:
+            parts.append(f"board ~{e['board_predicted_J']:.0f} J (predicted: no meter)")
+        L.append("energy, measured: " + "; ".join(parts) if parts else "energy: not measured")
+        if self.bias_check:
+            b = self.bias_check
+            L.append(f"bias check ({b['exact_n']} exact vs {b['approx_n']} {b['engine']}): "
+                     f"{'PASS' if b['pass'] else 'FAIL'} on {b['tested_species']} species "
+                     f"({b['untested_rare_species']} too rare to test); worst " +
+                     ", ".join(f"{s} {b['worst'][s]:.3g}" for s in b["worst"]) +
+                     f" (limit {b['limit']:g})")
+            weak = [f"{s} {d:.2g}" for s, d in b["detectable"].items() if d > b["limit"]]
+            if weak:
+                L.append("  the check cannot resolve biases at the limit for: " + ", ".join(weak)
+                         + " (smallest detectable, standardized; more exact trajectories would)")
+        for n in self.notes:
+            L.append("note: " + n)
+        sts = list(self.stats)
+        w = max(8, max(len(s) for s in self.species[:top]))
+        L.append(f"{'species':<{w}}  " + "  ".join(f"{s:>18}" for s in sts))
+        for i, sp in enumerate(self.species[:top]):
+            L.append(f"{sp:<{w}}  " + "  ".join(f"{self.stats[s][i]:>10.5g} ±{self.se[s][i]:<7.2g}" for s in sts))
+        if len(self.species) > top:
+            L.append(f"... {len(self.species) - top} more species")
+        return "\n".join(L)
+
+    def to_json(self) -> dict:
+        d = dict(problem=self.problem, T=self.T, prefs=self.prefs, n=self.n, wall_s=self.wall_s,
+                 plan=asdict(self.plan), alternatives=[asdict(p) for p in self.alternatives],
+                 species=self.species, stats={k: np.asarray(v).tolist() for k, v in self.stats.items()},
+                 se={k: np.asarray(v).tolist() for k, v in self.se.items()}, chunks=self.chunks,
+                 energy=self.energy, bias_check=self.bias_check, profile=self.profile, notes=self.notes)
+        return d
+
+
+# ---- helpers ----------------------------------------------------------------------------------
+def _key(p: E.Problem) -> str:
+    from run_netstat import export
+    return hashlib.sha1((export(p.model) + f"|T={p.T:g}").encode()).hexdigest()[:16]
+
+
+def _learned(key: str) -> dict:
+    """The latest measured rate and bias per engine for this problem, from the log."""
+    out = {}
+    if not LOG.exists():
+        return out
+    for line in LOG.read_text().splitlines():
+        try:
+            d = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if d.get("key") != key:
+            continue
+        for eng, r in d.get("rates", {}).items():
+            out.setdefault(eng, {})["rate"] = r
+        bc = d.get("bias_check")
+        if bc and "worst_significant" in bc:        # checks made before the current rules are ignored
+            out.setdefault(bc["engine"], {})["bias"] = bc["worst_significant"]
+    return out
+
+
+def _gpu_rate(M: int) -> float:
+    xs = np.log([m for m, _ in GPU_RATE])
+    ys = np.log([r for _, r in GPU_RATE])
+    return float(np.exp(np.interp(math.log(max(M, 1)), xs, ys)))
+
+
+def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | None) -> tuple[Rate, list]:
+    """Time the engine on growing ensembles until a run takes >= 0.4 s or the budget is spent."""
+    n = prefs.threads
+    if ev_hint and eng.device == "cpu":
+        # one trajectory per thread at ~5e6 events/s per thread: skip if even that is too long
+        if ev_hint / 5e6 > prefs.pilot_s:
+            return None, []
+    spent, chunks = 0.0, []
+    seed = 7_000_001
+    while True:
+        left = prefs.pilot_s - spent
+        if left <= 0.05:
+            break
+        try:                                    # pilot moments are not reused
+            c = eng.run(p, n, seed, first=0, threads=prefs.threads, timeout=max(left, 0.5))
+        except subprocess.TimeoutExpired:
+            if not chunks:
+                return None, []                 # not even `threads` trajectories within the budget
+            break
+        chunks.append(c)
+        spent += c.wall_s
+        if c.wall_s >= 0.4 or spent + 2.2 * c.wall_s > prefs.pilot_s:
+            break
+        n *= 2
+        seed += 1
+    c = chunks[-1]
+    rate = c.n / max(c.wall_s - eng.fixed_s, 0.2 * c.wall_s)
+    ev = c.work / c.n if eng.exact else None
+    return Rate(eng.name, eng.device, rate, eng.fixed_s, ev, "pilot"), chunks
+
+
+# ---- analysis ---------------------------------------------------------------------------------
+def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[dict, dict, dict]:
+    """Structure, eligibility, pilots and rates. Returns (profile, rates, pilot moments)."""
+    key = _key(p)
+    learned = _learned(key)
+    prof = dict(name=p.name, M=p.M, N=p.N, max_order=p.max_order, lane_size=p.lane_size, key=key,
+                lattice=None, eligible={}, excluded={})
+    if p.lattice is not None:
+        V = int(np.prod(p.lattice.shape))
+        prof["lattice"] = dict(shape=list(p.lattice.shape), voxels=V)
+    for eng in engines:
+        why = eng.eligible(p)
+        if eng.device not in prefs.devices:
+            why = why or f"device {eng.device} not allowed"
+        if not eng.exact and prefs.accuracy <= 0:
+            why = why or "approximate, and only exact results were asked for"
+        if why:
+            prof["excluded"][eng.name] = why
+        else:
+            prof["eligible"][eng.name] = eng.method
+    elig = {e.name: e for e in engines if e.name in prof["eligible"]}
+
+    # events per trajectory: MFK if cheap (it also says how far apart scales are), then an exact pilot
+    ev_hint = None
+    if p.N <= 400 and p.max_order <= 2:
+        try:
+            from mfk import MFK
+            r = MFK(p.model).solve(p.T, mode="full" if p.N <= 150 else "diag")
+            if r["success"]:
+                ev_hint = r["events"]
+                prof["mfk_events_per_traj"] = ev_hint
+        except Exception as ex:                       # MFK is advisory
+            prof["mfk_error"] = str(ex)[:200]
+    rates, pilot_moms = {}, {}
+    exact_cpu = [n for n in ("lane_c", "rssa_cpu") if n in elig]
+    for name in list(elig):
+        eng = elig[name]
+        lr = learned.get(name, {}).get("rate")
+        if lr:
+            rates[name] = Rate(name, eng.device, lr["traj_per_s"], eng.fixed_s, lr.get("events_per_traj"), "log")
+            continue
+        if eng.device == "cpu":
+            r, ch = _pilot(eng, p, prefs, ev_hint)
+            if r is None and name == "rssa_cpu":
+                # never refuse a model: the exact CPU engine stays, costed from MFK events (or a guess)
+                tps = prefs.threads * 3e6 / ev_hint if ev_hint else prefs.threads / 600.0
+                r = Rate(name, "cpu", tps, eng.fixed_s, ev_hint, "estimate (pilot over budget)")
+            if r is None:
+                prof["excluded"][name] = "its pilot did not finish one trajectory per thread within the budget"
+                del elig[name]
+                continue
+            rates[name] = r
+            pilot_moms[name] = [q for c in ch for q in c.parts]
+    ev = next((rates[n].events_per_traj for n in exact_cpu if n in rates and rates[n].events_per_traj), ev_hint)
+    prof["events_per_traj"] = ev
+    if "dm_gpu" in elig and "dm_gpu" not in rates:
+        if ev:
+            rates["dm_gpu"] = Rate("dm_gpu", "gpu", _gpu_rate(p.M) / ev, E.DmGpu.fixed_s, ev, "table")
+        else:
+            prof["excluded"]["dm_gpu"] = "no events-per-trajectory estimate to cost it"
+    if "board" in elig and "board" not in rates:
+        if ev:
+            tps = 1.0 / (1.0 / min(BOARD_RATE[p.lane_size] / ev, BOARD_DRAIN) + E.Board.readback_s)
+            fixed = E.Board.fixed_s + (E.Board.program_s if E.Board.loaded != p.lane_size else 0.0)
+            rates["board"] = Rate("board", "board", tps, fixed, ev, "table + measured JTAG overheads")
+        else:
+            prof["excluded"]["board"] = "no events-per-trajectory estimate to cost it"
+    # kurtosis, for sizing n from a precision target
+    if pilot_moms:
+        allm = Moments.merge_all([q for v in pilot_moms.values() for q in v])
+        live = allm.var > 0
+        prof["pilot_max_exkurt"] = float(np.max(allm.exkurt[live])) if live.any() else 0.0
+        prof["pilot_exkurt_p90"] = float(np.quantile(allm.exkurt[live], 0.9)) if live.any() else 0.0
+        prof["pilot_trajectories"] = int(allm.n)
+    return prof, rates, pilot_moms
+
+
+# ---- planning ---------------------------------------------------------------------------------
+def _n_for(prefs: Preferences, prof: dict) -> int:
+    if prefs.n:
+        return int(prefs.n)
+    prec = prefs.precision or (prefs.accuracy / 2 if prefs.accuracy > 0 else None)
+    if not prec:
+        return 10000
+    f = dict(SE_FACTOR)                         # kurtosis: a robust high quantile, so one rare
+    f["var"] = 2.0 + min(20.0, max(0.0, prof.get("pilot_exkurt_p90", 0.0)))   # species does not set n
+    return int(math.ceil(max(f[s] for s in prefs.stats) / prec ** 2))
+
+
+def _bias_of(name: str, learned: dict) -> dict:
+    """The prior, raised wherever a bias check found a significant bias on this model."""
+    pr = BIAS_PRIOR.get(name, {s: 0.0 for s in STATS})
+    lb = learned.get(name, {}).get("bias") or {}
+    return {s: max(pr.get(s, 0.0), lb.get(s, 0.0)) for s in STATS}
+
+
+def _n_check(prefs: Preferences, n: int) -> int:
+    """Exact trajectories for the bias check: enough to resolve a mean bias at the accuracy limit (3 SE)."""
+    return int(min(n, max(1000, math.ceil((3 / max(prefs.accuracy, 1e-3)) ** 2))))
+
+
+def _schedule(rates: list[Rate], n: float) -> tuple[float, dict]:
+    """Finish time T with sum_i r_i (T - f_i)+ = n, and each engine's share."""
+    rs = sorted(rates, key=lambda r: r.fixed_s)
+    for k in range(len(rs), 0, -1):
+        act = rs[:k]
+        R = sum(r.traj_per_s for r in act)
+        T = (n + sum(r.traj_per_s * r.fixed_s for r in act)) / R
+        if T > act[-1].fixed_s:
+            return T, {r.engine: r.traj_per_s * (T - r.fixed_s) / n for r in act}
+    r = rs[0]
+    return r.fixed_s + n / r.traj_per_s, {r.engine: 1.0}
+
+
+def _energy(rates: list[Rate], shares: dict, n: float, T: float, prefs: Preferences) -> float:
+    J = 0.0
+    for r in rates:
+        busy_w, idle_w = POWER[r.device]
+        s = shares.get(r.engine, 0.0)
+        busy = s * n / r.traj_per_s
+        J += busy_w * (busy + (r.fixed_s if s > 0 else 0))
+        if prefs.energy_basis == "gross" and s > 0:
+            J += idle_w * T
+    return J
+
+
+def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
+    learned = _learned(prof["key"])
+    st = prefs.stats
+    exact = [r for r in rates.values() if r.engine in ("lane_c", "rssa_cpu", "dm_gpu", "board")]
+    approx = [r for r in rates.values() if r.engine in BIAS_PRIOR]
+    best_cpu_exact = max((r for r in exact if r.device == "cpu"), key=lambda r: r.traj_per_s, default=None)
+    others = [r for r in exact if r.device != "cpu"]
+    plans = []
+    # exact plans: any non-empty set of devices, one exact engine per device
+    pool = ([best_cpu_exact] if best_cpu_exact else []) + others
+    for k in range(1, len(pool) + 1):
+        for S in combinations(pool, k):
+            T, sh = _schedule(list(S), n)
+            plans.append(Plan([r.engine for r in S], None, None, n, 0, T, _energy(list(S), sh, n, T, prefs),
+                              {s: 0.0 for s in st}, sh))
+    # approximate plans: the approximate CPU engine, alone or with exact non-CPU engines (whose
+    # trajectories are then the bias check); alone, an exact check runs after it
+    for a in approx:
+        b = _bias_of(a.engine, learned)
+        if any(b.get(s, 1.0) > prefs.accuracy for s in st):
+            continue
+        for k in range(0, len(others) + 1):
+            for S in combinations(others, k):
+                grp = [a, *S]
+                T, sh = _schedule(grp, n)
+                Ej = _energy(grp, sh, n, T, prefs)
+                # the bias check needs n_check exact trajectories: from the exact engines in the plan,
+                # and any shortfall run after the plan on the fastest exact engine
+                n_check = _n_check(prefs, n)
+                check = None
+                n_in = sum(sh.get(r.engine, 0) for r in S) * n
+                if n_in < n_check:
+                    ex = max(S or exact, key=lambda r: r.traj_per_s, default=None)
+                    if ex is None:
+                        continue
+                    Tc, shc = _schedule([ex], n_check - n_in)
+                    T += Tc
+                    Ej += _energy([ex], shc, n_check - n_in, Tc, prefs)
+                    check = ex.engine
+                share_a = sh.get(a.engine, 0)
+                bias = {s: share_a * b.get(s, 0.0) for s in st}
+                plans.append(Plan([r.engine for r in grp], a.engine, check, n, n_check, T, Ej, bias, sh))
+    if not plans:
+        return []
+    for p in plans:
+        why = []
+        if prefs.deadline_s and p.time_s > prefs.deadline_s:
+            why.append("misses the deadline")
+        if prefs.energy_j and p.energy_j > prefs.energy_j:
+            why.append("over the energy budget")
+        p.feasible, p.why = not why, "; ".join(why)
+    feas = [p for p in plans if p.feasible] or plans
+    T0 = min(p.time_s for p in feas)
+    E0 = min(p.energy_j for p in feas)
+    w = min(1.0, max(0.0, prefs.weight))
+    for p in plans:
+        p.score = (1 - w) * math.log(p.time_s / T0) + w * math.log(max(p.energy_j, 1e-9) / E0)
+    return sorted(plans, key=lambda p: (not p.feasible, p.score))
+
+
+# ---- execution --------------------------------------------------------------------------------
+class _Meter:
+    """CPU package (RAPL) and GPU board (NVML) energy, with an idle baseline (stage0/energy.py)."""
+
+    def __init__(self, idle_s: float = 1.5):
+        self.m = {}
+        try:
+            from energy import Rapl
+            self.m["cpu"] = Rapl()
+        except Exception:
+            pass
+        try:
+            from energy import Nvml
+            self.m["gpu"] = Nvml()
+        except Exception:
+            pass
+        self.idle = {}
+        if self.m and idle_s > 0:
+            a = self._read()
+            time.sleep(idle_s)
+            b = self._read()
+            self.idle = {k: (b[k] - a[k]) / idle_s for k in a}
+
+    def _read(self) -> dict:
+        return {k: v.joules() for k, v in self.m.items()}
+
+    def start(self):
+        self.t0, self.e0 = time.perf_counter(), self._read()
+
+    def stop(self) -> dict:
+        wall = time.perf_counter() - self.t0
+        e1 = self._read()
+        out = {}
+        for k in e1:
+            g = e1[k] - self.e0[k]
+            out[f"{k}_gross_J"] = g
+            out[f"{k}_net_J"] = g - self.idle.get(k, 0.0) * wall
+            out[f"{k}_idle_W"] = self.idle.get(k)
+        return out
+
+
+def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferences, seed: int,
+             streams: dict, n: int, names: list[str]) -> list[E.Chunk]:
+    """Run n trajectories on the engines `names`, pulling chunks from a shared pool. streams["next"]
+    is the next unused xoroshiro stream of `seed` (lane_c, board); it is advanced in place."""
+    lock = threading.Lock()
+    state = dict(left=n, chunk_id=streams.get("chunk", 0))
+    out, errors = [], []
+    R = sum(rates[x].traj_per_s for x in names)
+
+    def worker(name):
+        eng, r = engines[name], rates[name]
+        while True:
+            with lock:
+                if state["left"] <= 0:
+                    return
+                want = r.traj_per_s * max(2.0, 5 * r.fixed_s)
+                if name == "dm_gpu":
+                    want = max(want, E.DmGpu.full_occupancy)
+                if name == "board":
+                    want = max(want, eng.streams(p))
+                # tail: take a proportional share of what is left, unless this engine would finish last
+                share = state["left"] * r.traj_per_s / R
+                if len(names) > 1 and r.fixed_s + min(want, state["left"]) / r.traj_per_s > 1.5 * (
+                        state["left"] / R + min(rates[x].fixed_s for x in names)) and share < want:
+                    want = share
+                    if want < (eng.streams(p) if name == "board" else 1) or r.fixed_s > state["left"] / R:
+                        return
+                k = int(max(1, min(want, state["left"])))
+                state["left"] -= k
+                first = None
+                if eng.uses_streams:
+                    first = streams["next"]
+                    streams["next"] += eng.streams(p) if name == "board" else k
+                cid = state["chunk_id"]
+                state["chunk_id"] += 1
+                streams["chunk"] = state["chunk_id"]
+            cseed = (seed * 1_000_003 + cid * 7919 + 1) % (1 << 62) if not eng.uses_streams else seed
+            try:
+                c = eng.run(p, k, cseed, first=first, threads=prefs.threads)
+            except Exception as ex:
+                with lock:
+                    state["left"] += k
+                    errors.append(f"{name}: {ex}"[:500])
+                return
+            with lock:
+                out.append(c)
+                if c.n > k:                     # the board rounds up to whole lanes
+                    state["left"] -= c.n - k
+
+    ths = [threading.Thread(target=worker, args=(x,)) for x in names]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
+    if state["left"] > 0:
+        survivors = [x for x in names if not any(e.startswith(x + ":") for e in errors)]
+        if not survivors:
+            raise RuntimeError("every engine failed: " + "; ".join(errors))
+        out += _execute(p, pl, rates, engines, prefs, seed, streams, state["left"], survivors)
+    for e in errors:
+        print("engine error:", e)
+    return out
+
+
+def _bias_check(approx: list[Moments], exact: list[Moments], prefs: Preferences, name: str) -> dict:
+    from scipy import stats as sst
+    approx, exact = regroup(approx), regroup(exact)
+    A, X = Moments.merge_all(approx), Moments.merge_all(exact)
+    sa, sx = jackknife_se(approx, prefs.stats), jackknife_se(exact, prefs.stats)
+    # test a species only where most batches on both sides vary: for rare species (a few non-zero
+    # trajectories in the whole check) the jackknife has nothing to work with and z means nothing
+    def varied(parts):
+        return np.mean([q.M2 > 0 for q in parts], axis=0) >= 0.75
+    live = (X.var > 0) & (A.var > 0) & varied(exact) & varied(approx)
+    rare = int(((X.var > 0) | (A.var > 0)).sum() - live.sum())
+    b = standardized_bias(A, X)
+    norm = scale(X)
+    groups = min(len(approx), len(exact))
+    tests = max(1, int(live.sum()) * len(prefs.stats))
+    thr = float(sst.t.ppf(1 - 0.01 / (2 * tests), max(groups - 1, 2)))
+    worst, upper, sig, fail = {}, {}, {}, []
+    for s in prefs.stats:
+        se = np.sqrt(sa[s] ** 2 + sx[s] ** 2) / norm[s]
+        z = np.where(live & (se > 0), b[s] / np.where(se > 0, se, 1), 0)
+        worst[s] = float(np.max(b[s][live])) if live.any() else 0.0
+        upper[s] = float(np.max((b[s] + 2 * se)[live])) if live.any() else 0.0
+        sig[s] = float(np.max(b[s][live & (z > thr)])) if (live & (z > thr)).any() else 0.0
+        bad = live & (z > thr) & (b[s] > prefs.accuracy)
+        if bad.any():
+            fail.append(s)
+    det = {s: float(3 * math.sqrt(SE_FACTOR[s] * (1 / X.n + 1 / A.n))) for s in prefs.stats}
+    return dict(engine=name, exact_n=int(X.n), approx_n=int(A.n), tested_species=int(live.sum()),
+                untested_rare_species=rare, worst=worst, worst_upper=upper, worst_significant=sig,
+                threshold_z=thr, failed=fail, limit=prefs.accuracy, detectable=det, **{"pass": not fail})
+
+
+def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | None = None, seed: int = 1,
+        plan_only: bool = False, allow_board: bool = True, verbose: bool = True) -> Result:
+    prefs = prefs or Preferences()
+    p = E.Problem(model, T, lattice)
+    engines = {c.name: c() if c is not E.Board else c(allow_board) for c in E.ALL}
+    say = print if verbose else (lambda *a, **k: None)
+    t_an = time.perf_counter()
+    prof, rates, pilot = analyze(p, prefs, list(engines.values()))
+    prof["analysis_s"] = time.perf_counter() - t_an
+    say(f"analysis {prof['analysis_s']:.1f} s: {p.M} reactions, {p.N} species; eligible "
+        + ", ".join(prof["eligible"]) + "; excluded " + "; ".join(f"{k} ({v})" for k, v in prof["excluded"].items()))
+    for r in rates.values():
+        say(f"  {r.engine:12s} {r.traj_per_s:12.4g} traj/s  fixed {r.fixed_s:5.2f} s  ({r.source})")
+    n = _n_for(prefs, prof)
+    plans = plan(prof, rates, prefs, n)
+    if not plans:
+        raise RuntimeError("no engine can run this problem: " + json.dumps(prof["excluded"]))
+    best = plans[0]
+    say(f"plan for n = {n}: {best.label()} -> {best.time_s:.1f} s, {best.energy_j:.0f} J"
+        + ("" if best.feasible else f" (no plan meets the limits: {best.why})"))
+    for q in plans[1:6]:
+        say(f"   alt: {q.label():45s} {q.time_s:9.1f} s {q.energy_j:9.0f} J  score {q.score:.3f}")
+    if plan_only:
+        return Result(p.name, T, asdict(prefs), best, plans[1:], p.species, {}, {}, 0, [], 0.0, {}, None, prof)
+    meter = _Meter()
+    meter.start()
+    t0 = time.perf_counter()
+    streams = dict(next=0, chunk=0)
+    chunks = _execute(p, best, rates, engines, prefs, seed, streams, n, best.engines)
+    bc, notes = None, []
+    exact_names = {"lane_c", "rssa_cpu", "dm_gpu", "board"}
+    if best.approx:
+        ap = [q for c in chunks if c.engine == best.approx for q in c.parts]
+        ex = [q for c in chunks if c.engine in exact_names for q in c.parts]
+        short = best.n_check - int(sum(q.n for q in ex))
+        if short > 0:
+            ck = best.check or max((x for x in exact_names if x in rates), key=lambda x: rates[x].traj_per_s)
+            chk = _execute(p, best, rates, engines, prefs, seed, streams, short, [ck])
+            ex += [q for c in chk for q in c.parts]
+            for c in chk:
+                c.info["role"] = "bias check"
+            chunks += chk
+        bc = _bias_check(ap, ex, prefs, best.approx)
+        ex_best = max((rates[x] for x in exact_names if x in rates), key=lambda r: r.traj_per_s, default=None)
+        t_fb = n / ex_best.traj_per_s if ex_best else float("inf")
+        if not bc["pass"] and prefs.fallback_exact and t_fb > prefs.fallback_max * best.time_s:
+            notes.append(f"bias check failed on {', '.join(bc['failed'])}; the exact fallback would take about "
+                         f"{t_fb:.0f} s (> {prefs.fallback_max:g} x the plan), so the APPROXIMATE results are "
+                         "kept: treat the failed statistics as unreliable")
+        elif not bc["pass"] and prefs.fallback_exact:
+            notes.append(f"bias check failed on {', '.join(bc['failed'])}: the approximate trajectories were "
+                         "dropped and replaced by exact ones")
+            kept = [c for c in chunks if c.engine in exact_names]
+            done = sum(c.n for c in kept)
+            ex_eng = [x for x in ("board", "dm_gpu", "lane_c", "rssa_cpu") if x in rates][:1] or ["rssa_cpu"]
+            if done < n:
+                kept += _execute(p, best, rates, engines, prefs, seed, streams, n - done, ex_eng)
+            chunks = kept
+    wall = time.perf_counter() - t0
+    energy = meter.stop()
+    used_board = any(c.engine == "board" for c in chunks)
+    if used_board:
+        busy = sum(c.wall_s for c in chunks if c.engine == "board")
+        energy["board_predicted_J"] = POWER["board"][0] * busy + (POWER["board"][1] * wall
+                                                                   if prefs.energy_basis == "gross" else 0)
+    parts = regroup([q for c in chunks for q in c.parts])
+    allm = Moments.merge_all(parts)
+    se = jackknife_se(parts, prefs.stats)
+    st = {s: allm.stat(s) for s in prefs.stats}
+    prec = prefs.precision or (prefs.accuracy / 2 if prefs.accuracy > 0 else None)
+    if prec:
+        sc, live = scale(allm), allm.var > 0
+        met = {s: float(np.mean((se[s] / sc[s])[live] <= prec)) if live.any() else 1.0 for s in prefs.stats}
+        prof["precision_met"] = met
+        short = [f"{s} {100 * (1 - v):.0f}%" for s, v in met.items() if v < 1]
+        if short:
+            notes.append(f"precision {prec:g} not reached for some species (share short: " + ", ".join(short)
+                         + "); usually rare species, whose higher moments need far more trajectories")
+    flags = {}
+    for c in chunks:
+        for k, v in c.info.get("flags", {}).items():
+            flags[k] = flags.get(k, 0) + v
+    if any(flags.values()):
+        notes.append("lane flags: " + json.dumps(flags))
+    cl = [dict(engine=c.engine, n=c.n, seed=c.seed, first=c.first, wall_s=round(c.wall_s, 3), work=c.work,
+               **({"role": c.info["role"]} if "role" in c.info else {})) for c in chunks]
+    res = Result(p.name, T, asdict(prefs), best, plans[1:], p.species, st, se, int(allm.n), cl, wall, energy, bc, prof,
+                 notes)
+    _log(prof, chunks, bc, best, wall, energy, n)
+    return res
+
+
+def _log(prof, chunks, bc, best, wall, energy, n):
+    rates = {}
+    for name in {c.engine for c in chunks}:
+        cs = [c for c in chunks if c.engine == name]
+        tot_n, tot_w = sum(c.n for c in cs), sum(c.wall_s for c in cs)
+        fx = getattr(E, {"lane_c": "LaneC", "rssa_cpu": "RssaCpu", "hybrid_cpu": "HybridCpu",
+                         "tauleap_cpu": "TauLeapCpu", "split_cpu": "SplitCpu", "dm_gpu": "DmGpu",
+                         "board": "Board"}[name]).fixed_s
+        busy = max(tot_w - fx * len(cs), 0.2 * tot_w)
+        ev = sum(c.work for c in cs) / tot_n if name in ("lane_c", "rssa_cpu", "dm_gpu", "board") else None
+        rates[name] = dict(traj_per_s=tot_n / busy, trajectories=tot_n, wall_s=tot_w, chunks=len(cs),
+                           events_per_traj=ev)
+    rec = dict(time=time.strftime("%Y-%m-%dT%H:%M:%S"), key=prof["key"], model=prof["name"], n=n, plan=best.label(),
+               predicted_s=best.time_s, predicted_J=best.energy_j, wall_s=wall, energy=energy, rates=rates,
+               bias_check=bc)
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a") as f:
+        f.write(json.dumps(rec, default=float) + "\n")
