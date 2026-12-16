@@ -71,6 +71,8 @@ class Preferences:
     pilot_s: float = 3.0                   # time budget per pilot
     fallback_exact: bool = True            # rerun exactly if the bias check fails ...
     fallback_max: float = 5.0              # ... unless that would take more than this x the plan's time
+    cpu_alternatives: bool = False         # list plans with every exact CPU engine, not only the fastest
+                                           # (to measure what the planner turned down)
 
     @property
     def stats(self) -> list[str]:
@@ -479,9 +481,13 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
     others = [r for r in exact if r.device != "cpu"]
     plans = []
     # exact plans: any non-empty set of devices, one exact engine per device
-    pool = ([best_cpu_exact] if best_cpu_exact else []) + others
+    cpus = [r for r in exact if r.device == "cpu"] if prefs.cpu_alternatives else \
+        ([best_cpu_exact] if best_cpu_exact else [])
+    pool = cpus + others
     for k in range(1, len(pool) + 1):
         for S in combinations(pool, k):
+            if sum(r.device == "cpu" for r in S) > 1:
+                continue                                    # one engine per device
             S = _shared(list(S), prefs)
             T, sh = _schedule(S, n)
             plans.append(Plan([r.engine for r in S], None, None, n, 0, T, _energy(S, sh, n, T, prefs),

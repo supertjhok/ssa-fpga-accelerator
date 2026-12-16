@@ -150,3 +150,15 @@ def test_schedule_charges_the_smallest_job():
     assert T_both >= 13.6 - 1e-9                  # so the planner keeps the GPU out at this n
     T_big, _ = S._schedule([cpu, gpu], 1_000_000)
     assert T_big < 1_000_000 / 800               # at large n the floor does not bind
+
+
+def test_cpu_alternatives_lists_every_exact_cpu_engine():
+    rates = {"rssa_cpu": S.Rate("rssa_cpu", "cpu", 700.0, 0.05, 1e5, "pilot"),
+             "jump_cpu": S.Rate("jump_cpu", "cpu", 600.0, 0.02, None, "pilot"),
+             "dm_gpu": S.Rate("dm_gpu", "gpu", 800.0, 0.6, 1e5, "table")}
+    prof = dict(key="test-cpu-alternatives", name="x")
+    labels = {q.label() for q in S.plan(prof, rates, S.Preferences(n=10000), 10000)}
+    assert "jump_cpu" not in labels and "rssa_cpu" in labels
+    alt = {q.label() for q in S.plan(prof, rates, S.Preferences(n=10000, cpu_alternatives=True), 10000)}
+    assert {"jump_cpu", "rssa_cpu", "dm_gpu"} <= alt
+    assert not any("rssa_cpu" in x and "jump_cpu" in x for x in alt)      # one engine per device
