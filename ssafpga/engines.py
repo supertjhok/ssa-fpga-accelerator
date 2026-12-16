@@ -261,8 +261,10 @@ class JumpCpu(Engine):
         import atexit
         if cls._proc is not None and cls._proc.poll() is None:
             return
+        log = config.ROOT / "logs" / "jump_server.log"          # Julia's warnings and errors, for diagnosis
+        log.parent.mkdir(parents=True, exist_ok=True)
         cls._proc = subprocess.Popen([str(cls.JULIA), f"--project={cls.PROJECT}", "-t", str(threads), str(cls.SERVER)],
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log.open("a"),
                                      text=True, bufsize=1)
         cls._lines = queue.Queue()
         cls._prepared = set()
