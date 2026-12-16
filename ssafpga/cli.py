@@ -112,7 +112,7 @@ def cmd_supervise(a) -> int:
     prefs = S.Preferences(accuracy=a.accuracy, weight=a.weight, order=a.order, n=a.n, precision=a.precision,
                           deadline_s=a.deadline, energy_j=a.energy, energy_basis=a.energy_basis,
                           devices=devices, threads=a.threads or 20, fallback_exact=not a.no_fallback)
-    r = S.run(_load(a), a.T, prefs, seed=a.seed, plan_only=a.plan_only)
+    r = S.run(_load(a), a.T, prefs, seed=a.seed, plan_only=a.plan_only, force=a.force)
     if a.plan_only:
         return 0
     print(r.report(top=a.top))
@@ -216,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument(f"--no-{d}", action="store_true", help=f"do not use the {d}")
     p.add_argument("--no-fallback", action="store_true", help="keep approximate results whose bias check fails")
     p.add_argument("--plan-only", action="store_true", help="analyse and plan, run nothing")
+    p.add_argument("--force", default=None, metavar="PLAN",
+                   help="run this plan (its label, e.g. 'rssa_cpu + dm_gpu') instead of the best one")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--threads", type=int)
     p.add_argument("--top", type=int, default=20, help="species shown (default 20)")

@@ -153,6 +153,9 @@ class Engine:
         """None if the engine can run p, else the reason it cannot."""
         return None
 
+    def prepare(self, p: Problem, threads: int = 20) -> None:
+        """One-time set-up for p before any timed run (compiling, starting a worker)."""
+
     def run(self, p: Problem, n: int, seed: int, first: int | None = None, threads: int = 20,
             timeout: float | None = None) -> Chunk:
         """timeout (s): kill the run and raise subprocess.TimeoutExpired (used by the pilots)."""
@@ -222,6 +225,110 @@ class RssaCpu(_StudyEngine):
 
     def _work(self, d, n):
         return float(d.get("slow_events_per_traj", 0)) * n
+
+
+class JumpCpu(Engine):
+    """Exact SSA with JumpProcesses.jl (Catalyst's benchmark setup; stage0/julia), the strongest
+    published CPU code on these models: SortingDirect up to 100 reactions, RSSACR above (stage 0's
+    best methods). A persistent Julia worker (jump_server.jl) is started once per session; prepare()
+    loads the model and compiles it, outside any timing."""
+    name, device, method, exact, uses_streams = "jump_cpu", "cpu", "JumpProcesses (exact)", True, False
+    fixed_s = 0.02
+    _proc = None
+    _lines = None
+    _prepared: set = set()
+    JULIA = Path(os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WindowsApps\julia.exe"))
+    PROJECT = config.ROOT / "stage0" / "julia"
+    SERVER = Path(__file__).with_name("jump_server.jl")
+
+    def eligible(self, p):
+        if p.lattice is not None:
+            return "lattices are expanded in memory; this engine reads a .net file"
+        path = getattr(p.model, "path", None)
+        if path is None or Path(path).suffix != ".net":
+            return "needs the model as a BioNetGen .net file"
+        if not self.JULIA.exists():
+            return "julia not found"
+        return None
+
+    def aggregator(self, p) -> str:
+        return "SortingDirect" if p.M <= 100 else "RSSACR"
+
+    @classmethod
+    def _start(cls, threads: int):
+        import queue
+        import threading
+        import atexit
+        if cls._proc is not None and cls._proc.poll() is None:
+            return
+        cls._proc = subprocess.Popen([str(cls.JULIA), f"--project={cls.PROJECT}", "-t", str(threads), str(cls.SERVER)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     text=True, bufsize=1)
+        cls._lines = queue.Queue()
+        cls._prepared = set()
+
+        def pump(f, q):
+            for line in f:
+                if line.startswith("@@"):
+                    q.put(line[2:])
+            q.put(None)
+        threading.Thread(target=pump, args=(cls._proc.stdout, cls._lines), daemon=True).start()
+        atexit.register(cls.stop)
+        cls._reply(600.0)                       # the "ready" line, after Catalyst has loaded
+
+    @classmethod
+    def stop(cls):
+        if cls._proc is not None and cls._proc.poll() is None:
+            try:
+                cls._proc.stdin.write('{"op": "quit"}\n')
+                cls._proc.stdin.flush()
+                cls._proc.wait(10)
+            except Exception:
+                cls._proc.kill()
+        cls._proc = None
+
+    @classmethod
+    def _reply(cls, timeout: float) -> dict:
+        import queue
+        try:
+            line = cls._lines.get(timeout=timeout)
+        except queue.Empty:
+            cls._proc.kill()
+            cls._proc = None
+            raise subprocess.TimeoutExpired("jump_server.jl", timeout)
+        if line is None:
+            cls._proc = None
+            raise RuntimeError("jump_server.jl exited")
+        return json.loads(line)
+
+    @classmethod
+    def _ask(cls, req: dict, timeout: float) -> dict:
+        cls._proc.stdin.write(json.dumps(req) + "\n")
+        cls._proc.stdin.flush()
+        return cls._reply(timeout)
+
+    def prepare(self, p, threads: int = 20):
+        self._start(threads)
+        key = (str(p.model.path), self.aggregator(p), p.T)
+        if key not in JumpCpu._prepared:
+            d = self._ask(dict(op="prepare", net=key[0], method=key[1], T=p.T), 900.0)
+            if not d.get("ok"):
+                raise RuntimeError("jump_server.jl: " + str(d.get("error"))[:500])
+            JumpCpu._prepared.add(key)
+
+    def run(self, p, n, seed, first=None, threads=20, timeout=None):
+        self.prepare(p, threads)
+        t0 = time.perf_counter()
+        d = self._ask(dict(op="run", net=str(p.model.path), method=self.aggregator(p), T=p.T, n=n, seed=seed,
+                           batches=BATCHES, threads=threads, deadline_s=timeout),
+                      (timeout or 86400.0) + 120.0)
+        if d.get("timeout"):
+            raise subprocess.TimeoutExpired("jump_server.jl", timeout)
+        if not d.get("ok"):
+            raise RuntimeError("jump_server.jl: " + str(d.get("error"))[:500])
+        parts = [q for q in (Moments.from_json(b) for b in d["mom_b"]) if q.n > 0]
+        return Chunk(self.name, n, seed, None, parts, 0.0, time.perf_counter() - t0,
+                     dict(sim_wall_s=d.get("sim_wall_s"), aggregator=self.aggregator(p)))
 
 
 class HybridCpu(_StudyEngine):
@@ -486,4 +593,4 @@ class Board(Engine):
         return 64 * self.lanes(p)
 
 
-ALL = [LaneC, RssaCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, Board]
+ALL = [LaneC, RssaCpu, JumpCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, Board]

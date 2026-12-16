@@ -334,6 +334,7 @@ real user.
   | split_cpu | operator splitting, k·dt 0.05 | approximate; lattices only |
   | dm_gpu | CUDA direct method, float32 | |
   | board | Design A via `run_board.py --no-check` | |
+  | jump_cpu | JumpProcesses.jl: SortingDirect up to 100 reactions, RSSACR above (added 2026-12-16) | a persistent Julia worker ([ssafpga/jump_server.jl](../ssafpga/jump_server.jl)) started once per session; loading and compiling (25–80 s) happen in `prepare`, outside the pilot |
 
   - `--no-check` is new. It skips the C-copy comparison for production runs and writes the decoded trajectories.
   - Streams: lane_c and the board draw disjoint xoroshiro stream ranges of one seed, from a shared counter. The other
@@ -483,3 +484,28 @@ causes, each fixed and measured:
 
 The log now also learns each engine's per-call cost when a run has chunks of different sizes
 (a fit of wall = fixed + n / rate). It stores a CPU engine's rate scaled to all the threads.
+
+#### The strongest CPU code as an engine (2026-12-16)
+
+The exact CPU engine was our RSSA (study/hybrid.c, θ = 0), which is 2× slower than JumpProcesses'
+RSSACR on fceri_gamma2. A planner that beats a weak CPU baseline proves little, so JumpProcesses is
+now an engine (`jump_cpu`); the planner uses whichever exact CPU engine its pilot finds faster.
+
+| Model, T | rssa_cpu | jump_cpu (pilot, trajectories/s, 20 threads) |
+|---|---:|---:|
+| Vilar, 50 | 1,420 | 2,600 (SortingDirect) |
+| multistate, 20 | 6,380 | 8,790 |
+| multisite2, 10 | 595 | 657 (RSSACR) |
+| egfr_net, 10 | 73 | 70 |
+| BCR, 1 | 62 | 86 |
+| fceri_gamma2, 100 | 14 | 30 |
+
+Two traps on the way, both in the worker:
+- **Compiling inside the pilot.** The first ensemble call compiles the ensemble and reply code: the
+  first pilot read 12 trajectories/s on Vilar. `prepare` now runs a tiny ensemble first.
+- **Problem copies made by one thread.** Each thread needs its own copy of the jump problem (the
+  aggregator state is mutable). Deep-copying per call cost more than a short call's simulation on
+  large networks; copies made once by the main thread ran 1.7× slower (multistate 6,000 against
+  10,400/s), most likely from shared cache lines. Each copy is now made once, inside the task of
+  the thread that uses it.
+

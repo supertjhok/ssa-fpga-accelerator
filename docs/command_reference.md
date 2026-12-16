@@ -142,6 +142,7 @@ predicted and measured time and energy. Design: [supervisor_scope.md](supervisor
 | `--no-cpu`, `--no-gpu`, `--no-board` | | keep a device out of the plan |
 | `--no-fallback` | | keep approximate results whose bias check fails (default: replace them with exact ones) |
 | `--plan-only` | | analyse and plan, run nothing |
+| `--force PLAN` | | run this plan (its label as the planner prints it, e.g. `jump_cpu + dm_gpu`) instead of the best one |
 | `--seed`, `--threads`, `--top`, `--json FILE` | 1, 20, 20 | |
 
 Measured rates and bias checks are appended to `logs/supervisor_runs.jsonl` and replace the pilots

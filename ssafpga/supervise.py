@@ -36,6 +36,7 @@ from . import engines as E
 from .moments import STATS, Moments, jackknife_se, regroup, scale, standardized_bias
 
 LOG = config.ROOT / "logs" / "supervisor_runs.jsonl"
+EXACT = ("lane_c", "rssa_cpu", "jump_cpu", "dm_gpu", "board")      # exact engines (jump_cpu counts no events)
 
 # ---- cost and bias tables (seeds; measured values replace them, see _learned) ----------------
 # Power, W: (marginal while busy, idle of the device). Estimates from stage 0 (RAPL, NVML: net
@@ -206,7 +207,7 @@ def _gpu_rate(M: int) -> float:
 
 
 def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | None) -> tuple[Rate, list]:
-    """Time the engine on growing ensembles until a run takes >= 0.4 s or the budget is spent."""
+    """Time the engine on growing ensembles until a run takes >= 1 s or the budget is spent."""
     n = prefs.threads
     if ev_hint and eng.device == "cpu":
         # one trajectory per thread at ~5e6 events/s per thread: skip if even that is too long
@@ -214,6 +215,10 @@ def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | Non
             return None, []
     spent, chunks = 0.0, []
     seed = 7_000_001
+    try:
+        eng.prepare(p, prefs.threads)           # one-time set-up is not part of the rate
+    except Exception:
+        return None, []
     while True:
         left = prefs.pilot_s - spent
         if left <= 0.05:
@@ -226,13 +231,13 @@ def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | Non
             break
         chunks.append(c)
         spent += c.wall_s
-        if c.wall_s >= 0.4 or spent + 2.2 * c.wall_s > prefs.pilot_s:
+        if c.wall_s >= 1.0 or spent + 2.2 * c.wall_s > prefs.pilot_s:
             break
         n *= 2
         seed += 1
     c = chunks[-1]
     rate = c.n / max(c.wall_s - eng.fixed_s, 0.2 * c.wall_s)
-    ev = c.work / c.n if eng.exact else None
+    ev = c.work / c.n if eng.exact and c.work > 0 else None
     return Rate(eng.name, eng.device, rate, eng.fixed_s, ev, "pilot"), chunks
 
 
@@ -417,7 +422,7 @@ def cpu_threads(names: list[str], rates: dict, prefs: Preferences) -> int:
 def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
     learned = _learned(prof["key"])
     st = prefs.stats
-    exact = [r for r in rates.values() if r.engine in ("lane_c", "rssa_cpu", "dm_gpu", "board")]
+    exact = [r for r in rates.values() if r.engine in EXACT]
     approx = [r for r in rates.values() if r.engine in BIAS_PRIOR]
     best_cpu_exact = max((r for r in exact if r.device == "cpu"), key=lambda r: r.traj_per_s, default=None)
     others = [r for r in exact if r.device != "cpu"]
@@ -638,7 +643,9 @@ def _bias_check(approx: list[Moments], exact: list[Moments], prefs: Preferences,
 
 
 def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | None = None, seed: int = 1,
-        plan_only: bool = False, allow_board: bool = True, verbose: bool = True) -> Result:
+        plan_only: bool = False, allow_board: bool = True, verbose: bool = True, force: str | None = None) -> Result:
+    """force: run the plan with this label (as Plan.label() prints it) instead of the best one, e.g.
+    to measure what the planner turned down."""
     prefs = prefs or Preferences()
     p = E.Problem(model, T, lattice)
     engines = {c.name: c() if c is not E.Board else c(allow_board) for c in E.ALL}
@@ -655,6 +662,12 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     if not plans:
         raise RuntimeError("no engine can run this problem: " + json.dumps(prof["excluded"]))
     best = plans[0]
+    if force is not None:
+        pick = [q for q in plans if q.label() == force]
+        if not pick:
+            raise ValueError(f"no plan labelled {force!r}; plans: " + "; ".join(q.label() for q in plans))
+        plans = pick + [q for q in plans if q is not pick[0]]
+        best = plans[0]
     say(f"plan for n = {n}: {best.label()} -> {best.time_s:.1f} s, {best.energy_j:.0f} J"
         + ("" if best.feasible else f" (no plan meets the limits: {best.why})"))
     for q in plans[1:6]:
@@ -667,7 +680,7 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     streams = dict(next=0, chunk=0)
     chunks = _execute(p, best, rates, engines, prefs, seed, streams, n, best.engines)
     bc, notes = None, []
-    exact_names = {"lane_c", "rssa_cpu", "dm_gpu", "board"}
+    exact_names = set(EXACT)
     if best.approx:
         ap = [q for c in chunks if c.engine == best.approx for q in c.parts]
         ex = [q for c in chunks if c.engine in exact_names for q in c.parts]
@@ -691,7 +704,7 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
                          "dropped and replaced by exact ones")
             kept = [c for c in chunks if c.engine in exact_names]
             done = sum(c.n for c in kept)
-            ex_eng = [x for x in ("board", "dm_gpu", "lane_c", "rssa_cpu") if x in rates][:1] or ["rssa_cpu"]
+            ex_eng = [x for x in ("board", "dm_gpu", "jump_cpu", "lane_c", "rssa_cpu") if x in rates][:1] or ["rssa_cpu"]
             if done < n:
                 kept += _execute(p, best, rates, engines, prefs, seed, streams, n - done, ex_eng)
             chunks = kept
@@ -735,9 +748,7 @@ def _log(prof, chunks, bc, best, wall, energy, n):
     for name in {c.engine for c in chunks}:
         cs = [c for c in chunks if c.engine == name]
         tot_n, tot_w = sum(c.n for c in cs), sum(c.wall_s for c in cs)
-        fx = getattr(E, {"lane_c": "LaneC", "rssa_cpu": "RssaCpu", "hybrid_cpu": "HybridCpu",
-                         "tauleap_cpu": "TauLeapCpu", "split_cpu": "SplitCpu", "dm_gpu": "DmGpu",
-                         "board": "Board"}[name]).fixed_s
+        fx = next(c for c in E.ALL if c.name == name).fixed_s
         busy = max(tot_w - fx * len(cs), 0.2 * tot_w)
         extra = {}
         if name == "board":
