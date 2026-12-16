@@ -183,9 +183,10 @@ only to load the image and start the ARM program once per board session.
 | `img_10x16x16_net` | +0.082 ns | 200.3 k (92 %) | 54.4 k (99.6 %) | 295 | 14.3 W |
 | `img_9x16x16_net` (spare) | +0.086 ns | 181.0 k (83 %) | 52.2 k (95 %) | 273.5 | 12.9 W |
 | `img_5x32x16_net` | +0.082 ns | 171.3 k (78 %) | 50.1 k (92 %) | 187.5 | 11.0 W |
+| `img_7x24x16_net` | +0.039 ns | 188.5 k (86 %) | 52.3 k (96 %) | 230.5 | 12.5 W |
 
 **On the board (2026-12-16).** Every job's merged moments matched the C copy's records to
-3 × 10⁻¹² relative or better. No UDP request needed a retry.
+3 × 10⁻¹¹ relative or better. No UDP request needed a retry.
 
 | Image, job | Records | Events | Lanes' drain | PC, whole call |
 |---|---:|---:|---:|---:|
@@ -194,6 +195,8 @@ only to load the image and start the ARM program once per board session.
 | 5×32×16, dimerisation T=5 × 5, refill 20,000 (2 species) | 100,320 | 6.9 × 10⁶ | 0.044 s (2.3 M records/s) | 0.067 s |
 | 5×32×16, Vilar T=0.2 × 5, refill 20,000 (9 species) | 100,320 | 9.8 × 10⁶ | 0.105 s (0.96 M records/s) | 0.128 s |
 | 5×32×16, dimerisation, refill 1 (bare call) | 325 | 2.2 × 10⁴ | < 1 ms | 22–24 ms |
+| 7×24×16, multistate T=0.5 × 4, dimerisation, telegraph, decay, refill 500 | 3,948 | 1.5 × 10⁷ | 0.020 s | 0.028 s |
+| 7×24×16, multistate T=0.5 × 7, refill 100,000 | 700,448 | 4.78 × 10⁹ | 3.417 s (1.40 × 10⁹ events/s, as over JTAG) | 3.437 s |
 
 - **Per call:** 22–24 ms on the PC beyond the lanes' own time, against about 48 s over JTAG. Through
   the supervisor's board engine, which also builds the bus program, it is about 50 ms.
@@ -210,7 +213,7 @@ only to load the image and start the ARM program once per board session.
 Build (each in its own directory; see the command reference for `SSA_VETH` and `SSA_FDFD_ZC706`):
 
     vivado -mode batch -source ../../synth/build_image.tcl -tclargs L 2 1 M
-    sh stage3/synth/run_net_builds.sh img_10x16x16_net:10:16 img_9x16x16_net:9:16 img_5x32x16_net:5:32
+    sh stage3/synth/run_net_builds.sh img_10x16x16_net:10:16 img_9x16x16_net:9:16 img_5x32x16_net:5:32 img_7x24x16_net:7:24
 
 Run:
 
@@ -243,7 +246,6 @@ Run:
 ## Next
 
 - Whole-board power: a 12 V meter (the PS rails are not on the UCD).
-- The 7×24×16 10G image (being built 2026-12-16).
 - Short trajectories are still drain-bound on the ARM (2.8 M records/s copying, 1–2.3 M records/s
   folding into moments): a second consumer on
   core 1, or an L2-prefetchable ring, or reducing records on the PL (per-lane histograms or sums

@@ -114,7 +114,8 @@ def main() -> int:
                 continue
             for line in sim_top.c_sequence(s["m"], cfg, s["T"], s["seed"], s["first"], list(c)):
                 v = line.split()
-                X.append([int(x) for x in v[9:9 + nsp]])
+                row = [int(x) for x in v[9:9 + nsp]]
+                X.append(row + [0] * (nsp - len(row)))   # a lane's unused species count 0 on the board
         ref = Moments.from_samples(np.array(X, dtype=float))
         got = Moments.merge_all([Moments(float(b[0, 0]), *(b[:, k].copy() for k in range(1, 5)))
                                  for b in r.mom if b[0, 0] > 0])

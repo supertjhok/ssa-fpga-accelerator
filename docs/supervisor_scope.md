@@ -444,7 +444,7 @@ board (Pébay's update, 32 batches) and counts records per slot. Details and mea
 [stage3/README.md](../stage3/README.md), "10G images".
 
 - **Exact:** a lane's record set is deterministic given the per-slot counts the board reports. The
-  merged moments matched the C copy's records to 3 × 10⁻¹² relative or better, on both images tried.
+  merged moments matched the C copy's records to 3 × 10⁻¹¹ relative or better, on all three lane sizes (16×16, 24×16, 32×16).
 - **Per call:** 50 ms from the PC (program build and upload, polling, results), against about 48 s
   over JTAG. Bring-up (image and job server over JTAG) costs about 100 s, once per board session.
 - **A job's lane time** is about (n + 64 L) / rate: every slot starts one trajectory, and the last of
