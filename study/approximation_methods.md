@@ -165,3 +165,17 @@ Verified against the publishers' or arXiv pages during this survey, except where
 - Gupta, Schwab, Khammash, "DeepCME", PLoS Comput. Biol. 17:e1009623 (2021). Sukys, Öcal, Grima,
   "Approximating solutions of the chemical master equation using neural networks" (Nessie), iScience
   (2022). Badolle, Theuer, Fang, Gupta, Khammash, SDnet, [arXiv:2512.06294](https://arxiv.org/abs/2512.06294) (2025).
+
+### Other sources consulted (December 2026)
+
+- Bobadilla, Othmer et al., stochastic QSSA analysis: <https://www-users.cse.umn.edu/~othmer/papers/Bobadilla:2020:SQA.pdf>
+- Kan, Lee, Othmer, multi-time-scale analysis: <https://www-users.cse.umn.edu/~othmer/papers/Kan:2016:MTS.pdf>
+- Statistical abstraction via QSSA and quasi-equilibrium (Bortolussi et al.): <https://iris.cnr.it/retrieve/9231aa90-13fa-47bd-a53d-d89a3b3957e2/prod_424141-doc_157709.pdf>
+- Erban group, adaptive hybrid notes: <https://people.maths.ox.ac.uk/%7Eerban/papers/paperARK.pdf>
+- Tensor-train CME for parameter inference: <https://tuprints.ulb.tu-darmstadt.de/26628/1/034102_1_online.pdf>
+- Bayesian inference for jump-diffusion approximations: [arXiv:2304.06592](https://arxiv.org/abs/2304.06592)
+- Robust multilevel Monte Carlo with R-leap levels (Lester et al.): [arXiv:1707.09284](https://arxiv.org/abs/1707.09284)
+- Multilevel adaptive reaction-splitting: [arXiv:1406.1989](https://arxiv.org/abs/1406.1989)
+- Slow-scale split-step tau-leap for stiff systems: [arXiv:1709.08004](https://arxiv.org/abs/1709.08004)
+- Exact tau-leaping (Solan & Getz): [arXiv:2509.12631](https://arxiv.org/abs/2509.12631)
+- BioNetGen 2.2 (NFsim interface): [arXiv:1507.03572](https://arxiv.org/abs/1507.03572)
