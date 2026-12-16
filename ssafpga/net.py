@@ -153,6 +153,7 @@ def serving(link: Link) -> bool:
 
 def run_job(link: Link, prog_words: list[int], nsp: int = 0, cb: int = 17, batches: int = 32,
             timeout: float = 1800.0, poll: float = 0.02) -> JobResult:
+    """poll: the longest wait between status reads; short jobs are polled faster (from 1 ms)."""
     if len(prog_words) > PROG_MAX_W:
         raise NetError(f"program of {len(prog_words)} words; the mailbox holds {PROG_MAX_W}")
     t0 = time.perf_counter()
@@ -167,7 +168,7 @@ def run_job(link: Link, prog_words: list[int], nsp: int = 0, cb: int = 17, batch
             break
         if time.perf_counter() - t0 > timeout:
             raise NetError(f"job {seq} still running after {timeout:.0f} s (status {status:#x})")
-        time.sleep(poll)
+        time.sleep(min(poll, max(0.001, (time.perf_counter() - t0) / 20)))
     res = link.words(A_RES, 11)
     nout, records, ec, epc, flagged = res[:5]
     events = res[5] | res[6] << 32

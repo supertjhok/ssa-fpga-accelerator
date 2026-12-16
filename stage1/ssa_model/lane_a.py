@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .funcunit import NegLog, Recip
-from .xoroshiro import Stream, stream_states
+from .xoroshiro import Stream, stream_state, stream_states
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stage0"))
 import bngnet  # noqa: E402
@@ -243,7 +243,7 @@ def _finish(stream: Stream, s_att: tuple[int, int]) -> None:
 def run_sequence(model: CompiledModel, cfg: LaneConfig, T_end: float, n: int, seed: int = 1,
                  index: int = 0) -> tuple[list[list[int]], list[TrajStats]]:
     """n trajectories back to back on stream `index`, as one slot runs them with refill."""
-    s0, s1 = stream_states(seed, index + 1)[index]
+    s0, s1 = stream_state(seed, index)
     stream = Stream(s0, s1)
     finals, stats = [], []
     for _ in range(n):
@@ -256,7 +256,7 @@ def run_sequence(model: CompiledModel, cfg: LaneConfig, T_end: float, n: int, se
 def run_ensemble(model: CompiledModel, cfg: LaneConfig, T_end: float, ntraj: int, seed: int = 1,
                  first: int = 0) -> tuple[list[list[int]], list[TrajStats]]:
     """Trajectories first .. first+ntraj-1 (stream i = seed state jumped 2^64 * i)."""
-    states = stream_states(seed, first + ntraj)[first:]
+    states = stream_states(seed, first + ntraj, first)
     finals, stats = [], []
     for s0, s1 in states:
         xf, st = simulate(model, cfg, Stream(s0, s1), T_end)

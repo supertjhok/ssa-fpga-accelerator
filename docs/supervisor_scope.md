@@ -430,11 +430,11 @@ lane C copy agree too.
 
 ### 8.4 Next
 
-1. **The dispatcher's chunking.** The three-device split of §8.5 ran 1.6× slower than predicted.
-   Per-chunk fixed costs (0.6 s per GPU chunk) are paid more often than the plan assumes.
-2. **Bias-check power.** The check sizes n_check for the mean. Kurtosis biases near the limit need about 24× more
+1. **Bias-check power.** The check sizes n_check for the mean. Kurtosis biases near the limit need about 24× more
    exact trajectories; the report states what was resolvable.
-3. **A 12 V meter** (§7 item 3), to replace the board's predicted energy.
+2. **A 12 V meter** (§7 item 3), to replace the board's predicted energy.
+3. **The GPU's per-call cost** (0.75 s for Vilar) comes from its first runs' log; a model's first
+   multi-device run uses the 0.6 s default.
 
 ### 8.5 The 10G board path (2026-12-16)
 
@@ -445,24 +445,41 @@ board (Pébay's update, 32 batches) and counts records per slot. Details and mea
 
 - **Exact:** a lane's record set is deterministic given the per-slot counts the board reports. The
   merged moments matched the C copy's records to 3 × 10⁻¹² relative or better, on both images tried.
-- **Per call:** 22–24 ms from the PC, against about 48 s over JTAG. Bring-up (image and job server
-  over JTAG) costs about 100 s, once per board session.
+- **Per call:** 50 ms from the PC (program build and upload, polling, results), against about 48 s
+  over JTAG. Bring-up (image and job server over JTAG) costs about 100 s, once per board session.
+- **A job's lane time** is about (n + 64 L) / rate: every slot starts one trajectory, and the last of
+  them finish with few slots busy (Vilar on 10×16×16: 0.047 s + n / 13,950 per s, from 640 to 28,000
+  trajectories).
 - **Supervisor:** the board engine uses the 10G path whenever an `_net` image exists for the lane
-  size, with costs from these measurements. A quick UDP probe tells a new session that the board
-  is already serving, so it is not charged the bring-up again.
+  size. A quick UDP probe tells a new session that the board is already serving, so it is not
+  charged the bring-up again.
 
 | Vilar, T = 50 | Plan | Predicted | Measured |
 |---|---|---|---|
-| n = 10⁵, board only | board | 8.0 s | 8.0 s (JTAG path: 115 s) |
-| n = 10⁵, w = 0 (speed) | CPU + board + GPU | 3.7 s | 6.1 s: board 50 %, GPU 44 %, CPU 6 %; moments agree with the board-only run |
+| n = 10⁵, board only | board | 7.3 s | 7.6 s (JTAG path: 115 s) |
+| n = 10⁵, w = 0 (speed) | CPU + GPU + board | 4.0 s | 4.2 s: board 52 %, GPU 44 %, CPU 4 % |
+| n = 10⁶, w = 0 | CPU + GPU + board | 37.5 s | 39.2 s: board 49 %, GPU 48 %, CPU 4 % |
+
+The moments of the split runs agree with the board-only run.
 
 Plan-only, Vilar, with the 10G costs:
 - **w ≥ 0.5:** the board alone, from 10⁴ trajectories (0.8 s, 7 J) to 10⁷ (736 s, 6.6 kJ).
-- **w = 0:** CPU + board + GPU.
+- **w = 0:** CPU + GPU + board.
 
 Before the 10G path, the GPU won at w = 0.5 up to about 10⁶ trajectories.
 
-The run also exposed a dispatcher bug. When the tail rule made every engine decline a small
-remainder, the retry repeated itself without end. The remainder now goes to the engine that
-finishes it soonest, and a test covers it.
+#### Running three devices at once
 
+The first three-device run took 6.1 s against 3.7 s predicted; then 7.0 s against 4.4 s. Five
+causes, each fixed and measured:
+
+| Cause | Fix |
+|---|---|
+| When the tail rule made every engine decline a small remainder, the retry repeated itself without end. | The remainder goes to the engine that finishes it soonest (test added). |
+| The tail rule shared what was left in proportion to rates that still counted engines that had stopped, so the CPU took about 4 % per chunk, 2 s of 0.08 s chunks. | Water-filling: the dispatcher knows when each engine's chunk should end. It finds the time T at which the engines still taking work would finish what is left; each takes its rate × (T − its start). An engine whose share would be less than its smallest job, ending well after T, stops. A fake-engine run with the measured costs lands within 3 % of the plan. |
+| Each board job built its 640 stream states by stepping every stream from 0: 4 s of PC time at stream 60,000, and growing through a run. | `stream_state(seed, i)` jumps directly, in one jump per set bit of i (GF(2) matrix powers; test against the sequential states). |
+| With the CPU engine and the GPU both running, every core was busy; each of the board's ~110 UDP round trips per job waited for a core, adding 0.1–0.4 s per job. The GPU's process keeps about 3 cores busy. | `HOST_CORES`: the CPU engine leaves 3 cores to the GPU, 1 to the board and 1 to the PC. Up to 15 CPU threads beside both devices left the board's calls at 0.05 s. |
+| Each chunk pays the engine's per-call cost; the plan paid it once. The GPU's ten chunks cost 7.7 s at 0.77 s each. | Chunks last about 25 per-call costs (at least 2 s), and the plan counts what is left of that cost (about 4 %). |
+
+The log now also learns each engine's per-call cost when a run has chunks of different sizes
+(a fit of wall = fixed + n / rate). It stores a CPU engine's rate scaled to all the threads.

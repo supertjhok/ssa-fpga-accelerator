@@ -165,7 +165,7 @@ def main() -> int:
     a.outdir.mkdir(parents=True, exist_ok=True)
     size = parse_configurable(a.configurable, len(m.C), len(m.x0))
     (a.outdir / "lane_model_pkg.sv").write_text(package(m, cfg, a.T, a.slots, *size))
-    states = stream_states(a.seed, a.first + a.slots)[a.first:]
+    states = stream_states(a.seed, a.first + a.slots, a.first)
     (a.outdir / "tb_first.txt").write_text(f"{a.first}\n")
     (a.outdir / "tb_init.hex").write_text("".join(f"{s0:016x} {s1:016x}\n" for s0, s1 in states))
     print(f"{m.name}: M={len(m.C)} N={len(m.x0)} slots={a.slots}"

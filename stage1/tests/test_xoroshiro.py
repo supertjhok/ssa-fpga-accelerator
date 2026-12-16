@@ -34,3 +34,10 @@ def test_output_is_roughly_uniform():
     ones = sum(bin(r.next64()).count("1") for _ in range(n))
     # 64 n bits, each 1 with probability 1/2: mean 32 n, sd 4 sqrt(n)
     assert abs(ones - 32 * n) < 5 * 4 * n ** 0.5
+
+
+def test_stream_state_direct_matches_sequential():
+    seq = X.stream_states(11, 300)
+    for i in (0, 1, 2, 7, 64, 255, 299):
+        assert X.stream_state(11, i) == seq[i]
+    assert X.stream_states(11, 300, 250) == seq[250:]

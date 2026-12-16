@@ -329,11 +329,13 @@ class Board(Engine):
     fixed_s = 48.0
     program_s = 69.0
     readback_s = 1.06e-4
-    # 10G path, measured 2026-12-16 (img_5x32x16_net): a whole job call from the PC (program upload,
-    # polling, results) 22-24 ms beyond the lanes' own time; system reset + image load + job-server
+    # 10G path, measured 2026-12-16: a whole job call from the PC (program build and upload, polling,
+    # results) costs net_fixed_s beyond the lanes' own time; system reset + image load + job-server
     # start over JTAG 100 s; the ARM folds records into moments at 0.27 us + 0.086 us per species
-    # (2.3 M records/s with 2 species, 0.96 M/s with 9)
-    net_fixed_s = 0.03
+    # (2.3 M records/s with 2 species, 0.96 M/s with 9). The lanes' own time for a job of n
+    # trajectories is about (n + 64 L) / rate: every slot starts one trajectory, and the last of
+    # them finish with few slots busy (fitted on Vilar: 0.047 s + n / 13,950 per s on 10x16x16).
+    net_fixed_s = 0.05
     net_program_s = 100.0
     loaded: tuple | None = None    # lane size of the image this session loaded
     link = None                    # net.Link of the session (10G path)
@@ -342,6 +344,8 @@ class Board(Engine):
         img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}_net".format(BOARD_IMAGES[p.lane_size], *p.lane_size)
         elf = config.arm_work() / "ws" / "ssajob" / "build" / "ssajob.elf"
         return img if (img / "ssa_zc706.bit").exists() and elf.exists() else None
+
+    _compiled = (None, None)            # (model path and mtime, CompiledModel) of the last job
 
     def image_id(self, p) -> int:
         return int("55A1{:02X}{:02X}".format(self.lanes(p), p.lane_size[0]), 16)
@@ -460,7 +464,10 @@ class Board(Engine):
         per_lane = -(-n // L)
         refill = max(1, per_lane - 64)        # refill mode: records go through the DMA to the moment drain
         g = host.Geometry(*p.lane_size)
-        m = CompiledModel.from_net_file(str(p.model.path))
+        key = (str(p.model.path), Path(p.model.path).stat().st_mtime)
+        if Board._compiled[0] != key:
+            Board._compiled = (key, CompiledModel.from_net_file(key[0]))
+        m = Board._compiled[1]
         specs = [dict(path=str(p.model.path), T=p.T, seed=seed, first=first + 64 * l, m=m) for l in range(L)]
         prog = sim_top.build_program(specs, g, LaneConfig(count_bits=g.CB), L, refill, (0x10000000, 20), 2)
         r = net.run_job(Board.link, net.encode(prog.ops), nsp=p.N, cb=g.CB, batches=BATCHES,

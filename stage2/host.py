@@ -128,7 +128,7 @@ def load_slots(p: Program, g: Geometry, x0: list[int], lane: int, seed: int, fir
     p.w(A_SEL, 1 << lane)
     for i, wd in enumerate(words(pack(x0 + [0] * (g.N - len(x0)), g.CB), g.nxw)):
         p.w(A_STG_X + i, wd)
-    for k, (s0, s1) in enumerate(stream_states(seed, first + g.K)[first:]):
+    for k, (s0, s1) in enumerate(stream_states(seed, first + g.K, first)):
         for i, wd in enumerate(words(s0 | (s1 << 64), 4)):
             p.w(A_STG_RNG + i, wd)
         p.cmd(OP_LOAD_SLOT, k)

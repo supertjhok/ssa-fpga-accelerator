@@ -195,13 +195,17 @@ only to load the image and start the ARM program once per board session.
 | 5×32×16, Vilar T=0.2 × 5, refill 20,000 (9 species) | 100,320 | 9.8 × 10⁶ | 0.105 s (0.96 M records/s) | 0.128 s |
 | 5×32×16, dimerisation, refill 1 (bare call) | 325 | 2.2 × 10⁴ | < 1 ms | 22–24 ms |
 
-- **Per call:** 22–24 ms on the PC beyond the lanes' own time, against about 48 s over JTAG.
+- **Per call:** 22–24 ms on the PC beyond the lanes' own time, against about 48 s over JTAG. Through
+  the supervisor's board engine, which also builds the bus program, it is about 50 ms.
+- **A job's lane time** is about (n + 64 L) / rate: every slot starts one trajectory and the last of
+  them finish with few slots busy (Vilar, 10×16×16: 0.047 s + n / 13,950 per s).
 - **Bring-up:** about 100 s, once per board session (system reset, image load, job-server start over
   JTAG). After that the board answered over UDP at once.
 - **The moment drain on the ARM:** about 0.27 µs per record plus 0.086 µs per species. It matters
   only for trajectories of under about 100 events; long trajectories are lane-bound, as before.
-- **Through the supervisor:** 100,000 Vilar trajectories on the board in 8.0 s, against a predicted
-  8.0 s. Over JTAG the same job took 115 s.
+- **Through the supervisor:** 100,000 Vilar trajectories on the board in 7.6 s, against 7.3 s
+  predicted. Over JTAG the same job took 115 s. With the CPU and GPU as well: 4.2 s, against 4.0 s
+  predicted ([docs/supervisor_scope.md](../docs/supervisor_scope.md) §8.5).
 
 Build (each in its own directory; see the command reference for `SSA_VETH` and `SSA_FDFD_ZC706`):
 

@@ -103,11 +103,22 @@ def seed_state(seed: int) -> tuple[int, int]:
     return a, b
 
 
-def stream_states(seed: int, n: int) -> list[tuple[int, int]]:
-    """Start states of streams 0..n-1 (stream i = seed state jumped 2^64 * i steps)."""
-    s = seed_state(seed)
+def stream_state(seed: int, i: int) -> tuple[int, int]:
+    """Start state of stream i (the seed state jumped 2^64 * i steps), in one jump per set bit of i."""
+    s0, s1 = seed_state(seed)
+    v, b = s0 | (s1 << 64), 0
+    while i >> b:
+        if i >> b & 1:
+            v = _apply(matrix_pow2(64 + b), v)
+        b += 1
+    return v & MASK64, v >> 64
+
+
+def stream_states(seed: int, n: int, start: int = 0) -> list[tuple[int, int]]:
+    """Start states of streams start..n-1 (stream i = seed state jumped 2^64 * i steps)."""
+    s = stream_state(seed, start) if start else seed_state(seed)
     out = []
-    for _ in range(n):
+    for _ in range(start, n):
         out.append(s)
         s = jump(*s)
     return out

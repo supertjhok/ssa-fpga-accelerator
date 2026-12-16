@@ -25,7 +25,7 @@ import math
 import subprocess
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from itertools import combinations
 from pathlib import Path
 
@@ -281,12 +281,14 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             else:
                 eng.probe(p)
                 fx, prg, _ = eng.costs(p)
+                tail = eng.streams(p) / lr["traj_per_s"] if lr.get("path") == "10G" else 0.0
                 rates[name] = Rate(name, eng.device, lr["traj_per_s"],
-                                   fx + (prg if E.Board.loaded != p.lane_size else 0.0), lr.get("events_per_traj"),
-                                   "log")
+                                   fx + (prg if E.Board.loaded != p.lane_size else 0.0) + tail,
+                                   lr.get("events_per_traj"), "log")
                 continue
         if lr:
-            rates[name] = Rate(name, eng.device, lr["traj_per_s"], eng.fixed_s, lr.get("events_per_traj"), "log")
+            rates[name] = Rate(name, eng.device, lr["traj_per_s"], lr.get("fixed_s", eng.fixed_s),
+                               lr.get("events_per_traj"), "log")
             continue
         if eng.device == "cpu":
             r, ch = _pilot(eng, p, prefs, ev_hint)
@@ -312,7 +314,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             E.Board().probe(p)
             fx, prg, per = E.Board().costs(p)
             tps = 1.0 / (1.0 / min(BOARD_RATE[p.lane_size] / ev, E.Board().drain_rate(p)) + per)
-            fixed = fx + (prg if E.Board.loaded != p.lane_size else 0.0)
+            fixed = fx + (prg if E.Board.loaded != p.lane_size else 0.0) + (E.Board().streams(p) / tps if per == 0 else 0)
             rates["board"] = Rate("board", "board", tps, fixed, ev,
                                   "table + 10G job costs" if per == 0 else "table + measured JTAG overheads")
         else:
@@ -376,6 +378,42 @@ def _energy(rates: list[Rate], shares: dict, n: float, T: float, prefs: Preferen
     return J
 
 
+def chunk_s(r: Rate) -> float:
+    """A chunk's length in seconds: long enough that the per-call cost stays near 4 %."""
+    return max(2.0, 25.0 * r.fixed_s)
+
+
+def _shared(S: list[Rate], prefs: Preferences) -> list[Rate]:
+    """The rates of a set of engines as they run together: a CPU engine leaves cores to the other
+    devices' host processes and one more to the PC itself (HOST_CORES); and with more than one
+    engine, every chunk pays the engine's per-call cost (the plan's schedule pays it once)."""
+    k = _others(S)
+    t = prefs.threads
+    out = []
+    for r in S:
+        tps = r.traj_per_s * (max(1, t - k) / t if r.device == "cpu" and k else 1.0)
+        if len(S) > 1:
+            tps /= 1.0 + r.fixed_s / chunk_s(r)
+        out.append(replace(r, traj_per_s=tps))
+    return out
+
+
+# cores a device's host side needs while a CPU engine runs beside it. Measured 2026-12-16 on the
+# 20-core PC, Vilar: with the GPU and the board both running, a CPU engine of up to 15 threads left
+# the board's calls alone; at 16-17 threads each of the board's ~110 UDP round trips per call waited
+# for a core, adding 0.1-0.4 s per call. The GPU's process keeps about 3 cores busy.
+HOST_CORES = {"gpu": 3, "board": 1}
+
+
+def _others(S: list[Rate]) -> int:
+    k = sum(HOST_CORES.get(r.device, 1) for r in S if r.device != "cpu")
+    return k + 1 if k else 0
+
+
+def cpu_threads(names: list[str], rates: dict, prefs: Preferences) -> int:
+    return max(1, prefs.threads - _others([rates[x] for x in names]))
+
+
 def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
     learned = _learned(prof["key"])
     st = prefs.stats
@@ -388,8 +426,9 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
     pool = ([best_cpu_exact] if best_cpu_exact else []) + others
     for k in range(1, len(pool) + 1):
         for S in combinations(pool, k):
-            T, sh = _schedule(list(S), n)
-            plans.append(Plan([r.engine for r in S], None, None, n, 0, T, _energy(list(S), sh, n, T, prefs),
+            S = _shared(list(S), prefs)
+            T, sh = _schedule(S, n)
+            plans.append(Plan([r.engine for r in S], None, None, n, 0, T, _energy(S, sh, n, T, prefs),
                               {s: 0.0 for s in st}, sh))
     # approximate plans: the approximate CPU engine, alone or with exact non-CPU engines (whose
     # trajectories are then the bias check); alone, an exact check runs after it
@@ -399,7 +438,7 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
             continue
         for k in range(0, len(others) + 1):
             for S in combinations(others, k):
-                grp = [a, *S]
+                grp = _shared([a, *S], prefs)
                 T, sh = _schedule(grp, n)
                 Ej = _energy(grp, sh, n, T, prefs)
                 # the bias check needs n_check exact trajectories: from the exact engines in the plan,
@@ -482,9 +521,12 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
     """Run n trajectories on the engines `names`, pulling chunks from a shared pool. streams["next"]
     is the next unused xoroshiro stream of `seed` (lane_c, board); it is advanced in place."""
     lock = threading.Lock()
-    state = dict(left=n, chunk_id=streams.get("chunk", 0))
+    state = dict(left=n, chunk_id=streams.get("chunk", 0), t0=streams.setdefault("t0", time.perf_counter()),
+                 active=set(names), free_at={x: 0.0 for x in names})
     out, errors = [], []
+    rates = {**rates, **{r.engine: r for r in _shared([rates[x] for x in names], prefs)}}
     R = sum(rates[x].traj_per_s for x in names)
+    thr = cpu_threads(names, rates, prefs)
 
     def worker(name):
         eng, r = engines[name], rates[name]
@@ -492,20 +534,34 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
             with lock:
                 if state["left"] <= 0:
                     return
-                want = r.traj_per_s * max(2.0, 5 * r.fixed_s)
+                want = r.traj_per_s * chunk_s(r)
                 if name == "dm_gpu":
                     want = max(want, E.DmGpu.full_occupancy)
-                if name == "board":
-                    want = max(want, eng.streams(p))
-                # tail: take a proportional share of what is left, unless this engine would finish last
-                share = state["left"] * r.traj_per_s / R
-                if len(names) > 1 and r.fixed_s + min(want, state["left"]) / r.traj_per_s > 1.5 * (
-                        state["left"] / R + min(rates[x].fixed_s for x in names)) and share < want:
-                    want = share
-                    if want < (eng.streams(p) if name == "board" else 1) or r.fixed_s > state["left"] / R:
+                unit = eng.streams(p) if name == "board" else 1      # the board runs whole slot rounds
+                want = max(want, unit)
+                now = time.perf_counter()
+                act, left = state["active"], state["left"]
+                # water-fill what is left over the engines still taking work: each starts its next chunk
+                # when its current one ends (as predicted) plus its fixed cost; T is when all would end
+                start = {x: max(state["free_at"][x] - now, 0.0) + rates[x].fixed_s for x in act}
+                start[name] = r.fixed_s
+                xs = sorted(act, key=start.get)
+                for i in range(len(xs)):
+                    Rx = sum(rates[x].traj_per_s for x in xs[:i + 1])
+                    T = (left + sum(rates[x].traj_per_s * start[x] for x in xs[:i + 1])) / Rx
+                    if i + 1 == len(xs) or T <= start[xs[i + 1]]:
+                        break
+                share = r.traj_per_s * (T - start[name])
+                if share < want:
+                    # tail: take this engine's share; the board's smallest job is a whole slot round,
+                    # worth taking only if it ends not much after T
+                    if share < unit and not (r.fixed_s + unit / r.traj_per_s <= 1.25 * T or len(act) == 1):
+                        act.discard(name)
                         return
+                    want = max(share, min(unit, left))
                 k = int(max(1, min(want, state["left"])))
                 state["left"] -= k
+                state["free_at"][name] = now + r.fixed_s + max(k, unit) / r.traj_per_s
                 first = None
                 if eng.uses_streams:
                     first = streams["next"]
@@ -514,8 +570,12 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                 state["chunk_id"] += 1
                 streams["chunk"] = state["chunk_id"]
             cseed = (seed * 1_000_003 + cid * 7919 + 1) % (1 << 62) if not eng.uses_streams else seed
+            ts = time.perf_counter() - state["t0"]
             try:
-                c = eng.run(p, k, cseed, first=first, threads=prefs.threads)
+                c = eng.run(p, k, cseed, first=first, threads=thr)
+                c.info["t"] = (round(ts, 3), round(time.perf_counter() - state["t0"], 3))
+                if eng.device == "cpu":
+                    c.info["threads"], c.info["of_threads"] = thr, prefs.threads
             except Exception as ex:
                 with lock:
                     state["left"] += k
@@ -662,7 +722,8 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     if any(flags.values()):
         notes.append("lane flags: " + json.dumps(flags))
     cl = [dict(engine=c.engine, n=c.n, seed=c.seed, first=c.first, wall_s=round(c.wall_s, 3), work=c.work,
-               **({"role": c.info["role"]} if "role" in c.info else {})) for c in chunks]
+               **({"role": c.info["role"]} if "role" in c.info else {}), **({"t": c.info["t"]} if "t" in c.info else {}),
+               **({"drain_s": round(c.info["drain_s"], 3)} if "drain_s" in c.info else {})) for c in chunks]
     res = Result(p.name, T, asdict(prefs), best, plans[1:], p.species, st, se, int(allm.n), cl, wall, energy, bc, prof,
                  notes)
     _log(prof, chunks, bc, best, wall, energy, n)
@@ -683,12 +744,24 @@ def _log(prof, chunks, bc, best, wall, energy, n):
             # the lanes' own time: the ARM's drain on the 10G path; on the JTAG path the wall time less
             # the per-call overheads (and the image load, when the chunk did it)
             ten = all(c.info.get("path") == "10G" for c in cs)
+            if ten:
+                tot_n = sum(c.n + c.info["streams"] for c in cs)
             busy = sum(c.info["drain_s"] if ten else
                        max(c.wall_s - E.Board.fixed_s - (E.Board.program_s if c.info.get("programmed") else 0.0),
                            0.2 * c.wall_s) for c in cs)
             extra["path"] = "10G" if ten else "jtag"
-        ev = sum(c.work for c in cs) / tot_n if name in ("lane_c", "rssa_cpu", "dm_gpu", "board") else None
-        rates[name] = dict(traj_per_s=tot_n / busy, trajectories=tot_n, wall_s=tot_w, chunks=len(cs),
+        ev = sum(c.work for c in cs) / sum(c.n for c in cs) if name in ("lane_c", "rssa_cpu", "dm_gpu", "board") else None
+        tps = tot_n / busy
+        if name != "board" and len({c.n for c in cs}) > 1:
+            # chunks of different sizes: fit wall = fixed + n / rate (kept only if both are sane)
+            A = np.array([[1.0, c.n] for c in cs])
+            (f, s), *_ = np.linalg.lstsq(A, np.array([c.wall_s for c in cs]), rcond=None)
+            if 0.0 <= f < 10.0 and s > 0 and 0.5 < (1 / s) / tps < 2.0:
+                extra["fixed_s"], tps = float(f), float(1 / s)
+        if all("threads" in c.info for c in cs):
+            # a CPU engine that gave cores to other devices: its rate on all the threads
+            tps *= sum(c.n * c.info["of_threads"] / c.info["threads"] for c in cs) / sum(c.n for c in cs)
+        rates[name] = dict(traj_per_s=tps, trajectories=tot_n, wall_s=tot_w, chunks=len(cs),
                            events_per_traj=ev, **extra)
     rec = dict(time=time.strftime("%Y-%m-%dT%H:%M:%S"), key=prof["key"], model=prof["name"], n=n, plan=best.label(),
                predicted_s=best.time_s, predicted_J=best.energy_j, wall_s=wall, energy=energy, rates=rates,
