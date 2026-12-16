@@ -1,0 +1,194 @@
+"""ssafpga: command-line interface. `ssafpga COMMAND --help` for each command."""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
+from pathlib import Path
+
+from . import config, hw
+from .model import IMAGES, Model
+from .simulate import build_c, simulate, trajectories
+
+
+def _load(a) -> Model:
+    opts = {}
+    if getattr(a, "convention", None):
+        opts["convention"] = a.convention
+    if getattr(a, "substance_units", None):
+        opts["substance_units"] = a.substance_units
+    return Model.load(a.model, **opts)
+
+
+def cmd_info(a) -> int:
+    m = _load(a)
+    if a.json:
+        print(json.dumps({**m.info(), "reactions_list": [str(r) for r in m.reactions]}, indent=1))
+        return 0
+    i = m.info()
+    print(f"{m.name}: {i['species']} species, {i['reactions']} reactions (max order {i['max_order']})")
+    if i["lane_size"]:
+        M, N = i["lane_size"]
+        print(f"lane size {M}x{N}: board image {i['image']} ({i['lanes_per_image']} lanes)")
+    else:
+        print("does not fit any board image (sizes: " + ", ".join(f"{m}x{n}" for m, n in IMAGES)
+              + "; reactions of order <= 2 only)")
+    print("initial counts: " + ", ".join(f"{s}={v}" for s, v in m.x0.items()))
+    rs = m.reactions
+    show = rs if a.all or len(rs) <= 40 else rs[:20]
+    print("reactions:")
+    for j, r in enumerate(show):
+        print(f"  {j:3d}  {r}")
+    if len(show) < len(rs):
+        print(f"  ... {len(rs) - len(show)} more (--all lists every one)")
+    return 0
+
+
+def cmd_simulate(a) -> int:
+    m = _load(a)
+    if a.traj:
+        tr = trajectories(m, a.T, a.n, a.seed, a.first, a.threads)
+        out = open(a.traj, "w", newline="") if a.traj != "-" else sys.stdout
+        w = csv.writer(out)
+        w.writerow(["stream", "events", "t_last", "absorbed", *m.species])
+        for t in tr:
+            w.writerow([t.index, t.events, f"{t.t_last:.9g}", int(t.absorbed), *t.counts.values()])
+        if out is not sys.stdout:
+            out.close()
+            print(f"{len(tr)} trajectories -> {a.traj}")
+        return 0
+    e = simulate(m, a.T, a.n, a.seed, a.first, a.threads)
+    if a.json:
+        print(json.dumps(e.__dict__, indent=1))
+        return 0
+    print(f"{m.name}, T = {a.T:g}: {e.trajectories} trajectories, {e.events} events, "
+          f"{e.wall_s:.2f} s ({e.events / max(e.wall_s, 1e-9):.3g} events/s)")
+    print(e.table())
+    bad = {k: v for k, v in e.flags.items() if v}
+    if bad:
+        print("flags: " + ", ".join(f"{k}={v}" for k, v in bad.items()))
+    return 0
+
+
+def cmd_export(a) -> int:
+    out = _load(a).to_sbml(a.out, a.style, a.volume)
+    print(f"wrote {out} ({a.style} style)")
+    return 0
+
+
+def cmd_build_c(a) -> int:
+    print(f"built {build_c(verbose=True)}")
+    return 0
+
+
+def cmd_config(a) -> int:
+    print(f"repository: {config.ROOT}")
+    for name, path, ok, what in config.summary():
+        print(f"  {name:<15} {'ok     ' if ok else 'MISSING'} {path}   ({what})")
+    return 0
+
+
+def cmd_check(a) -> int:
+    size = None if a.size is None else ("auto" if a.size == ["auto"] else tuple(int(v) for v in a.size))
+    r = hw.check_rtl(a.model, a.T, a.slots, a.seed, a.first, size, echo=True)
+    return 0 if r else 1
+
+
+def cmd_check_top(a) -> int:
+    r = hw.check_top(a.lane, tuple(a.size), a.lanes, a.refill, a.dma, echo=True)
+    return 0 if r else 1
+
+
+def cmd_board(a) -> int:
+    r = hw.run_board(a.lane, tuple(a.size), a.lanes, a.image, a.program, a.refill, a.dma, a.hash,
+                     a.power, a.pl_reset, a.timeout, a.json, echo=True)
+    return 0 if r else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="ssafpga", description="Stochastic simulation (Gillespie SSA) "
+                                 "of reaction networks: bit-exact software model, RTL and ZC706 board.")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
+
+    def model_args(p):
+        p.add_argument("model", help="BioNetGen .net or SBML (.xml, .sbml) file")
+        p.add_argument("--convention", choices=("default", "literal", "copasi"),
+                       help="SBML: how a kinetic law maps to a propensity (compiler/README.md)")
+        p.add_argument("--substance-units", choices=("declared", "item", "mole"),
+                       help="SBML: substance unit of the amounts")
+
+    p = sub.add_parser("info", help="species, reactions and the board image that fits")
+    model_args(p)
+    p.add_argument("--all", action="store_true", help="list every reaction (default: the first 20 of large models)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_info)
+
+    p = sub.add_parser("simulate", help="ensemble with the bit-exact C lane: moments at T, or end states")
+    model_args(p)
+    p.add_argument("T", type=float, help="end time")
+    p.add_argument("-n", type=int, default=10000, help="trajectories (default 10000)")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--first", type=int, default=0, help="first RNG stream (trajectory i uses first + i)")
+    p.add_argument("--threads", type=int, help="OpenMP threads (default: all)")
+    p.add_argument("--traj", metavar="CSV", help="write every trajectory's end state to CSV ('-': stdout)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_simulate)
+
+    p = sub.add_parser("export", help="write a model as SBML Level 3")
+    model_args(p)
+    p.add_argument("out")
+    p.add_argument("--style", choices=("stochastic", "deterministic"), default="stochastic")
+    p.add_argument("--volume", type=float, default=1e-15, help="litres, deterministic style")
+    p.set_defaults(fn=cmd_export)
+
+    p = sub.add_parser("build-c", help="compile the C copy of the lane (gcc -O2 -fopenmp)")
+    p.set_defaults(fn=cmd_build_c)
+
+    p = sub.add_parser("config", help="tool paths in effect (SSA_* environment variables)")
+    p.set_defaults(fn=cmd_config)
+
+    p = sub.add_parser("check", help="one RTL lane in xsim vs the C copy, every field of every slot")
+    p.add_argument("model")
+    p.add_argument("T", type=float)
+    p.add_argument("--slots", type=int, default=64)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--first", type=int, default=0)
+    p.add_argument("--size", nargs="+", metavar="M N | auto",
+                   help="build the configurable lane of a board image instead of a per-model lane")
+    p.set_defaults(fn=cmd_check)
+
+    lane_help = "MODEL:T[:SEED[:FIRST]], one per lane (seed 1, first stream 64 x lane by default)"
+    p = sub.add_parser("check-top", help="the multi-lane top in xsim through its register bus")
+    p.add_argument("--size", nargs=2, type=int, required=True, metavar=("M", "N"))
+    p.add_argument("lane", nargs="+", help=lane_help)
+    p.add_argument("--lanes", type=int, help="lanes in the top (default: one per spec)")
+    p.add_argument("--refill", type=int, default=0, metavar="N", help="trajectories per lane after the 64 loaded")
+    p.add_argument("--dma", type=int, metavar="LOG2", help="records through the record DMA into a 2^LOG2-byte ring")
+    p.set_defaults(fn=cmd_check_top)
+
+    p = sub.add_parser("board", help="run on the ZC706 and check against the C copy")
+    p.add_argument("--size", nargs=2, type=int, required=True, metavar=("M", "N"))
+    p.add_argument("--lanes", type=int, required=True, help="lanes in the image (10, 7 or 5)")
+    p.add_argument("lane", nargs="+", help=lane_help)
+    p.add_argument("--image", help="image directory (default stage3/build/img_<L>x<M>x<N>)")
+    p.add_argument("--program", action="store_true", help="reset the Zynq and load the image's bitstream first")
+    p.add_argument("--pl-reset", action="store_true")
+    p.add_argument("--refill", type=int, default=0, metavar="N")
+    p.add_argument("--dma", type=int, metavar="LOG2", help="drain records by DMA into a 2^LOG2-byte ring (7..24)")
+    p.add_argument("--hash", action="store_true", help="with --dma: keep record hashes only")
+    p.add_argument("--power", type=float, metavar="IDLE_S", help="log power; IDLE_S s idle baseline first (>= 8)")
+    p.add_argument("--timeout", type=float)
+    p.add_argument("--json", metavar="FILE", help="write the run's results as JSON")
+    p.set_defaults(fn=cmd_board)
+
+    a = ap.parse_args(argv)
+    try:
+        return a.fn(a)
+    except (FileNotFoundError, ValueError, RuntimeError) as e:
+        print(f"ssafpga: error: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

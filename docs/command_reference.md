@@ -1,0 +1,213 @@
+# Command reference
+
+Contents:
+1. [The `ssafpga` command](#1-the-ssafpga-command)
+2. [Stage scripts](#2-stage-scripts), the tools `ssafpga` wraps, plus the study and baseline tools
+3. [Build flows](#3-build-flows) (Vivado, Vitis)
+4. [The C model `lane_a.exe`](#4-the-c-model-lane_aexe)
+5. [Environment variables](#5-environment-variables)
+
+Paths are relative to the repository root. Every Python script prints its full help with `--help`.
+
+## 1. The `ssafpga` command
+
+Installed by `pip install -e .`; `python -m ssafpga` works without installing, from the repository
+root.
+
+### Model arguments
+
+`MODEL` is a BioNetGen `.net` or an SBML `.xml`/`.sbml` file. The commands that read a model take two
+SBML options:
+
+| Option | Meaning |
+|---|---|
+| `--convention default\|literal\|copasi` | How a kinetic law maps to a propensity. `default`: taken literally, except that `k*A^2` for `2A → …` is read as mass action. `literal`: always literally. `copasi`: COPASI's multiplicity correction on every law. |
+| `--substance-units declared\|item\|mole` | Override the substance unit the amounts are in. |
+
+Lane specs, used by `check-top` and `board`, are one argument per lane, `MODEL:T[:SEED[:FIRST]]`.
+The default seed is 1; the default first stream is 64 × lane index. A drive letter in the path is
+allowed (`C:/m.net:5`).
+
+### `ssafpga info MODEL`
+
+Prints:
+- species, reactions and the largest reaction order;
+- the board image whose lane holds the model;
+- the initial counts;
+- the reactions in canonical form (`reactants -> products   c = …`).
+
+| Option | |
+|---|---|
+| `--all` | list every reaction (default: the first 20 when there are more than 40) |
+| `--json` | the same as JSON |
+
+### `ssafpga simulate MODEL T`
+
+Runs an ensemble to time T with the bit-exact C model.
+- **Default output:** events, wall time, and a table of the mean and variance of each species at T,
+  followed by any nonzero diagnostic flags.
+- **With `--traj`:** a CSV with one row per trajectory. Columns: stream, events, t_last (time of the
+  last event before T), absorbed (0/1), then one column per species.
+
+| Option | Default | |
+|---|---|---|
+| `-n N` | 10000 | trajectories |
+| `--seed S` | 1 | RNG seed |
+| `--first F` | 0 | first stream: trajectory i uses stream F + i |
+| `--threads K` | all | OpenMP threads |
+| `--traj CSV` | | write end states to CSV (`-` for stdout) instead of moments |
+| `--json` | | moments as JSON (`model, T, trajectories, events, wall_s, mean, var, flags`) |
+
+Exit status 2 with `ssafpga: error: …` if the model cannot be loaded or `lane_a.exe` is missing.
+
+### `ssafpga export MODEL OUT`
+
+Writes the model as SBML Level 3.
+
+| Option | Default | |
+|---|---|---|
+| `--style stochastic\|deterministic` | stochastic | stochastic: amounts in items, laws written as the propensity (`c*A*(A-1)/2`). deterministic: moles, concentrations, mass-action laws `k*[A]^2*V` (as BioNetGen and COPASI export ODE models). |
+| `--volume V` | 1e-15 | compartment volume in litres (deterministic style) |
+
+SBML ids are written as `S0, S1, …`, so species names do not survive a round trip.
+
+### `ssafpga build-c`
+
+Compiles `stage1/c/lane_a.c` into `stage1/c/lane_a.exe` with `gcc -O2 -fopenmp`. It uses
+`$SSA_MINGW_BIN/gcc.exe` if that exists, and `gcc` from PATH otherwise.
+
+### `ssafpga config`
+
+Prints the repository path and each tool path in effect (section 5), each marked `ok` or `MISSING`.
+
+### `ssafpga check MODEL T`
+
+Runs one RTL lane in xsim against the C model and compares every field of every slot. It wraps
+`stage2/sim.py`; the exit status is 0 on PASS.
+
+| Option | Default | |
+|---|---|---|
+| `--slots K` | 64 | trajectories (slots) to run |
+| `--seed S`, `--first F` | 1, 0 | streams, as for `simulate` |
+| `--size M N` or `--size auto` | per-model lane | build the configurable lane of a board image (M × N, or the smallest that fits) instead of a lane for this model only |
+
+### `ssafpga check-top --size M N LANE...`
+
+Runs the multi-lane top in xsim, driven through its register bus. It wraps `stage2/sim_top.py`; the
+exit status is 0 on PASS.
+
+| Option | Default | |
+|---|---|---|
+| `--size M N` | required | lane size |
+| `--lanes L` | one per spec | lanes in the top |
+| `--refill N` | 0 (batch) | each lane runs N more trajectories after its 64 loaded ones; records compared in order with the C model's sequence |
+| `--dma LOG2` | bus drain | records go through the record DMA into a 2^LOG2-byte ring (simulation memory) |
+
+### `ssafpga board --size M N --lanes L LANE...`
+
+Runs on the ZC706 and checks the results against the C model. It wraps `stage3/run_board.py`; the
+exit status is 0 on PASS.
+
+| Option | Default | |
+|---|---|---|
+| `--size M N`, `--lanes L` | required | the image's lane size and lane count: 16 16 10, 24 16 7 or 32 16 5 |
+| `--image DIR` | `stage3/build/img_<L>x<M>x<N>` | holds `ssa_zc706.bit` and `ssa_zc706_ps7_init.tcl` |
+| `--program` | | reset the Zynq (`rst -system`), then load the bitstream |
+| `--pl-reset` | | pulse FCLK_RESET0 before the run |
+| `--refill N` | 0 (batch) | trajectories per lane after the 64 loaded |
+| `--dma LOG2` | bus drain | records by DMA into a 2^LOG2-byte ring at 0x1000_0000 (7 ≤ LOG2 ≤ 24) |
+| `--hash` | | with `--dma`: the ARM keeps per-lane record hashes and per-slot counts only |
+| `--power IDLE_S` | | log the FPGA rails on ARM core 1, after IDLE_S s of idle baseline (use ≥ 8) |
+| `--timeout S` | 1800 | give up waiting for the ARM after S seconds |
+| `--json FILE` | | write the run's numbers (events, board time, power) as JSON |
+
+## 2. Stage scripts
+
+### Models and compiler
+
+| Command | What it does |
+|---|---|
+| `python stage0/bngnet.py MODEL.net [--json F] [--rssalib F] [--flat F]` | Network statistics; converts to canonical JSON, RSSALib text or the CUDA baseline's flat tables |
+| `python stage0/test_models.py` | Writes the exact-answer test models and `exact.json` into `third_party/converted/tests/` |
+| `python stage0/fetch_third_party.py` | Downloads RSSALib and the Catalyst 2023 benchmark networks into `third_party/` (pinned, SHA-256 checked) |
+| `python compiler/sbml_import.py MODEL.xml [--substance-units U] [--literal \| --convention C] [--json F]` | The SBML import report: each reaction's classification (lane channel or slow path) and warnings |
+| `python compiler/sbml_export.py MODEL.net OUT.xml [--style S] [--volume V]` | As `ssafpga export` |
+| `python compiler/copasi_check.py convention\|reexport\|stats [-n N]` | Cross-checks against COPASI (needs python-copasi and basico) |
+
+### Software model studies (stage 1)
+
+| Command | What it does |
+|---|---|
+| `python stage1/validate.py [--k 4000] [--only NAME] [--relax 10] [--seed S] [--workers W]` | Mean and variance at T against exact answers for the test models, as z-scores. `--only` matches substrings (`dimerisation` also runs `dimerisation_big`). Writes `stage1/results/validate_lane_a.json`, which is committed: restore it after partial runs. |
+| `python stage1/precision.py [--k 20000] [--threads 20] [--only S] [--models a,b]` | The precision study: one format parameter changed at a time. Writes `stage1/results/precision.{json,md}`. |
+| `python stage1/ranges.py [--threads 20]` | Count and propensity ranges of the benchmark models. Writes `stage1/results/ranges.json`. |
+| `python stage1/bounds.py`, `python stage1/cost_a.py` | Worst-case format errors; first-order DSP cost |
+
+### RTL (stage 2)
+
+| Command | What it does |
+|---|---|
+| `python stage2/gen_model.py MODEL T OUTDIR [--slots 64] [--count-bits 17] [--configurable M N \| auto] [--seed S] [--first F]` | Writes `lane_model_pkg.sv` and the testbench's RNG states for a model, or for a configurable lane size |
+| `python stage2/sim.py MODEL T [...] [--build DIR]` | As `ssafpga check` |
+| `python stage2/sim_top.py --size M N LANE... [--lanes L] [--bp 2] [--refill N] [--dma LOG2]` | As `ssafpga check-top`; `--bp` sets the bus broadcast pipeline stages |
+
+### Board (stage 3)
+
+| Command | What it does |
+|---|---|
+| `python stage3/run_board.py --size M N LANE... [options]` | As `ssafpga board`. Also takes `--power-period US` (power sample period). |
+| `stage3/pwr.py` | A module, not a command: decodes the UCD90120A power records |
+
+### Baselines (stage 0)
+
+| Command | What it does |
+|---|---|
+| `python stage0/energy.py [--idle S] [--gpu] [--label L] [--out F] [--force] -- CMD...` | Runs a benchmark command and measures CPU-package (RAPL) and GPU-board (NVML) energy. Appends a record to `stage0/results/energy_runs.jsonl`; the record holds the host name and full command paths, so scrub it before committing. |
+| `python stage0/run_baselines.py [--only S] [--dry-run] [--skip-done]` | The whole baseline protocol through `energy.py` |
+| `python stage0/summarize.py [--out F]` | Tables of events/s and nJ/event from the energy records |
+| `julia --project=stage0/julia -t N stage0/julia/run_ssa.jl MODEL.net METHOD T_END N_TRAJ count\|time [SEED]` | JumpProcesses ensembles over N threads (methods: Direct, SortingDirect, RSSA, RSSACR, NRM, DirectCR) |
+| `stage0/cuda/build.bat`; `ssa_dm.exe MODEL.flat T_END N_TRAJ [SEED] [EVENTS_PER_LAUNCH]` | The CUDA ensemble direct method (`ssa_dm_f32.exe`: float accumulators); `MODEL.flat` from `bngnet.py --flat` |
+
+## 3. Build flows
+
+| Command, run from | What it does |
+|---|---|
+| `vivado -mode batch -source <repo>/stage2/synth_ooc.tcl -tclargs PERIOD_NS [synth\|impl]`, from a directory with `lane_model_pkg.sv` | One lane out of context: utilisation, timing, power |
+| `vivado -mode batch -source <repo>/stage2/synth_top.tcl -tclargs PERIOD_NS LANES [BP]`, from the same | The whole lane array out of context |
+| `vivado -mode batch -source <repo>/stage3/synth/build_image.tcl -tclargs LANES [BP]`, from `stage3/build/img_<L>x<M>x<N>` holding `lane_model_pkg.sv` (`gen_model.py --configurable M N`) | The board image. Writes `ssa_zc706.bit` only if timing is met, and `ssa_zc706_ps7_init.tcl`. Set `SSA_BD_ONLY=1` to stop after the block design. |
+| `stage2/check_ram_we.tcl` | Sourced by both build scripts after synthesis; fails the build if a block RAM writes on every cycle |
+| `vivado -mode batch -source <repo>/stage3/arm/mk_xsa.tcl`, from `$SSA_ARM_WORK` | The PS-only platform `zc706_ps.xsa` for the ARM programs |
+| `vitis -s <repo>/stage3/arm/mk_ssarun.py` | Builds `ssarun` (core 0) and `pwrmon1` (core 1) at -O2 in `$SSA_ARM_WORK/ws` |
+| `vivado -mode batch -source stage3/synth/program_zc706.tcl -tclargs BIT` | Programs the ZC706 (`ssafpga board --program` does this after a system reset) |
+
+## 4. The C model `lane_a.exe`
+
+```
+lane_a.exe MODEL.txt SEED FIRST NTRAJ traj|moments [THREADS]
+lane_a.exe MODEL.txt SEED FIRST NTRAJ seq COUNTS.txt [THREADS]
+```
+
+`MODEL.txt` is the lane's whole configuration as integers. It is written by
+`ssa_model.lane_a.export_text(model, cfg, T)`: the formats, the function-unit tables, the initial
+counts, and each reaction's rate mantissa and exponent, reactants and net change.
+- **`moments`** prints one JSON line: trajectories, events, events_per_s, the diagnostic counters,
+  and per-species mean, var and m4.
+- **`traj`** prints one line per trajectory:
+  `index events t_final stalls trunc0 neg ovf absorbed gapx x0 x1 …`. Here `t_final` is the time of
+  the last event in the fixed-point time format: divide by 2^Ft, where Ft is field 4 of line 2 of
+  `MODEL.txt`.
+- **`seq`** reproduces a lane's refill order: COUNTS.txt holds the number of trajectories each slot
+  ran.
+
+The program needs the OpenMP runtime DLL from `$SSA_MINGW_BIN` on PATH.
+
+## 5. Environment variables
+
+| Variable | Default | Read by |
+|---|---|---|
+| `SSA_VIVADO_BIN` | `C:/AMDDesignTools/2026.1/Vivado/bin` | `stage2/sim.py`, `stage2/sim_top.py`, `stage3/run_board.py`, `ssafpga` |
+| `SSA_VITIS_BIN` | `C:/AMDDesignTools/2026.1/Vitis/bin` | `stage3/run_board.py` (xsdb), `ssafpga` |
+| `SSA_MINGW_BIN` | `C:/msys64/mingw64/bin` | everything that runs `lane_a.exe`, and `ssafpga build-c` |
+| `SSA_ARM_WORK` | `C:/temp/ssa_arm` | `stage3/arm/mk_ssarun.py`, `stage3/run_board.py` |
+| `SSA_SLOW` | unset | `compiler/tests`: set it to include the four large networks (about 20 min) |
+| `SSA_BD_ONLY` | unset | `build_image.tcl`: stop after the block design |

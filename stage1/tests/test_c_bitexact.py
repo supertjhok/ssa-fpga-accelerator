@@ -13,7 +13,7 @@ from ssa_model.lane_a import CompiledModel, LaneConfig, export_text, run_ensembl
 
 ROOT = HERE.parent
 EXE = HERE / "c" / "lane_a.exe"
-MINGW = Path(r"C:\msys64\mingw64\bin")
+MINGW = Path(os.environ.get("SSA_MINGW_BIN", r"C:\msys64\mingw64\bin"))
 CASES = [
     (ROOT / "third_party/converted/tests/birth_death.net", 20.0, 12),
     (ROOT / "third_party/converted/tests/dimerisation.net", 5.0, 40),

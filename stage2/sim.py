@@ -25,8 +25,8 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "stage1"))
 from ssa_model.lane_a import CompiledModel, LaneConfig, export_text  # noqa: E402
 
-VIVADO_BIN = Path(r"C:\AMDDesignTools\2026.1\Vivado\bin")
-MINGW = r"C:\msys64\mingw64\bin"
+VIVADO_BIN = Path(os.environ.get("SSA_VIVADO_BIN", r"C:\AMDDesignTools\2026.1\Vivado\bin"))
+MINGW = os.environ.get("SSA_MINGW_BIN", r"C:\msys64\mingw64\bin")
 RTL = [HERE / "rtl" / "ssa_common.sv", HERE / "rtl" / "lane_a.sv"]
 TB = HERE / "tb" / "tb_lane_a.sv"
 

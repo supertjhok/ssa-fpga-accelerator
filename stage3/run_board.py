@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -29,11 +30,12 @@ import pwr  # noqa: E402
 import sim_top  # noqa: E402
 from ssa_model.lane_a import LaneConfig  # noqa: E402
 
-VIVADO = "C:/AMDDesignTools/2026.1/Vivado/bin/vivado.bat"
-XSDB = "C:/AMDDesignTools/2026.1/Vitis/bin/xsdb.bat"
-ELF = Path("C:/temp/ssa_arm/ws/ssarun/build/ssarun.elf")
-ELF1 = Path("C:/temp/ssa_arm/ws/pwrmon1/build/pwrmon1.elf")
-WORK = Path("C:/temp/ssa_arm/run")
+VIVADO = os.path.join(os.environ.get("SSA_VIVADO_BIN", "C:/AMDDesignTools/2026.1/Vivado/bin"), "vivado.bat")
+XSDB = os.path.join(os.environ.get("SSA_VITIS_BIN", "C:/AMDDesignTools/2026.1/Vitis/bin"), "xsdb.bat")
+ARM_WORK = Path(os.environ.get("SSA_ARM_WORK", "C:/temp/ssa_arm"))
+ELF = ARM_WORK / "ws/ssarun/build/ssarun.elf"
+ELF1 = ARM_WORK / "ws/pwrmon1/build/pwrmon1.elf"
+WORK = ARM_WORK / "run"
 CTRL, PROG, OUT = 0x01F00000, 0x02000000, 0x08000000
 OUT_CAP = 0x04000000 // 4                     # 64 MiB of output
 MAGIC = 0x55A0C0DE

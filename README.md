@@ -66,35 +66,57 @@ Lane sizes are reactions × species. The current design targets small networks o
 
 | Folder | Contents |
 |---|---|
-| [docs/](docs/) | Theory digest, literature survey, design-space estimates, model interface, original project plan |
+| [ssafpga/](ssafpga/) | Python API and the `ssafpga` command |
+| [docs/](docs/) | User guide, command reference, API reference, examples; theory digest, literature survey, design-space estimates, model interface, original project plan |
 | [compiler/](compiler/README.md) | SBML import and export, COPASI cross-check |
 | [stage0/](stage0/README.md) | CPU and GPU baselines (Julia JumpProcesses, RSSALib, CUDA) with energy measurement |
 | [stage1/](stage1/README.md) | Bit-exact Python and C model of the lane, precision study, exact tests |
 | [stage2/](stage2/README.md) | RTL (lane, multi-lane top, record DMA), testbenches, simulation and synthesis scripts |
 | [stage3/](stage3/README.md) | ZC706 top, block design, ARM programs, board runner, board results |
 | [refs/](refs/README.md) | Pointers to source documents (no PDFs are committed) |
+| [tests/](tests/) | Tests of the Python API and command |
+
+## Getting started
+
+```
+pip install -e .                                  # the ssafpga package and command
+ssafpga build-c                                   # the bit-exact C model (gcc -O2 -fopenmp)
+python stage0/test_models.py                      # exact-answer test models
+ssafpga info stage0/models/vilar_oscillator.net   # species, reactions, which board image fits
+ssafpga simulate third_party/converted/tests/dimerisation.net 10 -n 20000
+ssafpga check stage1/tests/models/decay.net 5     # RTL lane vs the C model, in xsim (needs Vivado)
+```
+
+or from Python:
+
+```python
+from ssafpga import Model, simulate
+ens = simulate(Model.load("stage0/models/vilar_oscillator.net"), T=50, n=10000)
+print(ens.table())
+```
+
+| Document | |
+|---|---|
+| [docs/user_guide.md](docs/user_guide.md) | Concepts, setup, models (BioNetGen, SBML), simulating, RTL checks, board runs, troubleshooting |
+| [docs/command_reference.md](docs/command_reference.md) | Every command, script and build flow, with options; environment variables |
+| [docs/python_api.md](docs/python_api.md) | The `ssafpga` Python API |
+| [docs/examples.md](docs/examples.md) | Worked runs with their output, from model inspection to the board |
 
 ## Requirements
 
-- **Software model and compiler:**
-  - Python 3 with numpy, scipy and sympy, and python-libsbml;
-  - pytest for the tests;
-  - gcc with OpenMP for the C copy (`gcc -O2 -fopenmp -o lane_a.exe lane_a.c` in `stage1/c`).
-- **RTL simulation and images:** AMD Vivado and Vitis 2026.1 (xsim, synthesis, the ARM programs).
+- **Software model:**
+  - Python 3.10 or later with numpy, scipy, sympy and python-libsbml (installed by `pip install -e .`);
+  - gcc with OpenMP;
+  - pytest for the tests: `python -m pytest stage1 compiler tests`.
+- **RTL simulation and images:** AMD Vivado and Vitis 2026.1.
 - **Board:** a ZC706 evaluation board over JTAG.
 - **Baselines** (optional): Julia with JumpProcesses and Catalyst, a CUDA toolkit, and a JDK for
   RSSALib.
 - **COPASI cross-check** (optional): `pip install python-copasi copasi-basico`.
 
-## Quick start
-
-```
-python -m pytest stage1 compiler                       # model and importer tests
-python stage2/sim.py stage1/tests/models/decay.net 5   # RTL lane vs the C copy, in xsim
-```
-
-Board runs, image builds and the program interface are described in
-[stage3/README.md](stage3/README.md).
+Tool locations are set by environment variables (`SSA_VIVADO_BIN`, `SSA_VITIS_BIN`,
+`SSA_MINGW_BIN`, `SSA_ARM_WORK`); `ssafpga config` shows the paths in effect. The flows were
+developed on Windows.
 
 ## Third-party inputs
 

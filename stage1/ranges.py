@@ -27,7 +27,7 @@ from ssa_model.lane_a import CompiledModel, LaneConfig, export_text  # noqa: E40
 
 ROOT = HERE.parent
 EXE = HERE / "c" / "lane_a.exe"
-MINGW = r"C:\msys64\mingw64\bin"
+MINGW = os.environ.get("SSA_MINGW_BIN", r"C:\msys64\mingw64\bin")
 CASES = [  # model file, T, trajectories (same T as the stage-0 baselines)
     (ROOT / "third_party/catalyst_models/multistate.net", 50.0, 2000),
     (ROOT / "stage0/models/vilar_oscillator.net", 1000.0, 1000),

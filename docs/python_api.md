@@ -1,0 +1,146 @@
+# Python API
+
+```python
+from ssafpga import Model, simulate, trajectories, check_rtl, check_top, run_board
+```
+
+Install with `pip install -e .` from the repository root. The package uses the repository's stage
+code in place, so it has to stay an editable install inside a checkout. Software simulation needs
+`stage1/c/lane_a.exe` (`ssafpga.build_c()`); the hardware functions need Vivado, and the board
+functions need Vitis and a ZC706 ([user_guide.md §2](user_guide.md#2-setting-up)).
+
+## Models
+
+### `Model.load(path, **sbml_options) -> Model`
+
+Loads a BioNetGen `.net`, or an SBML file (`.xml`, `.sbml`). The SBML options are passed to the
+importer:
+- `convention`: `"default"`, `"literal"` or `"copasi"`;
+- `substance_units`: `"declared"`, `"item"` or `"mole"`;
+- `literal`: a bool.
+
+An SBML model with reactions the lane cannot take (order 3 or more, rational laws, rules, events)
+raises an error that names them.
+
+| Attribute | Type | |
+|---|---|---|
+| `name` | `str` | model name |
+| `species` | `list[str]` | species names, in lane order |
+| `x0` | `dict[str, int]` | initial counts |
+| `reactions` | `list[Reaction]` | lane channels |
+| `n_species`, `n_reactions`, `max_order` | `int` | |
+| `lane_size` | `(M, N)` or `None` | smallest board lane that holds the model |
+| `image` | `str` or `None` | its image, e.g. `"img_10x16x16"` |
+| `network` | `bngnet.Network` | the underlying network (stage 0) |
+| `path` | `Path` | the file it came from |
+
+| Method | |
+|---|---|
+| `info() -> dict` | the summary `ssafpga info --json` prints |
+| `to_sbml(out, style="stochastic", volume=1e-15) -> Path` | writes SBML Level 3; `style="deterministic"` for moles and mass-action laws |
+| `compiled(count_bits=17) -> (CompiledModel, LaneConfig)` | the fixed-point form the lane runs (stage 1), for lower-level use with `ssa_model.lane_a` |
+
+### `Reaction`
+
+A lane channel, with propensity `c × Π C(x_i, n_i)`:
+
+| Field | |
+|---|---|
+| `reactants: dict[str, int]` | species → molecules consumed |
+| `products: dict[str, int]` | species → molecules produced |
+| `c: float` | canonical stochastic rate constant |
+| `change` (property) | net change per firing, zeros left out |
+
+`str(reaction)` gives `"DA() + A() -> DAp()   c = 1"`.
+
+### `IMAGES`
+
+`{(16, 16): 10, (24, 16): 7, (32, 16): 5}`: lane size → lanes per board image.
+
+## Software simulation
+
+These functions run the bit-exact C model. Trajectory i uses random stream `first + i` of `seed`,
+and gives the same result as the same stream on the RTL or the board. `model` may be a `Model` or a
+path.
+
+### `simulate(model, T, n=10000, seed=1, first=0, threads=None, count_bits=17) -> Ensemble`
+
+Runs n trajectories to time T and returns the moments at T. `threads=None` uses all cores.
+
+`Ensemble` fields:
+- `model`, `T`, `trajectories`, `events`, `wall_s`;
+- `mean: dict[str, float]` and `var: dict[str, float]`, per species;
+- `flags: dict[str, int]`: `stalls`, `truncated_to_zero`, `negative` and `overflow`, all 0 for a
+  model inside the validated formats (user guide §4).
+
+`ens.table()` formats the mean and variance as text.
+
+### `trajectories(model, T, n=100, seed=1, first=0, threads=None, count_bits=17) -> list[Trajectory]`
+
+Each trajectory's end state, sorted by stream. `Trajectory` fields:
+- `index`: the stream;
+- `events`;
+- `t_last`: time of the last event before T;
+- `counts: dict[str, int]`, the state at T;
+- `absorbed: bool`: no reaction could fire any more.
+
+### `build_c(verbose=False) -> Path`
+
+Compiles `stage1/c/lane_a.exe` with `gcc -O2 -fopenmp`.
+
+## RTL simulation and the board
+
+These wrap the stage scripts and return a `CheckResult`:
+- `passed: bool`; the result is also truthy when the check passed;
+- `summary`: the script's final `PASS …` or `FAIL …` line;
+- `log`: the script's whole output;
+- `results: dict | None`: the JSON record, for board runs with `json_out`.
+
+`echo=True` streams the output as it runs.
+
+Lanes can be given as `LaneSpec(model, T, seed=1, first=None)`, as tuples `(model, T[, seed[, first]])`,
+or as `"MODEL:T[:SEED[:FIRST]]"` strings. `first=None` means 64 × lane index.
+
+### `check_rtl(model, T, slots=64, seed=1, first=0, size=None, echo=False) -> CheckResult`
+
+Runs one lane in xsim against the C model, comparing every field of every slot.
+- `size=None` builds a lane for this model only.
+- `size=(M, N)` or `size="auto"` builds the configurable lane of a board image.
+
+### `check_top(lanes, size, n_lanes=None, refill=0, dma=None, echo=False) -> CheckResult`
+
+Runs the multi-lane top in xsim through its register bus.
+- `refill=N`: N more trajectories per lane.
+- `dma=LOG2`: records go through the record DMA into a 2^LOG2-byte ring.
+
+### `run_board(lanes, size, n_lanes, image=None, program=False, refill=0, dma=None, hash_only=False, power=None, pl_reset=False, timeout=None, json_out=None, echo=True) -> CheckResult`
+
+Runs on the ZC706 and checks against the C model. The parameters are the options of `ssafpga board`
+([command_reference.md](command_reference.md#ssafpga-board---size-m-n---lanes-l-lane)). `image`
+defaults to `stage3/build/img_<n_lanes>x<M>x<N>`.
+
+## Configuration
+
+`ssafpga.config` resolves tool paths from the `SSA_*` environment variables:
+- `vivado_bin()`, `vitis_bin()`, `mingw_bin()` and `arm_work()`;
+- `lane_exe()`;
+- `summary()`, which is what `ssafpga config` prints.
+
+## Example
+
+```python
+from ssafpga import Model, simulate, trajectories, check_rtl
+
+m = Model.load("stage0/models/vilar_oscillator.net")
+print(m, m.image)                               # Model('vilar_oscillator': 9 species, 16 reactions) img_10x16x16
+
+ens = simulate(m, T=50, n=10000, threads=8)
+print(ens.table())
+
+ends = trajectories(m, T=50, n=10)
+print([t.counts["A()"] for t in ends])
+
+assert check_rtl("stage1/tests/models/decay.net", 5)   # xsim vs C model; needs Vivado
+```
+
+More in [examples.md](examples.md).

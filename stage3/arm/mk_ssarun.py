@@ -13,7 +13,7 @@ import re
 import shutil
 import vitis
 
-WORK = "C:/temp/ssa_arm"
+WORK = os.environ.get("SSA_ARM_WORK", "C:/temp/ssa_arm").replace("\\", "/")
 WS = WORK + "/ws"
 HERE = os.path.dirname(os.path.abspath(__file__))
 client = vitis.create_client()

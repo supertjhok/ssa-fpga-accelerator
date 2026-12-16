@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ssafpga"
+version = "0.1.0"
+description = "Gillespie SSA accelerator on the Xilinx ZC706, with its bit-exact software model"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "sympy", "python-libsbml"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+copasi = ["python-copasi", "copasi-basico"]
+
+[project.scripts]
+ssafpga = "ssafpga.cli:main"
+
+[tool.setuptools]
+packages = ["ssafpga"]

@@ -31,7 +31,7 @@ from ssa_model.lane_a import CompiledModel, LaneConfig, export_text  # noqa: E40
 
 TESTS = HERE.parent / "third_party" / "converted" / "tests"
 EXE = HERE / "c" / "lane_a.exe"
-MINGW = r"C:\msys64\mingw64\bin"
+MINGW = os.environ.get("SSA_MINGW_BIN", r"C:\msys64\mingw64\bin")
 
 REFERENCE = dict(W=52, Mc=24, Hm=0, Wsel=0, Wtau=0, nl_k=8, nl_deg=2, rc_k=8, rc_deg=2)
 SWEEP = (

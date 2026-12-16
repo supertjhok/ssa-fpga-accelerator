@@ -153,7 +153,7 @@ def lane_ensemble(sbml: Path, T: float, n: int, seed: int = 11, convention: str 
     cfg = LaneConfig(count_bits=17)
     f = TMP / "lane_model.txt"
     f.write_text(export_text(m, cfg, T))
-    env = dict(os.environ, PATH=r"C:\msys64\mingw64\bin" + os.pathsep + os.environ.get("PATH", ""))
+    env = dict(os.environ, PATH=os.environ.get("SSA_MINGW_BIN", r"C:\msys64\mingw64\bin") + os.pathsep + os.environ.get("PATH", ""))
     out = subprocess.run([str(ROOT / "stage1" / "c" / "lane_a.exe"), str(f), str(seed), "0", str(n), "traj", "20"],
                          capture_output=True, text=True, check=True, env=env).stdout
     rows = [list(map(int, l.split()[9:])) for l in out.strip().splitlines()]
