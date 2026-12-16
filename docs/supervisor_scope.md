@@ -525,3 +525,21 @@ probe's limit).
 `run()` also prepares the plan's engines before its clock starts (`setup_s` in the profile): with
 rates from the log no pilot runs, and the first JumpProcesses call paid the 25 s Julia compile.
 
+
+#### What the regret runs showed (2026-12-16)
+
+Running every plan on 12 cells (paper experiment E4) found the planner's choice at w = 0 within
+1 % of the fastest measured plan in every cell, and at w = 1 within 2.4 % of the lowest measured
+energy on average (worst 18 %, multisite2). Two modelling errors behind the energy misses are now
+fixed:
+- **Power.** The planner charged every CPU engine 60 W and the GPU 75 W while busy. Measured net of
+  idle: CPU engines 30–124 W on 20 threads (median 84 W), the GPU 42–46 W on Vilar and 66–90 W on
+  multisite2. The log now learns each engine's marginal power per model from single-engine runs
+  (`busy_W`: the device's net energy over the engine's busy time); a CPU engine that leaves cores to
+  other devices is charged in proportion to the threads it keeps; an engine is charged at least its
+  smallest job.
+- **Planner and dispatcher disagreed on the smallest job.** The planner kept an engine whose smallest
+  job outlasts the water-filled finish time (the plan then ends at fixed + min_s); the dispatcher
+  dropped it at its first request, so on multisite2 "hybrid + GPU" ran the hybrid alone: 66.5 s
+  against 19.7 s predicted. An engine's first job now counts its smallest job in the finish time, as
+  the plan did; afterwards the tail rule decides. Tests added.

@@ -89,6 +89,7 @@ class Rate:
     source: str                            # pilot / table / log
     min_s: float = 0.0                     # run time of the smallest job, beyond fixed_s: a GPU chunk below
                                            # full occupancy lasts as long as its slowest trajectory
+    power_w: float | None = None           # marginal power while busy, learned per model (else POWER)
 
 
 @dataclass
@@ -201,6 +202,8 @@ def _learned(key: str) -> dict:
                 out.setdefault(eng, {})["rate"] = r
             if "min_s" in r:
                 out.setdefault(eng, {})["min_s"] = r["min_s"]
+            if r.get("busy_W"):
+                out.setdefault(eng, {})["busy_W"] = r["busy_W"]
         bc = d.get("bias_check")
         if bc and "worst_significant" in bc:        # checks made before the current rules are ignored
             out.setdefault(bc["engine"], {})["bias"] = bc["worst_significant"]
@@ -361,6 +364,9 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             rates["dm_gpu"] = Rate("dm_gpu", "gpu", _gpu_rate(p.M) / ev, E.DmGpu.fixed_s, ev, "table")
         else:
             prof["excluded"]["dm_gpu"] = "no events-per-trajectory estimate to cost it"
+    for name in rates:
+        if learned.get(name, {}).get("busy_W"):
+            rates[name] = replace(rates[name], power_w=float(learned[name]["busy_W"]))
     if "dm_gpu" in rates:
         rates["dm_gpu"] = replace(rates["dm_gpu"], min_s=_gpu_min_s(elig["dm_gpu"], p, prefs, ev,
                                                                     learned.get("dm_gpu", {}).get("min_s")))
@@ -417,9 +423,9 @@ def _schedule(rates: list[Rate], n: float) -> tuple[float, dict]:
         R = sum(r.traj_per_s for r in act)
         T = (n + sum(r.traj_per_s * r.fixed_s for r in act)) / R
         if T > act[-1].fixed_s:
+            sh = {r.engine: r.traj_per_s * (T - r.fixed_s) / n for r in act}
             # an engine whose share is shorter than its smallest job ends later than T
-            T = max([T] + [r.fixed_s + r.min_s for r in act])
-            return T, {r.engine: r.traj_per_s * (T - r.fixed_s) / n for r in act}
+            return max([T] + [r.fixed_s + r.min_s for r in act]), sh
     r = rs[0]
     return r.fixed_s + max(n / r.traj_per_s, r.min_s), {r.engine: 1.0}
 
@@ -428,8 +434,10 @@ def _energy(rates: list[Rate], shares: dict, n: float, T: float, prefs: Preferen
     J = 0.0
     for r in rates:
         busy_w, idle_w = POWER[r.device]
+        if r.power_w is not None:
+            busy_w = r.power_w
         s = shares.get(r.engine, 0.0)
-        busy = s * n / r.traj_per_s
+        busy = max(s * n / r.traj_per_s, r.min_s) if s > 0 else 0.0
         J += busy_w * (busy + (r.fixed_s if s > 0 else 0))
         if prefs.energy_basis == "gross" and s > 0:
             J += idle_w * T
@@ -449,10 +457,12 @@ def _shared(S: list[Rate], prefs: Preferences) -> list[Rate]:
     t = prefs.threads
     out = []
     for r in S:
-        tps = r.traj_per_s * (max(1, t - k) / t if r.device == "cpu" and k else 1.0)
+        f = max(1, t - k) / t if r.device == "cpu" and k else 1.0
+        tps = r.traj_per_s * f
         if len(S) > 1:
             tps /= 1.0 + r.fixed_s / chunk_s(r)
-        out.append(replace(r, traj_per_s=tps))
+        pw = r.power_w if r.power_w is not None else POWER[r.device][0]
+        out.append(replace(r, traj_per_s=tps, power_w=pw * f))
     return out
 
 
@@ -613,6 +623,9 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                     T = (left + sum(rates[x].traj_per_s * start[x] for x in xs[:i + 1])) / Rx
                     if i + 1 == len(xs) or T <= start[xs[i + 1]]:
                         break
+                # as the plan did: an engine's first job lasts at least its smallest job, so it is not
+                # dropped at the start of a plan that counted on it (later the tail rule decides)
+                T = max([T] + [start[x] + rates[x].min_s for x in xs[:i + 1] if state["free_at"][x] == 0.0])
                 share = r.traj_per_s * (T - start[name])
                 job_s = max(unit / r.traj_per_s, r.min_s)          # the smallest job's run time
                 if share < want:
@@ -843,6 +856,10 @@ def _log(prof, chunks, bc, best, wall, energy, n):
         if all("threads" in c.info for c in cs):
             # a CPU engine that gave cores to other devices: its rate on all the threads
             tps *= sum(c.n * c.info["of_threads"] / c.info["threads"] for c in cs) / sum(c.n for c in cs)
+        dev = next(c for c in E.ALL if c.name == name).device
+        if len({c.engine for c in chunks}) == 1 and dev in ("cpu", "gpu") and energy.get(f"{dev}_net_J"):
+            # the device's measured energy over the engine's busy time: its marginal power on this model
+            extra["busy_W"] = float(energy[f"{dev}_net_J"]) / max(tot_w, 1e-9)
         rates[name] = dict(traj_per_s=tps, trajectories=tot_n, wall_s=tot_w, chunks=len(cs),
                            events_per_traj=ev, **extra)
     rec = dict(time=time.strftime("%Y-%m-%dT%H:%M:%S"), key=prof["key"], model=prof["name"], n=n, plan=best.label(),

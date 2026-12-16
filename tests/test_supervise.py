@@ -162,3 +162,35 @@ def test_cpu_alternatives_lists_every_exact_cpu_engine():
     alt = {q.label() for q in S.plan(prof, rates, S.Preferences(n=10000, cpu_alternatives=True), 10000)}
     assert {"jump_cpu", "rssa_cpu", "dm_gpu"} <= alt
     assert not any("rssa_cpu" in x and "jump_cpu" in x for x in alt)      # one engine per device
+
+
+def test_execute_keeps_an_engine_the_plan_counted_on():
+    """An engine whose smallest job outlasts the water-filled finish time still takes its first job:
+    the plan counted on it (before, the dispatcher dropped it and the others did all the work)."""
+    from ssafpga import supervise as S, engines as E
+
+    class Fake(E.Engine):
+        exact, uses_streams, method = True, False, "fake"
+
+        def __init__(self, name, device, rate, fixed):
+            self.name, self.device, self.rate, self.fixed = name, device, rate, fixed
+
+        def run(self, p, n, seed, first=None, threads=20, timeout=None):
+            X = np.random.default_rng(seed).poisson(5, size=(n, 1))
+            return E.Chunk(self.name, n, seed, first, [Moments.from_samples(X)], float(n), self.fixed + n / self.rate, {})
+
+    engs = {"a": Fake("a", "cpu", 300.0, 0.05), "g": Fake("g", "gpu", 2000.0, 0.6)}
+    rates = {"a": S.Rate("a", "cpu", 300.0, 0.05, 10.0, "test"),
+             "g": S.Rate("g", "gpu", 2000.0, 0.6, 10.0, "test", min_s=5.0)}
+    chunks = S._execute(None, None, rates, engs, S.Preferences(), 1, {"next": 0}, 3000, list(engs))
+    assert sum(c.n for c in chunks) == 3000
+    assert sum(c.n for c in chunks if c.engine == "g") > 0
+
+
+def test_energy_uses_learned_power_and_the_smallest_job():
+    gpu = S.Rate("dm_gpu", "gpu", 800.0, 0.6, None, "table", min_s=13.0, power_w=45.0)
+    J = S._energy([gpu], {"dm_gpu": 1.0}, 1000, 13.6, S.Preferences())
+    assert abs(J - 45.0 * (13.0 + 0.6)) < 1e-6                 # busy for its smallest job, at 45 W
+    cpu = S.Rate("jump_cpu", "cpu", 1000.0, 0.02, None, "pilot", power_w=90.0)
+    shared = {r.engine: r for r in S._shared([cpu, gpu], S.Preferences())}
+    assert shared["jump_cpu"].power_w < 90.0                    # fewer threads beside the GPU: less power
