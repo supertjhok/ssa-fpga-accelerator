@@ -212,3 +212,13 @@ def test_no_plan_lists_an_engine_without_work():
     labels = [q.label() for q in S.plan(dict(key="test-zero-share", name="x"), {"jump_cpu": cpu, "board": brd},
                                         S.Preferences(n=100), 100)]
     assert "jump_cpu + board" not in labels and "jump_cpu" in labels
+
+
+def test_a_short_run_does_not_replace_a_long_runs_rate(tmp_path, monkeypatch):
+    log = tmp_path / "log.jsonl"
+    rec = lambda tps, wall: json.dumps(dict(key="k", model="m", rates={"jump_cpu": dict(traj_per_s=tps, wall_s=wall)}))
+    log.write_text(rec(2600.0, 40.0) + "\n" + rec(726.0, 0.16) + "\n")
+    monkeypatch.setattr(S, "LOG", log)
+    assert S._learned("k")["jump_cpu"]["rate"]["traj_per_s"] == 2600.0
+    log.write_text(log.read_text() + rec(2400.0, 5.0) + "\n")
+    assert S._learned("k")["jump_cpu"]["rate"]["traj_per_s"] == 2400.0

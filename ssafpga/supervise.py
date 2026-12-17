@@ -185,6 +185,9 @@ def _key(p: E.Problem) -> str:
     return hashlib.sha1((export(p.model) + f"|T={p.T:g}").encode()).hexdigest()[:16]
 
 
+MIN_RATE_WALL_S = 1.0       # engine busy time a logged run needs to set that engine's rate
+
+
 def _learned(key: str) -> dict:
     """The latest measured rate and bias per engine for this problem, from the log."""
     out = {}
@@ -199,7 +202,11 @@ def _learned(key: str) -> dict:
             continue
         for eng, r in d.get("rates", {}).items():
             if "traj_per_s" in r:
-                out.setdefault(eng, {})["rate"] = r
+                # a short run measures latency, not rate (100 Vilar trajectories on 20 threads: 726/s
+                # against 2,600/s from long runs); it never replaces a rate from a run of >= 1 s
+                old = out.get(eng, {}).get("rate")
+                if old is None or r.get("wall_s", 0.0) >= MIN_RATE_WALL_S or old.get("wall_s", 0.0) < MIN_RATE_WALL_S:
+                    out.setdefault(eng, {})["rate"] = r
             if "min_s" in r:
                 out.setdefault(eng, {})["min_s"] = r["min_s"]
             if r.get("busy_W"):
