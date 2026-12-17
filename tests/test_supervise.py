@@ -202,3 +202,13 @@ def test_check_is_sized_for_the_variance():
     assert 4000 < nc < 7000
     assert S._n_check(S.Preferences(accuracy=0.1), 5000, 9) == 5000          # never more than n
     assert S._n_check(S.Preferences(accuracy=0.1, order=1), 1_000_000, 9) < 2500   # mean only: smaller
+
+
+def test_no_plan_lists_an_engine_without_work():
+    # a cold board (100 s bring-up) gets no share of 100 trajectories: "cpu + board" would only
+    # repeat the CPU plan under a misleading label (E7's first plan map showed such ties)
+    cpu = S.Rate("jump_cpu", "cpu", 2600.0, 0.02, None, "pilot")
+    brd = S.Rate("board", "board", 14000.0, 100.1, None, "table")
+    labels = [q.label() for q in S.plan(dict(key="test-zero-share", name="x"), {"jump_cpu": cpu, "board": brd},
+                                        S.Preferences(n=100), 100)]
+    assert "jump_cpu + board" not in labels and "jump_cpu" in labels

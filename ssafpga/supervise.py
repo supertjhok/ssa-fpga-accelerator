@@ -521,6 +521,8 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
                 continue                                    # one engine per device
             S = _shared(list(S), prefs)
             T, sh = _schedule(S, n)
+            if any(sh.get(r.engine, 0.0) <= 0.0 for r in S):
+                continue                    # an engine with no share: the same plan as a subset, mislabelled
             plans.append(Plan([r.engine for r in S], None, None, n, 0, T, _energy(S, sh, n, T, prefs),
                               {s: 0.0 for s in st}, sh))
     # approximate plans: the approximate CPU engine, alone or with exact non-CPU engines (whose
@@ -533,6 +535,8 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
             for S in combinations(others, k):
                 grp = _shared([a, *S], prefs)
                 T, sh = _schedule(grp, n)
+                if any(sh.get(r.engine, 0.0) <= 0.0 for r in grp):
+                    continue
                 Ej = _energy(grp, sh, n, T, prefs)
                 # the bias check needs n_check exact trajectories: from the exact engines in the plan,
                 # and any shortfall run after the plan on the fastest exact engine
