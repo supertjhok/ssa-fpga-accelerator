@@ -445,6 +445,18 @@ def _n_check(prefs: Preferences, n: int, species: int = 64) -> int:
     return int(min(n, need))
 
 
+# Ablations of the execution model, for measuring what each part buys (paper experiment E10).
+# Empty in normal use. "host_cores": CPU engines take every thread beside the GPU and board;
+# "chunk_cost": plans ignore the per-call cost every chunk pays; "min_s": plans and dispatcher ignore
+# an engine's smallest-job time; "tail": the dispatcher's tail rule is off (engines take full chunks
+# until the work runs out).
+ABLATE: set[str] = set()
+
+
+def _min_s(r: Rate) -> float:
+    return 0.0 if "min_s" in ABLATE else r.min_s
+
+
 def _schedule(rates: list[Rate], n: float) -> tuple[float, dict]:
     """Finish time T with sum_i r_i (T - f_i)+ = n, and each engine's share."""
     rs = sorted(rates, key=lambda r: r.fixed_s)
@@ -455,9 +467,9 @@ def _schedule(rates: list[Rate], n: float) -> tuple[float, dict]:
         if T > act[-1].fixed_s:
             sh = {r.engine: r.traj_per_s * (T - r.fixed_s) / n for r in act}
             # an engine whose share is shorter than its smallest job ends later than T
-            return max([T] + [r.fixed_s + r.min_s for r in act]), sh
+            return max([T] + [r.fixed_s + _min_s(r) for r in act]), sh
     r = rs[0]
-    return r.fixed_s + max(n / r.traj_per_s, r.min_s), {r.engine: 1.0}
+    return r.fixed_s + max(n / r.traj_per_s, _min_s(r)), {r.engine: 1.0}
 
 
 def _energy(rates: list[Rate], shares: dict, n: float, T: float, prefs: Preferences) -> float:
@@ -467,7 +479,7 @@ def _energy(rates: list[Rate], shares: dict, n: float, T: float, prefs: Preferen
         if r.power_w is not None:
             busy_w = r.power_w
         s = shares.get(r.engine, 0.0)
-        busy = max(s * n / r.traj_per_s, r.min_s) if s > 0 else 0.0
+        busy = max(s * n / r.traj_per_s, _min_s(r)) if s > 0 else 0.0
         J += busy_w * (busy + (r.fixed_s if s > 0 else 0))
         if prefs.energy_basis == "gross" and s > 0:
             J += idle_w * T
@@ -489,7 +501,7 @@ def _shared(S: list[Rate], prefs: Preferences) -> list[Rate]:
     for r in S:
         f = max(1, t - k) / t if r.device == "cpu" and k else 1.0
         tps = r.traj_per_s * f
-        if len(S) > 1:
+        if len(S) > 1 and "chunk_cost" not in ABLATE:
             tps /= 1.0 + r.fixed_s / chunk_s(r)
         pw = r.power_w if r.power_w is not None else POWER[r.device][0]
         out.append(replace(r, traj_per_s=tps, power_w=pw * f))
@@ -504,6 +516,8 @@ HOST_CORES = {"gpu": 3, "board": 1}
 
 
 def _others(S: list[Rate]) -> int:
+    if "host_cores" in ABLATE:
+        return 0
     k = sum(HOST_CORES.get(r.device, 1) for r in S if r.device != "cpu")
     return k + 1 if k else 0
 
@@ -659,20 +673,20 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                         break
                 # as the plan did: an engine's first job lasts at least its smallest job, so it is not
                 # dropped at the start of a plan that counted on it (later the tail rule decides)
-                T = max([T] + [start[x] + rates[x].min_s for x in xs[:i + 1] if state["free_at"][x] == 0.0])
+                T = max([T] + [start[x] + _min_s(rates[x]) for x in xs[:i + 1] if state["free_at"][x] == 0.0])
                 share = r.traj_per_s * (T - start[name])
-                job_s = max(unit / r.traj_per_s, r.min_s)          # the smallest job's run time
-                if share < want:
+                job_s = max(unit / r.traj_per_s, _min_s(r))        # the smallest job's run time
+                if share < want and "tail" not in ABLATE:
                     # tail: take this engine's share; the smallest job (the board's whole slot round, a GPU
                     # chunk's slowest trajectory) is worth taking only if it ends not much after T
-                    if ((share < unit or share / r.traj_per_s < r.min_s)
+                    if ((share < unit or share / r.traj_per_s < _min_s(r))
                             and not (r.fixed_s + job_s <= 1.25 * T or len(act) == 1)):
                         act.discard(name)
                         return
                     want = max(share, min(unit, left))
                 k = int(max(1, min(want, state["left"])))
                 state["left"] -= k
-                state["free_at"][name] = now + r.fixed_s + max(max(k, unit) / r.traj_per_s, r.min_s)
+                state["free_at"][name] = now + r.fixed_s + max(max(k, unit) / r.traj_per_s, _min_s(r))
                 first = None
                 if eng.uses_streams:
                     first = streams["next"]
