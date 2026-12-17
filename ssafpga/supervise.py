@@ -71,8 +71,8 @@ class Preferences:
     pilot_s: float = 3.0                   # time budget per pilot
     fallback_exact: bool = True            # rerun exactly if the bias check fails ...
     fallback_max: float = 5.0              # ... unless that would take more than this x the plan's time
-    cpu_alternatives: bool = False         # list plans with every exact CPU engine, not only the fastest
-                                           # (to measure what the planner turned down)
+    cpu_alternatives: bool = True          # plans with every exact CPU engine (False: only the one with the
+                                           # highest rate; a rate alone chose wrongly when per-call costs differ)
 
     @property
     def stats(self) -> list[str]:
@@ -186,6 +186,7 @@ def _key(p: E.Problem) -> str:
 
 
 MIN_RATE_WALL_S = 1.0       # engine busy time a logged run needs to set that engine's rate
+MIN_POWER_WALL_S = 2.0      # ... and its power (RAPL/NVML net of idle over 0.13 s gave 8.5 W)
 
 
 def _learned(key: str) -> dict:
@@ -205,11 +206,12 @@ def _learned(key: str) -> dict:
                 # a short run measures latency, not rate (100 Vilar trajectories on 20 threads: 726/s
                 # against 2,600/s from long runs); it never replaces a rate from a run of >= 1 s
                 old = out.get(eng, {}).get("rate")
-                if old is None or r.get("wall_s", 0.0) >= MIN_RATE_WALL_S or old.get("wall_s", 0.0) < MIN_RATE_WALL_S:
+                rank = lambda x: (x.get("wall_s", 0.0) >= MIN_RATE_WALL_S, not x.get("scaled_threads", False))
+                if old is None or rank(r) >= rank(old):
                     out.setdefault(eng, {})["rate"] = r
             if "min_s" in r:
                 out.setdefault(eng, {})["min_s"] = r["min_s"]
-            if r.get("busy_W"):
+            if r.get("busy_W") and r.get("wall_s", 0.0) >= MIN_POWER_WALL_S:
                 out.setdefault(eng, {})["busy_W"] = r["busy_W"]
         bc = d.get("bias_check")
         if bc and "worst_significant" in bc:        # checks made before the current rules are ignored
@@ -349,8 +351,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                                    lr.get("events_per_traj"), "log")
                 continue
         if lr:
-            rates[name] = Rate(name, eng.device, lr["traj_per_s"], lr.get("fixed_s", eng.fixed_s),
-                               lr.get("events_per_traj"), "log")
+            fx_l = min(lr.get("fixed_s", eng.fixed_s), max(2 * eng.fixed_s, eng.fixed_s + 0.2))
+            rates[name] = Rate(name, eng.device, lr["traj_per_s"], fx_l, lr.get("events_per_traj"), "log")
             continue
         if eng.device == "cpu":
             r, ch = _pilot(eng, p, prefs, ev_hint)
@@ -862,7 +864,7 @@ def _log(prof, chunks, bc, best, wall, energy, n):
         if name == "dm_gpu":
             small = [c for c in cs if c.n < E.DmGpu.full_occupancy]
             if small:
-                extra["min_s"] = max(c.wall_s - E.DmGpu.fixed_s for c in small)
+                extra["min_s"] = max(0.0, max(c.wall_s - E.DmGpu.fixed_s for c in small))
             cs = [c for c in cs if c.n >= E.DmGpu.full_occupancy]
             if not cs:
                 rates[name] = extra
@@ -886,13 +888,21 @@ def _log(prof, chunks, bc, best, wall, energy, n):
             # chunks of different sizes: fit wall = fixed + n / rate (kept only if both are sane)
             A = np.array([[1.0, c.n] for c in cs])
             (f, s), *_ = np.linalg.lstsq(A, np.array([c.wall_s for c in cs]), rcond=None)
-            if 0.0 <= f < 10.0 and s > 0 and 0.5 < (1 / s) / tps < 2.0:
+            # (a fitted per-call cost far above the engine's own came from tail chunks: RSSA 0.75 s)
+            if 0.0 <= f <= max(2 * fx, fx + 0.2) and s > 0 and 0.5 < (1 / s) / tps < 2.0:
                 extra["fixed_s"], tps = float(f), float(1 / s)
         if all("threads" in c.info for c in cs):
             # a CPU engine that gave cores to other devices: its rate on all the threads
-            tps *= sum(c.n * c.info["of_threads"] / c.info["threads"] for c in cs) / sum(c.n for c in cs)
+            f_thr = sum(c.n * c.info["of_threads"] / c.info["threads"] for c in cs) / sum(c.n for c in cs)
+            if f_thr > 1.0:
+                # scaled linearly to all threads: an overestimate on this CPU (8 P + 12 E cores: RSSA on
+                # multistate 11.3k/s scaled from 15 threads, 7.5k/s measured on 20), so it is marked and
+                # never replaces a rate measured on all threads
+                tps *= f_thr
+                extra["scaled_threads"] = True
         dev = next(c for c in E.ALL if c.name == name).device
-        if len({c.engine for c in chunks}) == 1 and dev in ("cpu", "gpu") and energy.get(f"{dev}_net_J"):
+        if (len({c.engine for c in chunks}) == 1 and dev in ("cpu", "gpu") and energy.get(f"{dev}_net_J")
+                and tot_w >= MIN_POWER_WALL_S):
             # the device's measured energy over the engine's busy time: its marginal power on this model
             extra["busy_W"] = float(energy[f"{dev}_net_J"]) / max(tot_w, 1e-9)
         rates[name] = dict(traj_per_s=tps, trajectories=tot_n, wall_s=tot_w, chunks=len(cs),

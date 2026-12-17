@@ -157,7 +157,7 @@ def test_cpu_alternatives_lists_every_exact_cpu_engine():
              "jump_cpu": S.Rate("jump_cpu", "cpu", 600.0, 0.02, None, "pilot"),
              "dm_gpu": S.Rate("dm_gpu", "gpu", 800.0, 0.6, 1e5, "table")}
     prof = dict(key="test-cpu-alternatives", name="x")
-    labels = {q.label() for q in S.plan(prof, rates, S.Preferences(n=10000), 10000)}
+    labels = {q.label() for q in S.plan(prof, rates, S.Preferences(n=10000, cpu_alternatives=False), 10000)}
     assert "jump_cpu" not in labels and "rssa_cpu" in labels
     alt = {q.label() for q in S.plan(prof, rates, S.Preferences(n=10000, cpu_alternatives=True), 10000)}
     assert {"jump_cpu", "rssa_cpu", "dm_gpu"} <= alt
@@ -222,3 +222,13 @@ def test_a_short_run_does_not_replace_a_long_runs_rate(tmp_path, monkeypatch):
     assert S._learned("k")["jump_cpu"]["rate"]["traj_per_s"] == 2600.0
     log.write_text(log.read_text() + rec(2400.0, 5.0) + "\n")
     assert S._learned("k")["jump_cpu"]["rate"]["traj_per_s"] == 2400.0
+
+
+def test_a_thread_scaled_rate_yields_to_one_measured_on_all_threads(tmp_path, monkeypatch):
+    # RSSA on multistate: 11.3k/s scaled up from 15 threads in a CPU+GPU+board run, 7.5k/s on all 20
+    log = tmp_path / "log.jsonl"
+    rec = lambda r: json.dumps(dict(key="k", model="m", rates={"rssa_cpu": r}))
+    log.write_text(rec(dict(traj_per_s=7500.0, wall_s=8.0)) + "\n"
+                   + rec(dict(traj_per_s=11300.0, wall_s=93.0, scaled_threads=True)) + "\n")
+    monkeypatch.setattr(S, "LOG", log)
+    assert S._learned("k")["rssa_cpu"]["rate"]["traj_per_s"] == 7500.0
