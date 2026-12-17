@@ -527,7 +527,10 @@ class Board(Engine):
         if not (img / "ssa_zc706.bit").exists() and not self.net_image(p):
             return f"no image {img.name}"
         busy = foreign_board_tools()
-        if busy:
+        if busy and not self.probe(p):
+            # JTAG is needed only to load an image. With this lane size's 10G image already serving,
+            # jobs go over UDP; and a JTAG server our own image load started lingers for a while
+            # (paper E7: Vilar's analysis right after its load excluded the board)
             return "JTAG tools already running (" + ", ".join(busy) + "): the board may be in use"
         return None
 
