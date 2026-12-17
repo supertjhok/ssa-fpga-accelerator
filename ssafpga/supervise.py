@@ -410,9 +410,30 @@ def _bias_of(name: str, learned: dict) -> dict:
     return {s: max(pr.get(s, 0.0), lb.get(s, 0.0)) for s in STATS}
 
 
-def _n_check(prefs: Preferences, n: int) -> int:
-    """Exact trajectories for the bias check: enough to resolve a mean bias at the accuracy limit (3 SE)."""
-    return int(min(n, max(1000, math.ceil((3 / max(prefs.accuracy, 1e-3)) ** 2))))
+CHECK_VERIFIES = ("mean", "var")     # statistics the bias check is sized to verify at the limit
+CHECK_POWER_Z = 0.84                  # one-sided normal quantile of the power wanted (80 %)
+
+
+def _check_threshold(tests: int, groups: int = 32) -> float:
+    """The bias check's significance threshold (Bonferroni-t, family-wise 0.01; see _bias_check)."""
+    from scipy import stats as sst
+    return float(sst.t.ppf(1 - 0.01 / (2 * max(tests, 1)), max(groups - 1, 2)))
+
+
+def _n_check(prefs: Preferences, n: int, species: int = 64) -> int:
+    """Exact trajectories for the bias check: enough for 80 % power to flag a bias at the accuracy
+    limit, at the check's own threshold, on the mean and the variance (CHECK_VERIFIES). E5 found a
+    check sized for the mean alone (max(1000, (3/a)^2)) caught a 0.13 variance bias 0 times in 20.
+    Skewness and kurtosis would need 3-12x more; the report gives their detectable bias instead.
+    `species` sets the number of tests; capped at 64 (rare species are not tested)."""
+    a = max(prefs.accuracy, 1e-3)
+    stats = [s for s in prefs.stats if s in CHECK_VERIFIES] or ["mean"]
+    thr = _check_threshold(min(species, 64) * len(prefs.stats))
+    need = 1000
+    for s in stats:
+        room = (a / (thr + CHECK_POWER_Z)) ** 2 / SE_FACTOR[s] - 1.0 / max(n, 1)
+        need = max(need, math.ceil(1.0 / room) if room > 0 else n)
+    return int(min(n, need))
 
 
 def _schedule(rates: list[Rate], n: float) -> tuple[float, dict]:
@@ -515,7 +536,7 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
                 Ej = _energy(grp, sh, n, T, prefs)
                 # the bias check needs n_check exact trajectories: from the exact engines in the plan,
                 # and any shortfall run after the plan on the fastest exact engine
-                n_check = _n_check(prefs, n)
+                n_check = _n_check(prefs, n, prof.get("N") or 64)
                 check = None
                 n_in = sum(sh.get(r.engine, 0) for r in S) * n
                 if n_in < n_check:
@@ -708,10 +729,13 @@ def _bias_check(approx: list[Moments], exact: list[Moments], prefs: Preferences,
         bad = live & (z > thr) & (b[s] > prefs.accuracy)
         if bad.any():
             fail.append(s)
-    det = {s: float(3 * math.sqrt(SE_FACTOR[s] * (1 / X.n + 1 / A.n))) for s in prefs.stats}
+    # the smallest bias flagged with 80 % power at this threshold (normal-theory SE)
+    det = {s: float((thr + CHECK_POWER_Z) * math.sqrt(SE_FACTOR[s] * (1 / X.n + 1 / A.n))) for s in prefs.stats}
+    verified = [s for s in prefs.stats if det[s] <= prefs.accuracy]
     return dict(engine=name, exact_n=int(X.n), approx_n=int(A.n), tested_species=int(live.sum()),
                 untested_rare_species=rare, worst=worst, worst_upper=upper, worst_significant=sig,
-                threshold_z=thr, failed=fail, limit=prefs.accuracy, detectable=det, **{"pass": not fail})
+                threshold_z=thr, failed=fail, limit=prefs.accuracy, detectable=det, verified=verified,
+                **{"pass": not fail})
 
 
 def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | None = None, seed: int = 1,

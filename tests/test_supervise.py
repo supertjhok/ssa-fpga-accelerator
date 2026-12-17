@@ -194,3 +194,11 @@ def test_energy_uses_learned_power_and_the_smallest_job():
     cpu = S.Rate("jump_cpu", "cpu", 1000.0, 0.02, None, "pilot", power_w=90.0)
     shared = {r.engine: r for r in S._shared([cpu, gpu], S.Preferences())}
     assert shared["jump_cpu"].power_w < 90.0                    # fewer threads beside the GPU: less power
+
+
+def test_check_is_sized_for_the_variance():
+    # E5: a check of 1,000 exact trajectories caught a 0.13 variance bias 0 times in 20 at limit 0.1
+    nc = S._n_check(S.Preferences(accuracy=0.1), 1_000_000, 9)
+    assert 4000 < nc < 7000
+    assert S._n_check(S.Preferences(accuracy=0.1), 5000, 9) == 5000          # never more than n
+    assert S._n_check(S.Preferences(accuracy=0.1, order=1), 1_000_000, 9) < 2500   # mean only: smaller

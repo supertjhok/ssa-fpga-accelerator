@@ -543,3 +543,24 @@ fixed:
   dropped it at its first request, so on multisite2 "hybrid + GPU" ran the hybrid alone: 66.5 s
   against 19.7 s predicted. An engine's first job now counts its smallest job in the finish time, as
   the plan did; afterwards the tail rule decides. Tests added.
+
+#### How strong the bias check is (2026-12-16)
+
+Paper experiment E5 measured the check. Exact against exact (RSSA, JumpProcesses, the GPU; multistate,
+Vilar, BCR): 0 false rejects in 80. Injected biases, with the check at 1,000 exact against 10,000
+approximate trajectories: a mean bias of 0.19–0.22 SD was caught 18 times in 20, but a variance bias
+of 0.13–0.15 (above the 0.1 limit) at most once in 20. The check was sized for the mean alone
+(max(1000, (3/a)²)), and at the Bonferroni-t threshold (about 4–5 standard errors) that is far too
+few for the variance.
+
+Decision (author): size the check for 80 % power at the limit on the **mean and the variance**, at
+the check's own threshold. At accuracy 0.1 that is about 5,000–6,800 exact trajectories (depending on
+how many species are tested), and the whole ensemble below about n = 10⁴, where an approximate plan
+then cannot pay. Skewness and kurtosis would need 3–12× more; the report gives their smallest
+detectable bias and lists them as not verified (`verified` in the check's result).
+
+E3's one failed check (BCR hybrid, skewness 0.46 against 1,000 JumpProcesses trajectories) did not
+reproduce with 10,000 trajectories on each side of hybrid, RSSA and JumpProcesses: every pair passed.
+
+The JumpProcesses worker now runs Julia's binary rather than juliaup's launcher (a Windows app
+alias): behind the launcher it hung once for 900 s and once exited silently.

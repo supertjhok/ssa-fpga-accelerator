@@ -263,7 +263,7 @@ class JumpCpu(Engine):
             return
         log = config.ROOT / "logs" / "jump_server.log"          # Julia's warnings and errors, for diagnosis
         log.parent.mkdir(parents=True, exist_ok=True)
-        cls._proc = subprocess.Popen([str(cls.JULIA), f"--project={cls.PROJECT}", "-t", str(threads), str(cls.SERVER)],
+        cls._proc = subprocess.Popen([str(cls._binary()), f"--project={cls.PROJECT}", "-t", str(threads), str(cls.SERVER)],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log.open("a"),
                                      text=True, bufsize=1)
         cls._lines = queue.Queue()
@@ -277,6 +277,25 @@ class JumpCpu(Engine):
         threading.Thread(target=pump, args=(cls._proc.stdout, cls._lines), daemon=True).start()
         atexit.register(cls.stop)
         cls._reply(600.0)                       # the "ready" line, after Catalyst has loaded
+
+    _bin = None
+
+    @classmethod
+    def _binary(cls) -> Path:
+        """The Julia binary itself. JULIA is juliaup's launcher (a Windows app alias), which may check
+        for updates before starting Julia; a long-lived worker behind it hung once for 900 s and once
+        exited without a word (2026-12-16), so the worker runs the binary the launcher points at."""
+        if cls._bin is None:
+            cls._bin = cls.JULIA
+            try:
+                r = subprocess.run([str(cls.JULIA), "-e", 'print(joinpath(Sys.BINDIR, "julia.exe"))'],
+                                   capture_output=True, text=True, timeout=120)
+                b = Path(r.stdout.strip())
+                if r.returncode == 0 and b.exists():
+                    cls._bin = b
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        return cls._bin
 
     @classmethod
     def stop(cls):
@@ -299,8 +318,9 @@ class JumpCpu(Engine):
             cls._proc = None
             raise subprocess.TimeoutExpired("jump_server.jl", timeout)
         if line is None:
+            code = cls._proc.wait(10) if cls._proc is not None else None
             cls._proc = None
-            raise RuntimeError("jump_server.jl exited")
+            raise RuntimeError(f"jump_server.jl exited (code {code}; see logs/jump_server.log)")
         return json.loads(line)
 
     @classmethod
