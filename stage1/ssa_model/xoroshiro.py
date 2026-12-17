@@ -114,8 +114,15 @@ def stream_state(seed: int, i: int) -> tuple[int, int]:
     return v & MASK64, v >> 64
 
 
+# Ablation (paper experiment E10): reach stream `start` by stepping from stream 0, as before
+# stream_state existed (each board job then cost time growing with its first stream: 4 s at 60,000).
+SEQUENTIAL = False
+
+
 def stream_states(seed: int, n: int, start: int = 0) -> list[tuple[int, int]]:
     """Start states of streams start..n-1 (stream i = seed state jumped 2^64 * i steps)."""
+    if SEQUENTIAL and start:
+        return stream_states(seed, n, 0)[start:]
     s = stream_state(seed, start) if start else seed_state(seed)
     out = []
     for _ in range(start, n):
