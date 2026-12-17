@@ -212,7 +212,10 @@ def _learned(key: str) -> dict:
             if "min_s" in r:
                 out.setdefault(eng, {})["min_s"] = r["min_s"]
             if r.get("busy_W") and r.get("wall_s", 0.0) >= MIN_POWER_WALL_S:
-                out.setdefault(eng, {})["busy_W"] = r["busy_W"]
+                # a power measured with the device to itself is not replaced by one from a mixed run
+                if not (r.get("power_shared") and out.get(eng, {}).get("busy_W_alone")):
+                    out.setdefault(eng, {})["busy_W"] = r["busy_W"]
+                    out[eng]["busy_W_alone"] = not r.get("power_shared", False)
         bc = d.get("bias_check")
         if bc and "worst_significant" in bc:        # checks made before the current rules are ignored
             out.setdefault(bc["engine"], {})["bias"] = bc["worst_significant"]
@@ -915,10 +918,18 @@ def _log(prof, chunks, bc, best, wall, energy, n):
                 tps *= f_thr
                 extra["scaled_threads"] = True
         dev = next(c for c in E.ALL if c.name == name).device
-        if (len({c.engine for c in chunks}) == 1 and dev in ("cpu", "gpu") and energy.get(f"{dev}_net_J")
+        ran = {c.engine for c in chunks}
+        on_dev = [x for x in ran if next(c for c in E.ALL if c.name == x).device == dev]
+        if (on_dev == [name] and dev in ("cpu", "gpu") and energy.get(f"{dev}_net_J")
                 and tot_w >= MIN_POWER_WALL_S):
-            # the device's measured energy over the engine's busy time: its marginal power on this model
+            # the device's measured energy over the engine's busy time: its marginal power on this model.
+            # Learned whenever the engine is the only one on its device (E11: the hybrid never ran alone,
+            # so the plan priced it at the 60 W default and predicted half its energy). With other
+            # devices running, the CPU figure includes their host processes: marked, and a figure from
+            # a run on the device alone wins over it
             extra["busy_W"] = float(energy[f"{dev}_net_J"]) / max(tot_w, 1e-9)
+            if len(ran) > 1:
+                extra["power_shared"] = True
         rates[name] = dict(traj_per_s=tps, trajectories=tot_n, wall_s=tot_w, chunks=len(cs),
                            events_per_traj=ev, **extra)
     rec = dict(time=time.strftime("%Y-%m-%dT%H:%M:%S"), key=prof["key"], model=prof["name"], n=n, plan=best.label(),

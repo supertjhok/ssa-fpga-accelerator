@@ -232,3 +232,16 @@ def test_a_thread_scaled_rate_yields_to_one_measured_on_all_threads(tmp_path, mo
                    + rec(dict(traj_per_s=11300.0, wall_s=93.0, scaled_threads=True)) + "\n")
     monkeypatch.setattr(S, "LOG", log)
     assert S._learned("k")["rssa_cpu"]["rate"]["traj_per_s"] == 7500.0
+
+
+def test_a_power_from_a_mixed_run_is_learned_but_yields_to_one_measured_alone(tmp_path, monkeypatch):
+    # E11: the hybrid only ever ran beside the board, so no power was learned and the plan priced it
+    # at the 60 W default (half its measured energy)
+    log = tmp_path / "log.jsonl"
+    rec = lambda w, shared: json.dumps(dict(key="k", model="m", rates={"hybrid_cpu": dict(
+        traj_per_s=50.0, wall_s=7.0, busy_W=w, **({"power_shared": True} if shared else {}))}))
+    log.write_text(rec(125.0, True) + "\n")
+    monkeypatch.setattr(S, "LOG", log)
+    assert S._learned("k")["hybrid_cpu"]["busy_W"] == 125.0          # mixed run: better than the default
+    log.write_text(log.read_text() + rec(100.0, False) + "\n" + rec(130.0, True) + "\n")
+    assert S._learned("k")["hybrid_cpu"]["busy_W"] == 100.0          # the device alone wins
