@@ -114,12 +114,28 @@ def test_capabilities():
     for cls in E.ALL:
         e = cls() if cls is not E.Board else cls(False)
         if e.name in ("ir_ref", "rssa_cpu", "hybrid_cpu", "jump_cpu", "tauleap_cpu", "dm_gpu",    # W3/W4: they read the IR
-                      "lane_c", "board"):                                                        # W5: timeline mode
+                      "lane_c", "board", "tauleap_gpu"):                                         # W5: timeline; W6
             assert e.capable(plain) is None and e.capable(grown) is None and e.capable(grid) is None
             continue
-        assert e.capable(plain) is None
-        assert "division" in e.capable(grown)
-        assert "final time" in e.capable(grid)
+        assert e.name in ("split_cpu", "split_gpu")                     # lattices only (W6)
+        assert all("lattice" in e.capable(q) for q in (plain, grown, grid))
+
+
+def test_lattice_routing():
+    """W6: an IR lattice keeps growth inside the voxels; the board and lane_c refuse it, every IR engine and the
+    splitting engines take it."""
+    m = Model.load(BD).with_growth(0.1).on_lattice((2, 2), {Model.load(BD).species[0]: 1.0})
+    p = E.Problem(m, 4.0, times=[1, 2, 4])
+    assert {"lattice", "division", "volume_exponential"} <= p.features and p.N == 8
+    hops = [r for r in m.ir.reactions if r.note == "hop"]
+    assert len(hops) == 8 and all(r.prop.scales == {f"V:{m.ir.compartments[0].id}": -1.0} for r in hops)
+    for cls in E.ALL:
+        e = cls() if cls is not E.Board else cls(False)
+        why = e.capable(p)
+        if e.name in ("lane_c", "board"):
+            assert "lattice" in why
+        else:
+            assert why is None, (e.name, why)
 
 
 def test_order3_capability():

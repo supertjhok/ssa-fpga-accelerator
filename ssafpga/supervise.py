@@ -60,6 +60,8 @@ BOARD_DRAIN = 2.8e6
 BIAS_PRIOR = {"hybrid_cpu": dict(mean=0.03, var=0.05, skew=0.05, exkurt=0.10),
               "tauleap_cpu": dict(mean=0.03, var=0.06, skew=0.10, exkurt=0.20),
               "split_cpu": dict(mean=0.03, var=0.05, skew=0.05, exkurt=0.10)}
+BIAS_PRIOR["tauleap_gpu"] = BIAS_PRIOR["tauleap_cpu"]      # W6: the same methods on the GPU
+BIAS_PRIOR["split_gpu"] = BIAS_PRIOR["split_cpu"]
 SE_FACTOR = dict(mean=1.0, var=2.0, skew=6.0, exkurt=24.0)    # n * SE^2 for a normal distribution
 
 
@@ -309,9 +311,11 @@ def _gpu_min_s(eng: E.Engine, p: E.Problem, prefs: Preferences, ev: float | None
         return est
 
 
-def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | None) -> tuple[Rate, list]:
+def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | None, n0: int | None = None,
+           budget: float | None = None) -> tuple[Rate, list]:
     """Time the engine on growing ensembles until a run takes >= 1 s or the budget is spent."""
-    n = prefs.threads
+    n = n0 or prefs.threads
+    budget = budget or prefs.pilot_s
     if ev_hint and eng.device == "cpu":
         # one trajectory per thread at ~5e6 events/s per thread: skip if even that is too long
         if ev_hint / 5e6 > prefs.pilot_s:
@@ -323,7 +327,7 @@ def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | Non
     except Exception:
         return None, []
     while True:
-        left = prefs.pilot_s - spent
+        left = budget - spent
         if left <= 0.05:
             break
         try:                                    # pilot moments are not reused
@@ -334,7 +338,7 @@ def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | Non
             break
         chunks.append(c)
         spent += c.wall_s
-        if c.wall_s >= 1.0 or spent + 2.2 * c.wall_s > prefs.pilot_s:
+        if c.wall_s >= 1.0 or spent + 2.2 * c.wall_s > budget:
             break
         n *= 2
         seed += 1
@@ -413,6 +417,16 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                 r = Rate(name, "cpu", tps, eng.fixed_s, ev_hint, "estimate (pilot over budget)")
             if r is None:
                 prof["excluded"][name] = "its pilot did not finish one trajectory per thread within the budget"
+                del elig[name]
+                continue
+            rates[name] = r
+            pilot_moms[name] = [q for c in ch for q in c.parts]
+        elif name != "dm_gpu":
+            # the GPU's approximate engines (W6): a pilot from ~1,000 trajectories (fewer leave the GPU idle and
+            # say nothing about its rate); measured runs in the log replace it
+            r, ch = _pilot(eng, p, prefs, ev_hint, n0=1024, budget=4 * prefs.pilot_s)
+            if r is None:
+                prof["excluded"][name] = "its pilot did not finish 1,024 trajectories within the budget"
                 del elig[name]
                 continue
             rates[name] = r

@@ -1,0 +1,466 @@
+[
+ {
+  "level": "1e3",
+  "mu0": 40,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 1,
+  "cdf_tables": 0,
+  "cornish_fisher": 0,
+  "n": 16000,
+  "vs_exact": {
+   "z_max": 2.98,
+   "z_rms": 0.98,
+   "var_err_med": 0.0135
+  },
+  "vs_spatial_os": {
+   "z_max": 3.61,
+   "z_rms": 1.09,
+   "var_err_med": 0.0115
+  },
+  "reaction_events_per_traj": 826.586,
+  "draws_per_traj": 312895,
+  "bernoulli_draws_per_traj": 303832,
+  "geometric_draws_per_traj": 9062.27,
+  "normal_draws_per_traj": 0,
+  "reaction_cycles_per_traj": 53305.2,
+  "diffusion_cycles_per_traj": 1658460.0,
+  "cycles_per_traj": 1711770.0,
+  "lane_ms_per_traj": 8.5588
+ },
+ {
+  "level": "1e3",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 1,
+  "cdf_tables": 0,
+  "cornish_fisher": 0,
+  "n": 16000,
+  "vs_exact": {
+   "z_max": 2.98,
+   "z_rms": 0.98,
+   "var_err_med": 0.0135
+  },
+  "vs_spatial_os": {
+   "z_max": 3.61,
+   "z_rms": 1.09,
+   "var_err_med": 0.0115
+  },
+  "reaction_events_per_traj": 826.586,
+  "draws_per_traj": 312895,
+  "bernoulli_draws_per_traj": 303832,
+  "geometric_draws_per_traj": 9062.27,
+  "normal_draws_per_traj": 0,
+  "reaction_cycles_per_traj": 53305.2,
+  "diffusion_cycles_per_traj": 1658460.0,
+  "cycles_per_traj": 1711770.0,
+  "lane_ms_per_traj": 8.5588
+ },
+ {
+  "level": "1e3",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 1,
+  "cdf_tables": 0,
+  "cornish_fisher": 1,
+  "n": 16000,
+  "vs_exact": {
+   "z_max": 2.98,
+   "z_rms": 0.98,
+   "var_err_med": 0.0135
+  },
+  "vs_spatial_os": {
+   "z_max": 3.61,
+   "z_rms": 1.09,
+   "var_err_med": 0.0115
+  },
+  "reaction_events_per_traj": 826.586,
+  "draws_per_traj": 312895,
+  "bernoulli_draws_per_traj": 303832,
+  "geometric_draws_per_traj": 9062.27,
+  "normal_draws_per_traj": 0,
+  "reaction_cycles_per_traj": 53305.2,
+  "diffusion_cycles_per_traj": 1658460.0,
+  "cycles_per_traj": 1711770.0,
+  "lane_ms_per_traj": 8.5588
+ },
+ {
+  "level": "1e3",
+  "mu0": 4,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 1,
+  "cdf_tables": 0,
+  "cornish_fisher": 1,
+  "n": 16000,
+  "vs_exact": {
+   "z_max": 2.83,
+   "z_rms": 0.92,
+   "var_err_med": 0.0139
+  },
+  "vs_spatial_os": {
+   "z_max": 2.72,
+   "z_rms": 1.01,
+   "var_err_med": 0.0104
+  },
+  "reaction_events_per_traj": 826.429,
+  "draws_per_traj": 312892,
+  "bernoulli_draws_per_traj": 303827,
+  "geometric_draws_per_traj": 9062.6,
+  "normal_draws_per_traj": 2.03194,
+  "reaction_cycles_per_traj": 53307,
+  "diffusion_cycles_per_traj": 1658450.0,
+  "cycles_per_traj": 1711760.0,
+  "lane_ms_per_traj": 8.5588
+ },
+ {
+  "level": "1e3",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 1,
+  "cdf_tables": 1,
+  "cornish_fisher": 1,
+  "n": 16000,
+  "vs_exact": {
+   "z_max": 3.2,
+   "z_rms": 1.0,
+   "var_err_med": 0.0129
+  },
+  "vs_spatial_os": {
+   "z_max": 4.59,
+   "z_rms": 1.14,
+   "var_err_med": 0.01
+  },
+  "reaction_events_per_traj": 826.447,
+  "draws_per_traj": 312881,
+  "bernoulli_draws_per_traj": 303817,
+  "geometric_draws_per_traj": 9064.16,
+  "normal_draws_per_traj": 0,
+  "reaction_cycles_per_traj": 53303.1,
+  "diffusion_cycles_per_traj": 454573,
+  "cycles_per_traj": 507876,
+  "lane_ms_per_traj": 2.5394
+ },
+ {
+  "level": "1e3",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 2,
+  "cdf_tables": 1,
+  "cornish_fisher": 1,
+  "n": 16000,
+  "vs_exact": {
+   "z_max": 3.2,
+   "z_rms": 1.0,
+   "var_err_med": 0.0129
+  },
+  "vs_spatial_os": {
+   "z_max": 4.59,
+   "z_rms": 1.14,
+   "var_err_med": 0.01
+  },
+  "reaction_events_per_traj": 826.447,
+  "draws_per_traj": 312881,
+  "bernoulli_draws_per_traj": 303817,
+  "geometric_draws_per_traj": 9064.16,
+  "normal_draws_per_traj": 0,
+  "reaction_cycles_per_traj": 53303.1,
+  "diffusion_cycles_per_traj": 288886,
+  "cycles_per_traj": 342189,
+  "lane_ms_per_traj": 1.7109
+ },
+ {
+  "level": "1e3",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 4,
+  "cdf_tables": 1,
+  "cornish_fisher": 1,
+  "n": 16000,
+  "vs_exact": {
+   "z_max": 3.2,
+   "z_rms": 1.0,
+   "var_err_med": 0.0129
+  },
+  "vs_spatial_os": {
+   "z_max": 4.59,
+   "z_rms": 1.14,
+   "var_err_med": 0.01
+  },
+  "reaction_events_per_traj": 826.447,
+  "draws_per_traj": 312881,
+  "bernoulli_draws_per_traj": 303817,
+  "geometric_draws_per_traj": 9064.16,
+  "normal_draws_per_traj": 0,
+  "reaction_cycles_per_traj": 53303.1,
+  "diffusion_cycles_per_traj": 245760,
+  "cycles_per_traj": 299063,
+  "lane_ms_per_traj": 1.4953
+ },
+ {
+  "level": "1e3",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 8,
+  "cdf_tables": 1,
+  "cornish_fisher": 1,
+  "n": 16000,
+  "vs_exact": {
+   "z_max": 3.2,
+   "z_rms": 1.0,
+   "var_err_med": 0.0129
+  },
+  "vs_spatial_os": {
+   "z_max": 4.59,
+   "z_rms": 1.14,
+   "var_err_med": 0.01
+  },
+  "reaction_events_per_traj": 826.447,
+  "draws_per_traj": 312881,
+  "bernoulli_draws_per_traj": 303817,
+  "geometric_draws_per_traj": 9064.16,
+  "normal_draws_per_traj": 0,
+  "reaction_cycles_per_traj": 53303.1,
+  "diffusion_cycles_per_traj": 245760,
+  "cycles_per_traj": 299063,
+  "lane_ms_per_traj": 1.4953
+ },
+ {
+  "level": "1e5",
+  "mu0": 40,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 1,
+  "cdf_tables": 0,
+  "cornish_fisher": 0,
+  "n": 8000,
+  "vs_exact": {
+   "z_max": 2.62,
+   "z_rms": 0.96,
+   "var_err_med": 0.0305
+  },
+  "vs_spatial_os": {
+   "z_max": 3.28,
+   "z_rms": 1.02,
+   "var_err_med": 0.0167
+  },
+  "reaction_events_per_traj": 82649.1,
+  "draws_per_traj": 550248,
+  "bernoulli_draws_per_traj": 81012.4,
+  "geometric_draws_per_traj": 380649,
+  "normal_draws_per_traj": 88586.8,
+  "reaction_cycles_per_traj": 226509,
+  "diffusion_cycles_per_traj": 10968300.0,
+  "cycles_per_traj": 11194800.0,
+  "lane_ms_per_traj": 55.974
+ },
+ {
+  "level": "1e5",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 1,
+  "cdf_tables": 0,
+  "cornish_fisher": 0,
+  "n": 8000,
+  "vs_exact": {
+   "z_max": 2.61,
+   "z_rms": 0.98,
+   "var_err_med": 0.0343
+  },
+  "vs_spatial_os": {
+   "z_max": 2.52,
+   "z_rms": 0.95,
+   "var_err_med": 0.0145
+  },
+  "reaction_events_per_traj": 82655.1,
+  "draws_per_traj": 550239,
+  "bernoulli_draws_per_traj": 80937.3,
+  "geometric_draws_per_traj": 65360.8,
+  "normal_draws_per_traj": 403941,
+  "reaction_cycles_per_traj": 226512,
+  "diffusion_cycles_per_traj": 2010460.0,
+  "cycles_per_traj": 2236970.0,
+  "lane_ms_per_traj": 11.1849
+ },
+ {
+  "level": "1e5",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 1,
+  "cdf_tables": 0,
+  "cornish_fisher": 1,
+  "n": 8000,
+  "vs_exact": {
+   "z_max": 2.71,
+   "z_rms": 0.92,
+   "var_err_med": 0.0332
+  },
+  "vs_spatial_os": {
+   "z_max": 3.16,
+   "z_rms": 1.03,
+   "var_err_med": 0.0163
+  },
+  "reaction_events_per_traj": 82650.8,
+  "draws_per_traj": 550248,
+  "bernoulli_draws_per_traj": 81012.8,
+  "geometric_draws_per_traj": 65230.9,
+  "normal_draws_per_traj": 404005,
+  "reaction_cycles_per_traj": 226520,
+  "diffusion_cycles_per_traj": 2010630.0,
+  "cycles_per_traj": 2237150.0,
+  "lane_ms_per_traj": 11.1858
+ },
+ {
+  "level": "1e5",
+  "mu0": 4,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 1,
+  "cdf_tables": 0,
+  "cornish_fisher": 1,
+  "n": 8000,
+  "vs_exact": {
+   "z_max": 3.05,
+   "z_rms": 0.96,
+   "var_err_med": 0.0318
+  },
+  "vs_spatial_os": {
+   "z_max": 3.38,
+   "z_rms": 1.06,
+   "var_err_med": 0.0162
+  },
+  "reaction_events_per_traj": 82644.1,
+  "draws_per_traj": 550232,
+  "bernoulli_draws_per_traj": 80981.6,
+  "geometric_draws_per_traj": 4569.9,
+  "normal_draws_per_traj": 464681,
+  "reaction_cycles_per_traj": 226500,
+  "diffusion_cycles_per_traj": 1623150.0,
+  "cycles_per_traj": 1849650.0,
+  "lane_ms_per_traj": 9.2483
+ },
+ {
+  "level": "1e5",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 1,
+  "cdf_tables": 1,
+  "cornish_fisher": 1,
+  "n": 8000,
+  "vs_exact": {
+   "z_max": 2.66,
+   "z_rms": 0.94,
+   "var_err_med": 0.0333
+  },
+  "vs_spatial_os": {
+   "z_max": 3.0,
+   "z_rms": 0.98,
+   "var_err_med": 0.0145
+  },
+  "reaction_events_per_traj": 82649.3,
+  "draws_per_traj": 550249,
+  "bernoulli_draws_per_traj": 81009.5,
+  "geometric_draws_per_traj": 65233.6,
+  "normal_draws_per_traj": 404006,
+  "reaction_cycles_per_traj": 226522,
+  "diffusion_cycles_per_traj": 1074840.0,
+  "cycles_per_traj": 1301360.0,
+  "lane_ms_per_traj": 6.5068
+ },
+ {
+  "level": "1e5",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 2,
+  "cdf_tables": 1,
+  "cornish_fisher": 1,
+  "n": 8000,
+  "vs_exact": {
+   "z_max": 2.66,
+   "z_rms": 0.94,
+   "var_err_med": 0.0333
+  },
+  "vs_spatial_os": {
+   "z_max": 3.0,
+   "z_rms": 0.98,
+   "var_err_med": 0.0145
+  },
+  "reaction_events_per_traj": 82649.3,
+  "draws_per_traj": 550249,
+  "bernoulli_draws_per_traj": 81009.5,
+  "geometric_draws_per_traj": 65233.6,
+  "normal_draws_per_traj": 404006,
+  "reaction_cycles_per_traj": 226522,
+  "diffusion_cycles_per_traj": 599018,
+  "cycles_per_traj": 825539,
+  "lane_ms_per_traj": 4.1277
+ },
+ {
+  "level": "1e5",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 4,
+  "cdf_tables": 1,
+  "cornish_fisher": 1,
+  "n": 8000,
+  "vs_exact": {
+   "z_max": 2.66,
+   "z_rms": 0.94,
+   "var_err_med": 0.0333
+  },
+  "vs_spatial_os": {
+   "z_max": 3.0,
+   "z_rms": 0.98,
+   "var_err_med": 0.0145
+  },
+  "reaction_events_per_traj": 82649.3,
+  "draws_per_traj": 550249,
+  "bernoulli_draws_per_traj": 81009.5,
+  "geometric_draws_per_traj": 65233.6,
+  "normal_draws_per_traj": 404006,
+  "reaction_cycles_per_traj": 226522,
+  "diffusion_cycles_per_traj": 361231,
+  "cycles_per_traj": 587753,
+  "lane_ms_per_traj": 2.9388
+ },
+ {
+  "level": "1e5",
+  "mu0": 10,
+  "nb": 16,
+  "zb": 10,
+  "samplers": 8,
+  "cdf_tables": 1,
+  "cornish_fisher": 1,
+  "n": 8000,
+  "vs_exact": {
+   "z_max": 2.66,
+   "z_rms": 0.94,
+   "var_err_med": 0.0333
+  },
+  "vs_spatial_os": {
+   "z_max": 3.0,
+   "z_rms": 0.98,
+   "var_err_med": 0.0145
+  },
+  "reaction_events_per_traj": 82649.3,
+  "draws_per_traj": 550249,
+  "bernoulli_draws_per_traj": 81009.5,
+  "geometric_draws_per_traj": 65233.6,
+  "normal_draws_per_traj": 404006,
+  "reaction_cycles_per_traj": 226522,
+  "diffusion_cycles_per_traj": 255897,
+  "cycles_per_traj": 482419,
+  "lane_ms_per_traj": 2.4121
+ }
+]

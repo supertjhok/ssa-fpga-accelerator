@@ -1,0 +1,105 @@
+"""W6 (docs/work_plan.md): lattices in the model IR (compiler/lattice.py) and the splitting engines on them."""
+import sys
+
+import numpy as np
+import pytest
+
+from ssafpga import Model, config
+from ssafpga import engines as E
+
+for d in ("compiler", "study", "stage0"):
+    sys.path.insert(0, str(config.ROOT / d))
+import bngnet  # noqa: E402
+import ir as I  # noqa: E402
+import lattice  # noqa: E402
+import spatial  # noqa: E402
+
+
+def _bind(n0=200, c=5e-3):
+    rx = [bngnet.Reaction(reactants={0: 1, 1: 1}, products={2: 1}, c=c, k_bng=c, rate_expr=repr(c), name="on"),
+          bngnet.Reaction(reactants={2: 1}, products={0: 1, 1: 1}, c=1.0, k_bng=1.0, rate_expr="1.0", name="off")]
+    return bngnet.Network(name="bind", species=["A", "B", "C"], x0=[n0, n0, 0], reactions=rx, params={})
+
+
+HOP = {"A": 4.0, "B": 4.0, "C": 2.0}
+
+
+def test_neighbours():
+    nb = lattice.neighbours((2, 3))
+    assert nb[0] == [3, 1] and sorted(nb[4]) == [1, 3, 5] and sum(map(len, nb)) == 2 * (1 * 3 + 2 * 2)
+    assert lattice.neighbours((3,)) == [[1], [0, 2], [1]]
+
+
+def test_matches_study_compartmentalize():
+    """The IR expansion equals study/spatial.compartmentalize's network: same species order, initial counts,
+    and the same reactions with the same constants (as a multiset of (reactants, net change, c))."""
+    net = _bind()
+    a = lattice.on_lattice(I.from_network(net), (2, 2, 2), HOP)
+    b = spatial.compartmentalize(net, (2, 2, 2), HOP)
+    assert list(a.x0) == list(b.x0) and len(a.reactions) == len(b.reactions)
+
+    def key_ir(r):
+        return (tuple(sorted(r.prop.pattern.items())), tuple(sorted((k, v) for k, v in r.net.items() if v)), round(r.prop.c, 12))
+
+    def key_net(r):
+        return (tuple(sorted(r.reactants.items())), tuple(sorted((k, v) for k, v in r.net().items() if v)), round(r.c, 12))
+
+    assert sorted(map(key_ir, a.reactions)) == sorted(map(key_net, b.reactions))
+    assert sum(r.note == "hop" for r in a.reactions) == 3 * 2 * 12
+    assert "lattice" in a.features
+
+
+def test_text_carries_hops_and_voxels():
+    m = lattice.on_lattice(I.from_network(_bind()), (2, 2), HOP)
+    lines = I.to_text(m, (1.0,)).splitlines()
+    hops = next(l for l in lines if l.startswith("hops ")).split()
+    vox = next(l for l in lines if l.startswith("voxels ")).split()
+    assert int(hops[1]) == 3 * 2 * 4 and int(vox[1]) == 4 and vox[2:] == [str(i // 3) for i in range(12)]
+
+
+def test_volume_law_refused_without_volume():
+    """A rate-law program in the lattice compartment that reads its species but not V(cid) cannot be split per
+    voxel correctly: refused unless programs="per_voxel"."""
+    code = [["c", 2.0], ["n", 0], ["*"], ["c", 3.0], ["n", 0], ["+"], ["/"]]
+    m = I.ModelIR("mm", ["S", "P"], [50, 0], [I.Reaction("mm", {0: -1, 1: 1}, I.Program("rational", code), "c")],
+                  ["c", "c"], [I.Compartment("c", 1.0)])
+    with pytest.raises(ValueError):
+        lattice.on_lattice(m, (2,), {"S": 1.0})
+    assert len(lattice.on_lattice(m, (2,), {"S": 1.0}, programs="per_voxel").reactions) == 2 + 2
+
+
+need_cpu = pytest.mark.skipif(not (config.ROOT / "study" / "hybrid.exe").exists(), reason="build study/hybrid.exe")
+
+
+def _two_sample(a, b, na, nb):
+    ok = (a.mean > 1) & (a.var > 0.5)
+    z = np.abs(a.mean - b.mean)[ok] / np.sqrt((a.var + b.var)[ok] / ((na + nb) / 2))
+    return float(np.sqrt((z ** 2).mean())), float(z.max())
+
+
+@need_cpu
+def test_split_cpu_against_exact():
+    p = E.Problem(Model(None, config.ROOT / "bind.net", lattice.on_lattice(I.from_network(_bind()), (2, 2, 2), HOP)), 1.0)
+    n = 4000
+    ex = E.RssaCpu().run(p, n, 3).mom
+    sp = E.SplitCpu()
+    c = sp.run(p, n, 4)
+    assert c.info["hops_per_traj"] > 0 and c.info.get("mode") == "split"
+    rms, zmax = _two_sample(ex, c.mom, n, n)
+    assert rms < 1.6 and zmax < 5, (rms, zmax)
+
+
+need_gpu = pytest.mark.skipif(not E.GPU_IR_EXE.exists(), reason="build stage0/cuda/ssa_ir.exe")
+
+
+@need_gpu
+@need_cpu
+@pytest.mark.parametrize("shape", [(2, 2, 2), (4, 4, 2)])
+def test_split_gpu_against_cpu(shape):
+    """Both GPU paths: one thread per trajectory (< 32 voxels) and voxel-parallel (32 voxels)."""
+    p = E.Problem(Model(None, config.ROOT / "bind.net", lattice.on_lattice(I.from_network(_bind()), shape, HOP)), 1.0)
+    n = 4096
+    a, b = E.SplitCpu().run(p, n, 5), E.SplitGpu().run(p, n, 6)
+    assert b.info["voxel_parallel"] == (1 if shape[0] * shape[1] * shape[2] >= 32 else 0)
+    rms, zmax = _two_sample(a.mom, b.mom, n, n)
+    assert rms < 1.6 and zmax < 5, (rms, zmax)

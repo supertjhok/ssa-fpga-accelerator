@@ -118,6 +118,13 @@ class Model:
         mass-action reactions get V^(1 - order). See compiler/ir.py with_growth."""
         return Model(None, self.path, _ir.with_growth(self.ir, g, divide_at, compartment))
 
+    def on_lattice(self, shape, hop: dict, **options) -> "Model":
+        """The model with one compartment cut into a grid of voxels (default: the first), species hopping
+        to each face neighbour at hop[name] per unit time; every other feature keeps working inside the
+        voxels. Options: compartment, init, where, moves, event_voxels, programs (compiler/lattice.py)."""
+        from lattice import on_lattice
+        return Model(None, self.path, on_lattice(self.ir, shape, hop, **options))
+
     @property
     def name(self) -> str:
         return self.ir.name

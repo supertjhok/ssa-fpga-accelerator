@@ -328,6 +328,30 @@ Caveats:
   voxel-species per half-step.
 
 
+## 5. Lattices in the model IR (W6, 2026-12-18)
+
+The prototype above works on plain `.net` networks. Since W6 a lattice is part of the model IR
+([compiler/lattice.py](../compiler/lattice.py) `on_lattice`, `Model.on_lattice`), so the voxels keep every IR
+feature: growth and division (each voxel is V/nv; hop rates scale as V^(−2/D); kept species stay in every voxel),
+rational and time-dependent laws (programs read the voxel's counts and V/nv; a law that reads species but not V
+is refused unless `programs="per_voxel"`), time and state events (triggers and observables read totals,
+assignments apply per voxel), observables and the grid. The hops are ordinary first-order reactions, so every
+exact engine runs the expanded network as it is; the splitting engines read the hops from the `ssair` text:
+
+| Engine | Method | 4³ binding, 10³ copies | 10⁵ copies |
+|---|---|---|---|
+| rssa_cpu | exact RSSA on the expanded network | 1.23 ms | 75 ms |
+| split_cpu | hybrid.c mode 3: Strang splitting, RSSA per voxel | 1.06 ms | 4.4 ms |
+| split_cpu, old path | spatial_os.c (plain models) | 0.73 ms | 5.7 ms |
+| split_gpu | ssa_ir.cu, one block per trajectory, a thread per voxel | 0.39 ms | 0.74 ms |
+| board, voxel-slot lane | C model, 4 samplers, 200 MHz (projected, per lane) | 1.50 ms | 2.94 ms |
+
+Compute time per trajectory, T = 1, k·dt = 0.05, 20 CPU threads; all agree with the exact ensemble (two-sample z
+rms 0.92–0.98, variance error 1.3–3.6 %). On a 2³ lattice with growth, division, a Hill law in V, a dose event,
+an observable and a state event, split_cpu and split_gpu agree with exact RSSA (z rms 0.89–1.02) and with each
+other at 64,000 trajectories (0.84–0.90). Results: [w6_check.jsonl](w6_check.jsonl),
+[results/voxel_lane_check.json](results/voxel_lane_check.json).
+
 ## References
 
 Linked references above were opened in this study. Items marked "not re-checked" are cited from memory or from a search

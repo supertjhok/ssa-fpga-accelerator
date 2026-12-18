@@ -45,7 +45,7 @@ DV_MAX = 0.01
 TWIN = 0.01             # window length for laws that read t, as a fraction of T
 SUPPORTS = frozenset({"mass_action", "order3", "parameter_scales", "rational", "general_law", "time_dependent",
                       "volume_exponential", "volume_linear", "division", "time_event", "state_event",
-                      "observables", "continuous_trigger", "draws"})
+                      "observables", "continuous_trigger", "draws", "lattice"})
 TOL = 1e-13             # crossing times, relative
 
 

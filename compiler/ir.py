@@ -131,6 +131,24 @@ class Unsupported:
 
 
 @dataclass
+class Lattice:
+    """Space (W6): compartment `compartment` cut into a grid of equal voxels. Recorded on the IR made by
+    on_lattice(), whose species and reactions are already expanded per voxel (see there)."""
+    compartment: str
+    shape: list
+    hop: dict                                   # species name -> hop rate to each face neighbour (D / h^2 at V0)
+    init: object = "uniform"                    # "uniform" | "first" | {species name: per-voxel counts}
+    where: dict = field(default_factory=dict)   # reaction id -> voxels it exists in (default: all)
+    moves: list = field(default_factory=list)   # [species, from voxel, to voxel, rate]: directed transport
+    event_voxels: dict = field(default_factory=dict)   # event id -> voxels its species assignments apply in
+    programs: str = "volume"                    # "volume": laws read V of the compartment | "per_voxel": as written
+
+    @property
+    def voxels(self) -> int:
+        return math.prod(self.shape)
+
+
+@dataclass
 class ModelIR:
     name: str
     species: list[str]
@@ -145,6 +163,7 @@ class ModelIR:
     warnings: list[str] = field(default_factory=list)
     substance_factor: float = 1.0
     version: int = IR_VERSION
+    lattice: Lattice | None = None              # set by on_lattice (the species and reactions are per voxel)
 
     # ---- what the model needs from an engine (work_plan.md R1-R9) ----
     @property
@@ -175,6 +194,8 @@ class ModelIR:
                 f.add("draws")
         if self.observables:
             f.add("observables")
+        if any(r.note == "hop" for r in self.reactions):
+            f.add("lattice")                     # hops: exact engines run them as reactions, split engines split them
         if self.unsupported:
             f.add("unsupported")
         return f
@@ -252,7 +273,8 @@ class ModelIR:
                      e.get("initial_value", True), e.get("note", "")) for e in d["events"]]
         return cls(d["name"], d["species"], d["x0"], rx, d["species_compartment"], comps, d["parameters"], evs,
                    [Observable(**o) for o in d["observables"]], [Unsupported(**u) for u in d["unsupported"]],
-                   d["warnings"], d["substance_factor"])
+                   d["warnings"], d["substance_factor"],
+                   lattice=Lattice(**d["lattice"]) if d.get("lattice") else None)
 
     def summary(self) -> str:
         L = [f"IR v{self.version} {self.name}: {len(self.species)} species, {len(self.reactions)} reactions, "
@@ -274,6 +296,10 @@ class ModelIR:
             L.append(f"  event {e.id}: {trig}, sets " + ", ".join(
                 (self.species[int(a.id)] if a.target == "species" else a.id) for a in e.assignments))
         L += [f"  observable {o.id}" for o in self.observables]
+        if self.lattice:
+            la = self.lattice
+            L.append(f"  lattice: compartment {la.compartment} as {'x'.join(map(str, la.shape))} voxels, hops "
+                     + ", ".join(f"{s} {k:g}" for s, k in la.hop.items()))
         L += [f"  UNSUPPORTED {u.what}: {u.why}" for u in self.unsupported]
         return "\n".join(L)
 
@@ -704,6 +730,8 @@ def to_text(m: ModelIR, times) -> str:
                      form 1 = program: nops (opcode arg)*;  then nnet (species change)*
         E events: kind 0 time t | kind 1 state program; initial_value; nasg (target(0 species, 1 parameter) index program)*
         O observables: program
+        optional: hops H j*      (W6: the diffusion hops of a lattice, reaction indices)
+        optional: voxels NV v*   (W6: the voxel of each species, -1 if well mixed)
     Programs: nops, then opcode (index in OPS) and one argument (index, constant or k; 0 if none; for draw
     8 * family (index in DISTS) + number of arguments)."""
     if any(c.law.kind not in LAWS for c in m.compartments):
@@ -770,4 +798,11 @@ def to_text(m: ModelIR, times) -> str:
         L.append(f"{trig} {int(bool(e.initial_value))} {len(asg)} " + " ".join(asg))
     for o in m.observables:
         L.append(prog(o.code))
+    hops = [j for j, r in enumerate(m.reactions) if r.note == "hop"]
+    if hops:                                   # W6: reactions an operator-splitting engine treats as diffusion
+        L.append("hops " + " ".join(map(str, [len(hops), *hops])))
+    if m.lattice is not None:                  # W6: the voxel of every species (-1: well mixed), for voxel-parallel engines
+        nv = m.lattice.voxels
+        nl = sum(1 for c in m.species_compartment if c == m.lattice.compartment) // nv
+        L.append("voxels " + " ".join(map(str, [nv, *[i // nl if i < nv * nl else -1 for i in range(len(m.species))]])))
     return "\n".join(L) + "\n"

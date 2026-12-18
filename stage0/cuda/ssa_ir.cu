@@ -81,6 +81,8 @@ struct HModel {
     std::vector<Prog> obs;
     std::vector<int> rdep_off{0}, rdep;      // reaction -> reactions to recompute after it fires
     std::vector<char> freesp;
+    std::vector<int> ishop, hsrc, hs_off{0}, hs;   // W6 lattices: hops, grouped by source species
+    std::vector<int> svox; int nvox = 0;          // the voxel of each species (-1 well mixed)
     int maxops = 1, nvary = 0, tdep = 0, nct = 0;
 };
 
@@ -89,12 +91,19 @@ static double num() { char b[64]; if (fscanf(F, "%63s", b) != 1) die("unexpected
 static int inum() { return (int)num(); }
 static Prog read_prog(HModel& m) {
     Prog p; p.off = (int)m.ops.size(); p.n = inum();
+    int depth = 0, top = 0;          // the stack depth the program needs (a lattice total is long but shallow)
     for (int k = 0; k < p.n; ++k) {
         Op o; o.op = inum(); o.v = num(); o.i = (int)o.v;
         if (o.op < 0 || o.op >= NOPS) die("bad opcode");
         m.ops.push_back(o);
+        if (o.op <= OP_T) top++;
+        else if (o.op <= OP_POW || (o.op >= OP_LT && o.op <= OP_NE)) top--;
+        else if (o.op == OP_AND || o.op == OP_OR) top -= o.i - 1;
+        else if (o.op == OP_PW) top -= 2 * o.i;
+        else if (o.op == OP_DRAW) top -= (o.i & 7) - 1;
+        depth = std::max(depth, top);
     }
-    m.maxops = std::max(m.maxops, p.n);
+    m.maxops = std::max(m.maxops, depth);
     return p;
 }
 
@@ -170,8 +179,32 @@ static HModel load(const char* path) {
         m.a_off.push_back((int)m.a_t.size());
     }
     for (int o = 0; o < m.NO; ++o) m.obs.push_back(read_prog(m));
+    m.ishop.assign(m.M + 1, 0);
+    char key[16];
+    if (fscanf(F, "%15s", key) == 1 && !strcmp(key, "hops")) {      // W6: the lattice's diffusion hops
+        int nh = inum();
+        for (int q = 0; q < nh; ++q) {
+            int j = inum();
+            if (j < 0 || j >= m.M || m.isprog[j] || m.re_off[j + 1] - m.re_off[j] != 1 || m.re_n[m.re_off[j]] != 1)
+                die("a hop must be first-order mass action");
+            m.ishop[j] = 1;
+        }
+        std::vector<int> cnt(m.N, 0), grp(m.N, -1);
+        for (int j = 0; j < m.M; ++j) if (m.ishop[j]) cnt[m.re_s[m.re_off[j]]]++;
+        for (int i = 0; i < m.N; ++i) if (cnt[i]) {
+            if (cnt[i] > 16) die("more than 16 hops out of one species");
+            grp[i] = (int)m.hsrc.size(); m.hsrc.push_back(i); m.hs_off.push_back(m.hs_off.back() + cnt[i]);
+        }
+        m.hs.assign(m.hs_off.back(), 0);
+        std::vector<int> fill(m.hsrc.size(), 0);
+        for (int j = 0; j < m.M; ++j) if (m.ishop[j]) { int g = grp[m.re_s[m.re_off[j]]]; m.hs[m.hs_off[g] + fill[g]++] = j; }
+        if (fscanf(F, "%15s", key) == 1 && !strcmp(key, "voxels")) {
+            m.nvox = inum(); m.svox.resize(m.N);
+            for (auto& v : m.svox) v = inum();
+        }
+    }
     fclose(F);
-    if (m.maxops > MAXS) die("a program longer than 64 operations");
+    if (m.maxops > MAXS) die("a program needs a stack deeper than 64");
     // reaction -> reactions that read a species it changes
     for (int j = 0; j < m.M; ++j) {
         std::vector<int> d;
@@ -196,6 +229,19 @@ static HModel load(const char* path) {
 struct DM {
     int N, M, NC, NP, NE, NO, G, NTE, NSE, nct, win, tdep, ndivc, grp, K;   // grp: group sums (M > 2 GS)   // K: trajectories in this batch
     double T, twin, dv;
+    // W6: operator splitting of a lattice's hops (split_on, step sdt) and tau-leaping (tau_on, eps, stab)
+    int split_on, nsteps, nhs, tau_on;
+    double sdt, eps, stab;
+    const int *ishop, *hsrc, *hs_off, *hs;
+    double *dx, *nspl, *xend, *tmu, *tsg, *tgs, *txn;   // dx, tmu.. : [N][K]
+    char* tcrit;                                        // [M][K]
+    int *ns, *xleft;
+    unsigned long long *hops, *draws, *nrm, *leaps, *retries;
+    double* hcur;                                       // the current split step's length
+    // voxel-parallel splitting (k_vox): per voxel its species, hop groups and reactions; per-thread RNG states
+    int nvox;
+    const int *sv_off, *sv, *gv_off, *gv, *rv_off, *rv;
+    curandStatePhilox4_32_10_t* rngv;
     const Op* ops;
     const double *x0, *grid, *P0, *csize, *crate, *cat, *creset, *c, *sc_e, *et;
     const int *scomp, *part, *ckind, *isprog, *re_off, *re_s, *re_n, *sc_off, *sc_k, *sc_i, *net_off, *net_s, *net_d, *vt;
@@ -523,6 +569,7 @@ __device__ double prop(const DM& d, int k, int j, Thr& h, double t) {
 }
 // the stored value: the exact propensity, or (vt) its upper bound over the window [wst, wend] (h.vl/h.vh set)
 __device__ double stored(const DM& d, int k, int j, Thr& h, double t, double ws, double we, int* bad) {
+    if (d.split_on && __ldg(d.ishop + j)) return 0;     // a hop: done by the diffusion stage
     if (!__ldg(d.vt + j)) return prop(d, k, j, h, t);
     if (d.isprog[j]) {
         double l, hh;
@@ -651,6 +698,68 @@ __device__ double all_stored(const DM& d, int k, Thr& h, double t, double ws, do
     return s;
 }
 
+// ---- W6: diffusion by operator splitting (as study/hybrid.c MODE 3 and study/spatial_os.c) ----
+#define DXX(i) d.dx[(size_t)(i) * d.K + k]
+struct SCnt { unsigned long long hops, draws, nrm, events; };
+__device__ double binom_s(SCnt& c, Thr& h, double n, double p) {
+    // study/spatial_os.c's binomial (Bernoulli trials to n = 32, inversion to a mean of 40, then a normal
+    // approximation), in single precision: consumer GPUs run double at 1/64 of the float rate, and this is the
+    // splitting engines' inner loop. The probabilities carry ~1e-6 relative rounding, far below the splitting
+    // error; the counts and the propensities stay double.
+    if (n <= 0 || p <= 0) return 0;
+    if (p >= 1) return n;
+    c.draws++;
+    const float pf = (float)p;
+    if (n <= 32) { int kk = 0; for (int i = 0; i < (int)n; ++i) kk += curand_uniform(&h.st) < pf; return kk; }
+    int flip = p > 0.5; float q = flip ? 1.0f - pf : pf, nf = (float)n, mu = nf * q;
+    double kk;
+    if (mu <= 40.0f) {
+        float r = q / (1.0f - q), pk = __expf(nf * log1pf(-q)), sm = pk, u = curand_uniform(&h.st);
+        int j = 0;
+        while (u > sm && j < n) { pk *= r * (nf - j) / (float)(j + 1); j++; sm += pk; }
+        kk = j;
+    } else {
+        c.nrm++;
+        float2 z = curand_normal2(&h.st);
+        kk = floor((double)mu + (double)z.x * sqrt((double)mu * (1.0 - q)) + 0.5);
+        kk = fmin(fmax(kk, 0.0), n);
+    }
+    return flip ? n - kk : kk;
+}
+// the leavers of hop group g over time hh (h.V at the time), split among its links; atom: add with atomics
+template <bool atom> __device__ void diffuse_group(const DM& d, int k, Thr& h, int g, double hh, SCnt& c) {
+    const int s = __ldg(d.hsrc + g), q0 = __ldg(d.hs_off + g), q1 = __ldg(d.hs_off + g + 1);
+    double n = floor(X(s) + 0.5);
+    if (n <= 0) return;
+    double q[16], Q = 0;
+    for (int u = q0; u < q1; ++u) {
+        int j = __ldg(d.hs + u);
+        double kr = __ldg(d.c + j);
+        for (int z = d.sc_off[j]; z < d.sc_off[j + 1]; ++z) kr *= pow(d.sc_k[z] ? PP(d.sc_i[z]) : h.V[d.sc_i[z]], d.sc_e[z]);
+        q[u - q0] = -expm1(-kr * hh); Q += q[u - q0];
+    }
+    if (Q > 1) { for (int u = 0; u < q1 - q0; ++u) q[u] /= Q; Q = 1; }
+    double L = binom_s(c, h, n, Q), rem = Q;
+    if (atom) atomicAdd(&DXX(s), -L); else DXX(s) -= L;
+    c.hops += (unsigned long long)L;
+    for (int u = q0; u < q1 && L > 0; ++u) {
+        int j = __ldg(d.hs + u), o = d.net_off[j];
+        double kk = u == q1 - 1 ? L : binom_s(c, h, L, fmin(1.0, q[u - q0] / rem));
+        int dst = d.net_d[o] > 0 ? d.net_s[o] : d.net_s[o + 1];
+        if (atom) atomicAdd(&DXX(dst), kk); else DXX(dst) += kk;
+        L -= kk; rem -= q[u - q0];
+    }
+}
+__device__ void diffuse(const DM& d, int k, Thr& h, double t, double hh) {
+    if (hh <= 0) return;
+    for (int i = 0; i < d.N; ++i) DXX(i) = 0;
+    set_vol(d, k, h, t);
+    SCnt c{0, 0, 0, 0};
+    for (int g = 0; g < d.nhs; ++g) diffuse_group<false>(d, k, h, g, hh, c);
+    for (int i = 0; i < d.N; ++i) X(i) += DXX(i);
+    d.hops[k] += c.hops; d.draws[k] += c.draws; d.nrm[k] += c.nrm;
+}
+
 __global__ void k_init(DM d, unsigned long long seed, int first) {
     int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= d.K) return;
@@ -670,6 +779,8 @@ __global__ void k_init(DM d, unsigned long long seed, int first) {
     d.gi[k] = gi; d.ti[k] = 0; d.t[k] = 0; d.done[k] = 0;
     d.wst[k] = 0; d.wend[k] = -1;          // no window yet: the first step opens one and computes every value
     d.A[k] = 0;
+    if (d.split_on) { d.ns[k] = 0; d.nspl[k] = 0; d.hcur[k] = 0; d.hops[k] = d.draws[k] = d.nrm[k] = 0; }
+    if (d.tau_on) { d.xleft[k] = 0; d.xend[k] = 0; d.leaps[k] = d.retries[k] = 0; }
     d.rng[k] = h.st;
 }
 
@@ -682,7 +793,16 @@ __global__ void k_run(DM d, int max_iter, int* n_active, int* n_bad) {
     int gi = d.gi[k], ti = d.ti[k], finished = 0, bad = 0;
     unsigned long long fired = d.fired[k], cand = d.cand[k];
     const double T = d.T;
+    double nspl = d.split_on ? d.nspl[k] : INFINITY, hcur = d.split_on ? d.hcur[k] : 0;
     for (int it = 0; it < max_iter; ++it) {
+        // 0. a split step boundary (as study/hybrid.c MODE 3): the previous step's second diffusion half, then (in 1.)
+        //    divisions, events and records, then the next step's first half; values afresh
+        int atb = 0;
+        if (t >= nspl) {
+            if (hcur > 0) diffuse(d, k, h, t, 0.5 * hcur);
+            if (d.NSE) check_state(d, k, t, h);
+            atb = 1; nspl = INFINITY; we = t;
+        }
         // 1. at the window's end (every window ends at or before the next grid time, time event and division, so
         //    those fall due only here; a state event that fired also ends the window): what happens at t, then a
         //    new window with every value afresh
@@ -696,6 +816,13 @@ __global__ void k_run(DM d, int max_iter, int* n_active, int* n_bad) {
             if (gi < d.G - 1) tnext = fmin(tnext, d.grid[gi]);
             if (ti < d.NTE) tnext = fmin(tnext, d.et[d.tev[ti]]);
             for (int c = 0; c < d.NC; ++c) tnext = fmin(tnext, d.tdiv[(size_t)c * d.K + k]);
+            if (atb) {
+                if (t < T) {
+                    hcur = fmin(d.sdt, tnext - t); nspl = tnext - t <= d.sdt ? tnext : t + hcur;
+                    diffuse(d, k, h, t, 0.5 * hcur);
+                    if (d.NSE) check_state(d, k, t, h);
+                } else hcur = 0;
+            }
             ws = t; we = tnext;
             if (d.tdep) we = fmin(we, t + d.twin * T);
             for (int c = 0; c < d.NC; ++c) {
@@ -709,7 +836,7 @@ __global__ void k_run(DM d, int max_iter, int* n_active, int* n_bad) {
         }
         // 2. the next candidate
         double tc = A > 0 ? t - log(unif(h)) / A : INFINITY;
-        double nb = we;
+        double nb = nspl < T ? fmin(we, nspl) : we;
         double tstop = fmin(fmin(tc, nb), T);
         if (d.nct) {                                             // a trigger reading t or V may change first
             double tx = crossing(d, k, t, tstop, h);
@@ -761,6 +888,7 @@ __global__ void k_run(DM d, int max_iter, int* n_active, int* n_bad) {
         if (A < 0) A = 0;
     }
     if (finished) {
+        if (d.split_on && hcur > 0 && nspl <= T) { diffuse(d, k, h, T, 0.5 * hcur); hcur = 0; }
         while (ti < d.NTE && d.et[d.tev[ti]] <= T) fire_ev(d, k, d.tev[ti++], T, h);
         while (gi < d.G) record(d, k, gi++, T, h);
         d.done[k] = 1;
@@ -768,6 +896,262 @@ __global__ void k_run(DM d, int max_iter, int* n_active, int* n_bad) {
     if (bad) atomicAdd(n_bad, 1);
     d.rng[k] = h.st; d.t[k] = t; d.A[k] = A; d.wst[k] = ws; d.wend[k] = we;
     d.gi[k] = gi; d.ti[k] = ti; d.fired[k] = fired; d.cand[k] = cand;
+    if (d.split_on) { d.nspl[k] = nspl; d.hcur[k] = hcur; }
+}
+
+// ---- W6: voxel-parallel operator splitting: one block per trajectory, its threads over the voxels. The same
+// schedule as k_run's split mode (and study/hybrid.c MODE 3); within a step every voxel's reactions run on their own
+// (the direct method with thinning over the step), which is what splitting allows. For lattices whose reactions
+// each stay in one voxel and with no state events (the host checks); others use k_run. ----
+#define VMAXR 64
+__device__ void vox_diffuse(const DM& d, int k, Thr& h, double t, double hh, SCnt& c) {
+    const int tid = threadIdx.x, BS = blockDim.x;
+    for (int i = tid; i < d.N; i += BS) DXX(i) = 0;
+    __syncthreads();
+    set_vol(d, k, h, t);
+    for (int v = tid; v < d.nvox; v += BS)
+        for (int q = __ldg(d.gv_off + v), q1 = __ldg(d.gv_off + v + 1); q < q1; ++q) diffuse_group<true>(d, k, h, __ldg(d.gv + q), hh, c);
+    __syncthreads();
+    for (int i = tid; i < d.N; i += BS) X(i) += DXX(i);
+    __syncthreads();
+}
+__device__ void vox_react(const DM& d, int k, Thr& h, double t0, double t1, SCnt& c, int* bad) {
+    double a[VMAXR];
+    for (int v = threadIdx.x; v < d.nvox; v += blockDim.x) {
+        const int r0 = __ldg(d.rv_off + v), r1 = __ldg(d.rv_off + v + 1);
+        if (r0 == r1) continue;
+        double tt = t0;
+        set_vol(d, k, h, t0);
+        range_vol(d, k, h, t0, t1);
+        for (;;) {
+            double B = 0;
+            for (int q = r0; q < r1; ++q) { double x = stored(d, k, __ldg(d.rv + q), h, tt, t0, t1, bad); a[q - r0] = x; B += x; }
+            if (!(B > 0)) break;
+            tt -= log(unif(h)) / B;
+            if (tt >= t1) break;
+            double r = unif(h) * B, acc = 0;
+            int q = r1 - 1;
+            for (int u = r0; u < r1; ++u) { acc += a[u - r0]; if (acc > r) { q = u; break; } }
+            while (q > r0 && a[q - r0] == 0) --q;
+            const int j = __ldg(d.rv + q);
+            if (__ldg(d.vt + j)) { set_vol(d, k, h, tt); if (unif(h) * a[q - r0] > prop(d, k, j, h, tt)) continue; }
+            for (int z = __ldg(d.net_off + j), z1 = __ldg(d.net_off + j + 1); z < z1; ++z) {
+                const int sp = __ldg(d.net_s + z);
+                double x = X(sp) + __ldg(d.net_d + z);
+                X(sp) = x > 0 ? x : 0;
+            }
+            c.events++;
+        }
+    }
+}
+__global__ void k_vox_init(DM d, unsigned long long seed, int first) {
+    int k = blockIdx.x;
+    if (k >= d.K) return;
+    curand_init(seed ^ 0x5EED5EEDULL, (unsigned long long)(first + k) * blockDim.x + threadIdx.x, 0, &d.rngv[(size_t)k * blockDim.x + threadIdx.x]);
+}
+__global__ void k_vox(DM d, int max_steps, int* n_active, int* n_bad) {
+    const int k = blockIdx.x, tid = threadIdx.x, BS = blockDim.x;
+    if (k >= d.K || d.done[k]) return;                  // the same for every thread of the block
+    __shared__ double st, sh, stn;
+    __shared__ int sgi, sti, sfin, sbad;
+    Thr h;
+    h.st = d.rngv[(size_t)k * BS + tid];
+    SCnt c{0, 0, 0, 0};
+    int bad = 0;
+    if (tid == 0) { st = d.t[k]; sh = d.hcur[k]; sgi = d.gi[k]; sti = d.ti[k]; sfin = 0; sbad = 0; }
+    __syncthreads();
+    const double T = d.T;
+    for (int it = 0; it < max_steps; ++it) {
+        const double t = st, hc = sh;
+        if (hc > 0) vox_diffuse(d, k, h, t, 0.5 * hc, c);       // the previous step's second half
+        if (tid == 0) {                                          // divisions, time events, records; the next step
+            int gi = sgi, ti = sti;
+            for (int q = 0; q < d.NC; ++q) if (t >= d.tdiv[(size_t)q * d.K + k] && t < T) divide(d, k, q, t, h);
+            while (ti < d.NTE && d.et[d.tev[ti]] <= t && t < T) fire_ev(d, k, d.tev[ti++], t, h);
+            while (gi < d.G - 1 && d.grid[gi] <= t) record(d, k, gi++, t, h);
+            if (t >= T) {
+                while (ti < d.NTE && d.et[d.tev[ti]] <= T) fire_ev(d, k, d.tev[ti++], T, h);
+                while (gi < d.G) record(d, k, gi++, T, h);
+                sfin = 1; d.done[k] = 1; sh = 0;
+            } else {
+                double tnext = T;
+                if (gi < d.G - 1) tnext = fmin(tnext, d.grid[gi]);
+                if (ti < d.NTE) tnext = fmin(tnext, d.et[d.tev[ti]]);
+                for (int q = 0; q < d.NC; ++q) tnext = fmin(tnext, d.tdiv[(size_t)q * d.K + k]);
+                sh = fmin(d.sdt, tnext - t);
+                stn = tnext - t <= d.sdt ? tnext : t + sh;
+            }
+            sgi = gi; sti = ti;
+        }
+        __syncthreads();
+        if (sfin) break;
+        const double h2 = sh, t1 = stn;
+        vox_diffuse(d, k, h, t, 0.5 * h2, c);                   // this step's first half
+        vox_react(d, k, h, t, t1, c, &bad);
+        __syncthreads();
+        if (tid == 0) st = t1;
+        __syncthreads();
+    }
+    d.rngv[(size_t)k * BS + tid] = h.st;
+    if (c.hops) atomicAdd(&d.hops[k], c.hops);
+    if (c.draws) atomicAdd(&d.draws[k], c.draws);
+    if (c.nrm) atomicAdd(&d.nrm[k], c.nrm);
+    if (c.events) atomicAdd(&d.fired[k], c.events);
+    if (bad) atomicOr(&sbad, 1);
+    __syncthreads();
+    if (tid == 0) {
+        d.t[k] = st; d.hcur[k] = sh; d.gi[k] = sgi; d.ti[k] = sti;
+        if (!sfin) atomicAdd(n_active, 1);
+        if (sbad) atomicAdd(n_bad, 1);
+    }
+}
+
+// ---- W6: adaptive explicit tau-leaping on the IR (study/hybrid.c MODE 2, line for line; Cao, Gillespie,
+// Petzold 2006): g_i for mass action of any order and finite-difference elasticities for programs; tau capped by
+// eps relative volume change, T * twin for laws that read t, the next grid time, time event or division, and a
+// continuous trigger's crossing; critical reactions (< 10 firings left); exact steps (thinned against bounds over
+// the step) when tau < 10 / a0, in batches of up to 100; halving on a negative count. ----
+#define MU(i) d.tmu[(size_t)(i) * d.K + k]
+#define SG(i) d.tsg[(size_t)(i) * d.K + k]
+#define GSI(i) d.tgs[(size_t)(i) * d.K + k]
+#define XN(i) d.txn[(size_t)(i) * d.K + k]
+#define CR(j) d.tcrit[(size_t)(j) * d.K + k]
+__global__ void k_tau(DM d, int max_iter, int* n_active, int* n_bad) {
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= d.K || d.done[k]) return;
+    Thr h;
+    h.st = d.rng[k];
+    double t = d.t[k], xend = d.xend[k];
+    int gi = d.gi[k], ti = d.ti[k], xleft = d.xleft[k], finished = 0, bad = 0;
+    unsigned long long fired = d.fired[k], cand = d.cand[k], leaps = d.leaps[k], retries = d.retries[k];
+    const double T = d.T, EPS = d.eps;
+    for (int it = 0; it < max_iter; ++it) {
+        if (xleft > 0) {                         // one exact step, thinned against bounds over [t, xend]
+            set_vol(d, k, h, t);
+            range_vol(d, k, h, t, xend);
+            double B = 0;
+            for (int q = 0; q < d.M; ++q) B += stored(d, k, q, h, t, t, xend, &bad);
+            double dt = B > 0 ? -log(unif(h)) / B : INFINITY;
+            if (!(B > 0) || t + dt >= xend) { t = xend; xleft = 0; if (d.NSE) check_state(d, k, t, h); continue; }
+            t += dt;
+            set_vol(d, k, h, t);
+            double a0 = 0;
+            for (int q = 0; q < d.M; ++q) { double v = prop(d, k, q, h, t); AA(q) = v; a0 += v; }
+            double r = unif(h) * B;
+            if (r >= a0) continue;                // thinned: no reaction
+            double acc = 0; int j = d.M - 1;
+            for (int q = 0; q < d.M; ++q) { acc += AA(q); if (acc > r) { j = q; break; } }
+            for (int q = d.net_off[j]; q < d.net_off[j + 1]; ++q) { double v = X(d.net_s[q]) + d.net_d[q]; X(d.net_s[q]) = v > 0 ? v : 0; }
+            ++fired; --xleft;
+            if (d.NSE && check_state(d, k, t, h)) xleft = 0;
+            if (!xleft && d.NSE) check_state(d, k, t, h);
+            continue;
+        }
+        int hard = 0;
+        for (int c = 0; c < d.NC; ++c) if (t >= d.tdiv[(size_t)c * d.K + k] && t < T) { divide(d, k, c, t, h); hard = 1; }
+        while (ti < d.NTE && d.et[d.tev[ti]] <= t && t < T) { fire_ev(d, k, d.tev[ti++], t, h); hard = 1; }
+        if (hard && d.NSE) check_state(d, k, t, h);
+        while (gi < d.G - 1 && d.grid[gi] <= t) record(d, k, gi++, t, h);
+        if (t >= T) { finished = 1; break; }
+        double tnext = T;
+        if (gi < d.G - 1) tnext = fmin(tnext, d.grid[gi]);
+        if (ti < d.NTE) tnext = fmin(tnext, d.et[d.tev[ti]]);
+        for (int c = 0; c < d.NC; ++c) tnext = fmin(tnext, d.tdiv[(size_t)c * d.K + k]);
+        double cap = tnext - t;
+        if (d.tdep) cap = fmin(cap, d.twin * T);
+        set_vol(d, k, h, t);
+        for (int c = 0; c < d.NC; ++c)
+            if (d.ckind[c]) cap = fmin(cap, d.ckind[c] == 1 ? log1p(EPS) / fabs(d.crate[c]) : EPS * h.V[c] / fabs(d.crate[c]));
+        if (d.nct) { double tx = crossing(d, k, t, t + cap, h); if (tx < INFINITY) cap = tx - t; set_vol(d, k, h, t); }
+        double a0 = 0;
+        for (int j = 0; j < d.M; ++j) { double v = prop(d, k, j, h, t); AA(j) = v; a0 += v; }
+        if (a0 <= 0) { t += cap; if (d.NSE) check_state(d, k, t, h); continue; }
+        double tau1 = INFINITY, lam = 0;
+        if (EPS > 0) {
+            for (int i = 0; i < d.N; ++i) { MU(i) = 0; SG(i) = 0; GSI(i) = 1; }
+            for (int j = 0; j < d.M; ++j) {
+                CR(j) = 0;
+                double aj = AA(j);
+                if (aj <= 0) continue;
+                double L = INFINITY;
+                for (int q = d.net_off[j]; q < d.net_off[j + 1]; ++q) if (d.net_d[q] < 0) L = fmin(L, floor(X(d.net_s[q]) / -d.net_d[q]));
+                if (L < 10) { CR(j) = 1; continue; }
+                for (int q = d.net_off[j]; q < d.net_off[j + 1]; ++q) { double dd = d.net_d[q]; MU(d.net_s[q]) += dd * aj; SG(d.net_s[q]) += dd * dd * aj; }
+                if (!d.isprog[j]) {
+                    int ord = 0;
+                    for (int q = d.re_off[j]; q < d.re_off[j + 1]; ++q) ord += d.re_n[q];
+                    for (int q = d.re_off[j]; q < d.re_off[j + 1]; ++q) {
+                        int sp = d.re_s[q], kk = d.re_n[q]; double xv = X(sp);
+                        if (xv <= 0) continue;
+                        double gv = ord * (1 + (kk - 1) / fmax(xv - kk + 1, 1.0));
+                        lam = fmax(lam, aj * kk / xv);
+                        if (gv > GSI(sp)) GSI(sp) = gv;
+                    }
+                } else {
+                    Prog pr = d.rprog[j];
+                    for (int z = 0; z < pr.n; ++z) {
+                        const Op o = d.ops[pr.off + z];
+                        if (o.op != OP_N) continue;
+                        int sp = o.i; double xv = X(sp);
+                        if (xv <= 0) continue;
+                        double hd = fmax(EPS * xv, 1.0), ap, am;
+                        X(sp) = xv + hd; ap = prop(d, k, j, h, t);
+                        X(sp) = fmax(xv - hd, 0.0); am = prop(d, k, j, h, t);
+                        X(sp) = xv;
+                        double gv = fmax(fabs(ap - aj), fabs(am - aj)) / aj * xv / hd;
+                        lam = fmax(lam, aj / xv);
+                        if (gv > GSI(sp)) GSI(sp) = gv;
+                    }
+                }
+            }
+            for (int i = 0; i < d.N; ++i) {
+                double mu = MU(i), sg = SG(i);
+                if (mu == 0 && sg == 0) continue;
+                double b = fmax(EPS * X(i) / GSI(i), 1.0);
+                if (mu != 0) tau1 = fmin(tau1, b / fabs(mu));
+                if (sg != 0) tau1 = fmin(tau1, b * b / sg);
+            }
+            if (d.stab > 0 && lam > 0 && tau1 > d.stab / lam) tau1 = d.stab / lam;
+        }
+        if (EPS <= 0 || tau1 < 10 / a0) { xleft = EPS <= 0 ? 1 : 100; xend = t + cap; continue; }
+        double a0c = 0;
+        for (int j = 0; j < d.M; ++j) if (CR(j)) a0c += AA(j);
+        for (int tries = 0; tries < 200; ++tries) {           // leap, halving tau' until no count goes negative
+            double tau2 = a0c > 0 ? -log(unif(h)) / a0c : INFINITY, tau;
+            int jc = -1;
+            if (tau1 < tau2) tau = tau1;
+            else {
+                tau = tau2;
+                double r = unif(h) * a0c, acc = 0;
+                for (int j = 0; j < d.M; ++j) if (CR(j)) { acc += AA(j); if (acc > r) { jc = j; break; } }
+            }
+            if (tau >= cap) { tau = cap; jc = -1; }
+            for (int i = 0; i < d.N; ++i) XN(i) = X(i);
+            if (d.win) set_vol(d, k, h, t + 0.5 * tau);
+            for (int j = 0; j < d.M; ++j) {
+                double kk = 0, aj = AA(j);
+                if (d.vt[j] && !CR(j) && aj > 0) aj = prop(d, k, j, h, t + 0.5 * tau);
+                if (!CR(j) && aj > 0) { kk = pois_d(h, aj * tau); cand++; }
+                else if (j == jc) kk = 1;
+                if (kk) for (int q = d.net_off[j]; q < d.net_off[j + 1]; ++q) XN(d.net_s[q]) += kk * d.net_d[q];
+            }
+            int neg = 0;
+            for (int i = 0; i < d.N; ++i) if (XN(i) < 0) { neg = 1; break; }
+            if (neg) { retries++; tau1 *= 0.5; continue; }
+            for (int i = 0; i < d.N; ++i) X(i) = XN(i);
+            t += tau; leaps++;
+            break;
+        }
+        if (d.NSE) check_state(d, k, t, h);
+    }
+    if (finished) {
+        while (ti < d.NTE && d.et[d.tev[ti]] <= T) fire_ev(d, k, d.tev[ti++], T, h);
+        while (gi < d.G) record(d, k, gi++, T, h);
+        d.done[k] = 1;
+    } else atomicAdd(n_active, 1);
+    if (bad) atomicAdd(n_bad, 1);
+    d.rng[k] = h.st; d.t[k] = t; d.xend[k] = xend; d.xleft[k] = xleft;
+    d.gi[k] = gi; d.ti[k] = ti; d.fired[k] = fired; d.cand[k] = cand; d.leaps[k] = leaps; d.retries[k] = retries;
 }
 
 template <class T> static T* up(const std::vector<T>& v) {
@@ -801,6 +1185,53 @@ int main(int argc, char** argv) {
     d.NTE = (int)tev.size(); d.NSE = (int)sev.size(); d.nct = m.nct; d.tdep = m.tdep; d.win = m.nvary > 0 || m.tdep;
     d.ndivc = 0; for (int c = 0; c < m.NC; ++c) d.ndivc += m.cat[c] > 0;
     d.T = T; d.twin = getenv("SSA_IR_TWIN") ? atof(getenv("SSA_IR_TWIN")) : 0.01; d.dv = 0.01;
+    // W6 modes: SSA_IR_SPLIT=dt (operator splitting of the hops) or SSA_IR_TAU="eps stab" (tau-leaping)
+    const char* es = getenv("SSA_IR_SPLIT"); const char* et_ = getenv("SSA_IR_TAU");
+    d.split_on = es != nullptr; d.tau_on = et_ != nullptr;
+    if (d.split_on && d.tau_on) die("SSA_IR_SPLIT and SSA_IR_TAU together");
+    if (d.split_on) {
+        d.sdt = atof(es);
+        if (!(d.sdt > 0)) die("SSA_IR_SPLIT: the split step must be > 0");
+        if (m.hsrc.empty()) die("SSA_IR_SPLIT needs a lattice (a hops line)");
+        d.nsteps = (int)ceil(T / d.sdt - 1e-9);
+    }
+    if (d.tau_on) { d.eps = 0.03; d.stab = 0; sscanf(et_, "%lf %lf", &d.eps, &d.stab); }
+    d.nhs = (int)m.hsrc.size();
+    d.ishop = up(m.ishop); d.hsrc = up(m.hsrc); d.hs_off = up(m.hs_off); d.hs = up(m.hs);
+    // voxel-parallel splitting: every reaction in one voxel, no state events (SSA_IR_VOX=0 turns it off, 2 forces it
+    // below 32 voxels)
+    int vox = d.split_on && m.nvox > 0 && !(getenv("SSA_IR_VOX") && atoi(getenv("SSA_IR_VOX")) == 0);
+    const char* vox_why = !d.split_on ? "" : m.nvox <= 0 ? "no voxels line" : "";
+    std::vector<int> sv_off(m.nvox + 1, 0), sv, gv_off(m.nvox + 1, 0), gv, rv_off(m.nvox + 1, 0), rv;
+    if (vox && m.NE - (int)std::count(m.ekind.begin(), m.ekind.end(), 0) > 0) { vox = 0; vox_why = "state events"; }
+    // fewer voxels than a warp: one thread per trajectory is faster (2^3 gene lattice: 0.15 against 0.35 ms per
+    // trajectory, study/w6_check.jsonl)
+    if (vox && m.nvox < 32 && !(getenv("SSA_IR_VOX") && atoi(getenv("SSA_IR_VOX")) == 2)) { vox = 0; vox_why = "fewer than 32 voxels"; }
+    if (vox) {
+        std::vector<std::vector<int>> S(m.nvox), Gv(m.nvox), Rv(m.nvox);
+        for (int i = 0; i < m.N; ++i) if (m.svox[i] >= 0) S[m.svox[i]].push_back(i);
+        for (int g = 0; g < (int)m.hsrc.size(); ++g) Gv[m.svox[m.hsrc[g]]].push_back(g);
+        for (int j = 0; j < m.M && vox; ++j) {
+            if (m.ishop[j]) continue;
+            int v = -2;
+            auto see = [&](int sp) { int w = m.svox[sp]; if (v == -2) v = w; else if (v != w) v = -1; };
+            for (int q = m.re_off[j]; q < m.re_off[j + 1]; ++q) see(m.re_s[q]);
+            if (m.isprog[j]) for (int z = 0; z < m.rprog[j].n; ++z) { const Op& o = m.ops[m.rprog[j].off + z]; if (o.op == OP_N) see(o.i); }
+            for (int q = m.net_off[j]; q < m.net_off[j + 1]; ++q) see(m.net_s[q]);
+            if (v < 0) { vox = 0; vox_why = "a reaction spans voxels or reads a well-mixed species"; break; }
+            Rv[v].push_back(j);
+            if ((int)Rv[v].size() > VMAXR) { vox = 0; vox_why = "more than 64 reactions in one voxel"; }
+        }
+        for (int v = 0; v < m.nvox; ++v) {
+            sv.insert(sv.end(), S[v].begin(), S[v].end()); sv_off[v + 1] = (int)sv.size();
+            gv.insert(gv.end(), Gv[v].begin(), Gv[v].end()); gv_off[v + 1] = (int)gv.size();
+            rv.insert(rv.end(), Rv[v].begin(), Rv[v].end()); rv_off[v + 1] = (int)rv.size();
+        }
+    }
+    if (d.split_on && !vox) fprintf(stderr, "ssa_ir: split mode per trajectory (%s)\n", vox_why);
+    d.nvox = vox ? m.nvox : 0;
+    d.sv_off = up(sv_off); d.sv = up(sv); d.gv_off = up(gv_off); d.gv = up(gv); d.rv_off = up(rv_off); d.rv = up(rv);
+    const int VBS = std::min(128, std::max(32, (m.nvox + 31) / 32 * 32));
     d.ops = up(m.ops);
     d.x0 = up(m.x0); d.grid = up(m.grid); d.P0 = up(m.P0); d.csize = up(m.csize); d.crate = up(m.crate);
     d.cat = up(m.cat); d.creset = up(m.creset); d.c = up(m.c); d.sc_e = up(m.sc_e); d.et = up(m.et);
@@ -821,6 +1252,14 @@ int main(int argc, char** argv) {
     d.fired = alloc<unsigned long long>(B); d.cand = alloc<unsigned long long>(B); d.mev = alloc<unsigned long long>(B);
     d.ndiv = alloc<unsigned long long>(B); d.nwin = alloc<unsigned long long>(B);
     d.rng = alloc<curandStatePhilox4_32_10_t>(B);
+    d.dx = alloc<double>(d.split_on ? (size_t)m.N * B : 1); d.ns = alloc<int>(B); d.nspl = alloc<double>(B);
+    d.hops = alloc<unsigned long long>(B); d.draws = alloc<unsigned long long>(B); d.nrm = alloc<unsigned long long>(B);
+    d.leaps = alloc<unsigned long long>(B); d.retries = alloc<unsigned long long>(B);
+    d.xleft = alloc<int>(B); d.xend = alloc<double>(B); d.hcur = alloc<double>(B);
+    d.rngv = alloc<curandStatePhilox4_32_10_t>(vox ? (size_t)B * VBS : 1);
+    size_t tn = d.tau_on ? (size_t)m.N * B : 1;
+    d.tmu = alloc<double>(tn); d.tsg = alloc<double>(tn); d.tgs = alloc<double>(tn); d.txn = alloc<double>(tn);
+    d.tcrit = alloc<char>(d.tau_on ? (size_t)m.M * B : 1);
     int *n_active, *n_bad;
     CK(cudaMallocManaged(&n_active, sizeof(int))); CK(cudaMallocManaged(&n_bad, sizeof(int)));
     *n_bad = 0;
@@ -830,6 +1269,7 @@ int main(int argc, char** argv) {
     std::vector<double> sum(m.N, 0), sq(m.N, 0), dev((size_t)GK * B);
     std::vector<unsigned long long> buf(B);
     unsigned long long tot_fired = 0, tot_cand = 0, tot_mev = 0, tot_div = 0, tot_win = 0;
+    unsigned long long tot_hops = 0, tot_draws = 0, tot_nrm = 0, tot_leaps = 0, tot_retries = 0;
     long long launches = 0;
     int iters = 256;                 // per launch; adapted so a launch takes 20-200 ms (Windows' watchdog)
     printf("@@ENERGY_START\n"); fflush(stdout);
@@ -840,10 +1280,13 @@ int main(int argc, char** argv) {
         const int BS = 128, GR = (K + BS - 1) / BS;
         k_init<<<GR, BS>>>(d, seed, (int)first);
         CK(cudaGetLastError()); CK(cudaDeviceSynchronize());
+        if (vox) { k_vox_init<<<K, VBS>>>(d, seed, (int)first); CK(cudaGetLastError()); CK(cudaDeviceSynchronize()); }
         do {
             *n_active = 0;
             auto l0 = std::chrono::steady_clock::now();
-            k_run<<<GR, BS>>>(d, iters, n_active, n_bad);
+            if (d.tau_on) k_tau<<<GR, BS>>>(d, iters, n_active, n_bad);
+            else if (vox) k_vox<<<K, VBS>>>(d, std::max(1, iters / 64), n_active, n_bad);
+            else k_run<<<GR, BS>>>(d, iters, n_active, n_bad);
             CK(cudaGetLastError()); CK(cudaDeviceSynchronize());
             double lt = std::chrono::duration<double>(std::chrono::steady_clock::now() - l0).count();
             if (lt < 0.02 && iters < (1 << 20)) iters *= 2; else if (lt > 0.2 && iters > 16) iters /= 2;
@@ -863,6 +1306,8 @@ int main(int argc, char** argv) {
             for (int kk = 0; kk < K; ++kk) acc += buf[kk];
         };
         addu(d.fired, tot_fired); addu(d.cand, tot_cand); addu(d.mev, tot_mev); addu(d.ndiv, tot_div); addu(d.nwin, tot_win);
+        if (d.split_on) { addu(d.hops, tot_hops); addu(d.draws, tot_draws); addu(d.nrm, tot_nrm); }
+        if (d.tau_on) { addu(d.leaps, tot_leaps); addu(d.retries, tot_retries); }
     }
     double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     printf("@@ENERGY_STOP\n"); fflush(stdout);
@@ -870,9 +1315,12 @@ int main(int argc, char** argv) {
     printf("{\"engine\":\"cuda_ir\",\"gpu\":\"%s\",\"species\":%d,\"reactions\":%d,\"t_end\":%g,\"trajectories\":%lld,"
            "\"seed\":%llu,\"batch\":%lld,\"launches\":%lld,\"events\":%llu,\"candidates\":%llu,\"model_events\":%llu,"
            "\"divisions\":%llu,\"windows\":%llu,\"unbounded\":%d,\"sim_wall_s\":%.4f,\"events_per_s\":%.6g,\"grid\":%d,"
-           "\"values\":%d,\"mean\":[",
+           "\"values\":%d,\"voxel_parallel\":%d,\"mode\":\"%s\",\"split_dt\":%g,\"eps\":%g,\"stab\":%g,\"hops_per_traj\":%.6g,"
+           "\"binomial_draws_per_traj\":%.6g,\"normal_approx_draws\":%llu,\"leaps\":%llu,\"ssa_steps\":%llu,\"retries\":%llu,\"mean\":[",
            prop_.name, m.N, m.M, T, NT, seed, B, launches, tot_fired, tot_cand, tot_mev, tot_div, tot_win, *n_bad, wall,
-           tot_fired / wall, m.G, KV);
+           tot_fired / wall, m.G, KV, vox, d.split_on ? "split" : d.tau_on ? "tau" : "exact", d.split_on ? d.sdt : 0.0,
+           d.tau_on ? d.eps : 0.0, d.tau_on ? d.stab : 0.0, (double)tot_hops / NT, (double)tot_draws / NT, tot_nrm,
+           tot_leaps, d.tau_on ? tot_fired : 0ULL, tot_retries);
     for (int i = 0; i < m.N; ++i) printf("%s%.8g", i ? "," : "", sum[i] / NT);
     printf("],\"var\":[");
     for (int i = 0; i < m.N; ++i) { double mu = sum[i] / NT; printf("%s%.8g", i ? "," : "", NT > 1 ? (sq[i] - NT * mu * mu) / (NT - 1) : 0.0); }

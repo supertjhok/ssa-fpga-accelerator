@@ -149,8 +149,8 @@ The results of model_interface.md §6, plus the plan:
 | MFK (moments) | CPU and ARM done | – | done | done | – |
 | Exact RSSA/SRSSA (Design B) | software model only | **new lane (tier 2)**; stage-4 plan | slow path | done (netstat) | poor fit |
 | HRSSA-style hybrid | CPU prototype, 40× on BCR | Design B slow part + **CLE unit (tier 3)** | too slow for the continuous part (about 6 ms per BCR trajectory) | **done** | candidate for the continuous part |
-| Tau-leap / MLMC | CPU only | sampler (tier 2) shared with splitting; leap mode was Design C | – | done | cuTauLeaping-style port |
-| Operator-split RDME | CPU (spatial_os.c) | **voxel-slot lane + diffusion stage + binomial sampler (tier 2)** | boundary exchange | done | MPD port |
+| Tau-leap / MLMC | CPU and GPU (W6) | sampler (tier 2) shared with splitting; leap mode was Design C | – | done | done (tauleap_gpu: hybrid.c mode 2 in CUDA, 1.3–2.2× the CPU) |
+| Operator-split RDME | CPU and GPU on IR lattices (W6); board C model | **voxel-slot lane + diffusion stage + binomial sampler (tier 2)**: C model sized (W6) | boundary exchange | done (hybrid.c mode 3) | done (split_gpu: voxel-parallel, 2.7–6× the CPU) |
 | Particle diffusion | – | out of scope | – | external tools | external tools |
 
 ## 5. FPGA build changes, by tier
@@ -225,7 +225,26 @@ checked by a build.
    - Load per step at k·dt = 0.05 (measured on the CPU): about 0.04 reaction events per voxel at n̄ ≈ 8 and about 4 at
      n̄ ≈ 840. The diffusion stage dominates at low n̄, which is exactly where splitting stops paying (n̄ ≲ 40). So the
      image targets high-n̄ lattices.
-   - *To size in a C model first*, as stage 1 did.
+   - *To size in a C model first*, as stage 1 did. **Done (W6, 2026-12-18):** [study/voxel_lane.c](../study/voxel_lane.c)
+     with [voxel_lane_check.py](../study/voxel_lane_check.py), on the 4³ binding harness (10³ and 10⁵ copies,
+     k·dt = 0.05), against exact RSSA on the same lattice and against spatial_os.c:
+     - Sampler (per draw): n ≤ 16 by inversion of one 32-bit uniform against a CDF table the ARM writes per species
+       and step (one cycle; Bernoulli trials instead cost n cycles); mean ≤ 10 by geometric skips on the `−ln` unit
+       (k + 1 cycles); above, round(μ + zσ) with z from a 1,025-entry inverse-normal table at the bin edges with
+       linear interpolation (one cycle). Probabilities in 24-bit fixed point. Accurate at every setting tried:
+       two-sample z rms 0.92–1.04 against exact (spatial_os.c itself: 0.93–1.00), variance error 1.3 % (10³) and
+       3.3 % (10⁵), the splitting's own. A first version put the table entries at bin centres: z was biased by
+       +0.003, and the sequential splits turned that into a drift towards each voxel's first neighbour (z rms 1.58
+       against spatial_os.c); the check found it.
+     - Cycles per trajectory (T = 1, 640 half steps), one lane at 200 MHz: reactions 53 k (10³) and 227 k (10⁵);
+       diffusion with Bernoulli trials and one sampler 1.66 M (10³), with CDF tables 455 k; at 10⁵ geometric skips up
+       to a mean of 40 cost 11 M, to 10 then normal 2.0 M, with tables 1.07 M. With tables and 4 samplers:
+       **1.50 ms (10³) and 2.94 ms (10⁵) per trajectory per lane**; the floor is the count memory (read and write
+       every voxel-species twice per step: 246 k cycles), so 8 samplers add little (2.41 ms at 10⁵).
+     - Against the GPU (split_gpu, 0.39 and 0.74 ms per trajectory) an image needs 4 such lanes to tie and 8 to win
+       by 2×; against the CPU (split_cpu, 20 threads: 1.06 and 4.4 ms) one or two lanes. Next: the lane's resource
+       count (slots × species counts, the reaction table of the base network, 4 samplers with their tables) in
+       RTL, out of context, then XSIM bit-exact against this C model.
 8. **Design B (RSSA/SRSSA) lane.** Already planned (design_space.md §4; study recommendation 2), with its slow path on
    the ARM. It runs exact lattice ensembles too: a lattice is a large CME, and RSSA needs only 0.002 bound updates per
    hop at high copy numbers. *Next step unchanged:* a bit-accurate C model including the counts-port schedule.

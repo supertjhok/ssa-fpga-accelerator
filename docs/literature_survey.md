@@ -383,23 +383,31 @@ combination. For SRSSA this is a strong inference, not a published result.
 | Year | Reference | DOI / URL | Note |
 |---|---|---|---|
 | 2009 | Mandal & Sarpeshkar, "Log-domain circuit models of chemical reactions", ISCAS 2009 | 10.1109/ISCAS.2009.5118358 | Baseline for the line (pre-dates this survey window); US Patent 8,285,523 (2012) |
+| 2009 | Mandal & Sarpeshkar, "Circuit models of stochastic genetic networks", BioCAS 2009, pp. 109–112 | 10.1109/BIOCAS.2009.5372073 | Stochastic gene activation, transcription and translation in log-domain circuits; 0.18 µm prototype |
+| 2009 | Mandal, *Collective Analog Bioelectronic Computation*, MIT PhD thesis | https://dspace.mit.edu/handle/1721.1/52801 | Poisson statistics of molecules mapped onto transistor shot noise; all reactions in parallel, so run time does not grow with model size; ≥ 100× a desktop on small networks (10³–10⁶× projected) |
 | 2010 | Sarpeshkar, *Ultra Low Power Bioelectronics*, CUP, cytomorphic chapter | https://www.cambridge.org/core/books/ultra-low-power-bioelectronics/cytomorphic-electronics-cellinspired-electronics-for-systems-and-synthetic-biology/0E66AA2BE5A8EB31ECFF5EFEF98C3D30 | – |
 | 2011 | Daniel, Woo, Turicchia, Sarpeshkar, "Analog transistor models of bacterial genetic circuits", BioCAS 2011 | https://core.ac.uk/download/357297666.pdf | Fitted to PBAD/PlacO data |
 | 2014 | Sarpeshkar, "Analog synthetic biology", Phil. Trans. R. Soc. A | 10.1098/rsta.2013.0110 | Perspective |
 | 2014 | Marr & Hasler, "Compiling probabilistic, bio-inspired circuits on a field programmable analog array", Front. Neurosci. 8:86 | 10.3389/fnins.2014.00086 | Thermal-noise Bernoulli trials into exponential waiting times; Gillespie on an FPAA; >127× claimed |
 | 2015 | Woo, Kim, Sarpeshkar, "A cytomorphic chip for quantitative modeling of fundamental bio-molecular circuits", IEEE TBioCAS 9(4):527 | 10.1109/TBCAS.2015.2446431 | Citation seen in reference lists only |
 | 2015 | Teo, Woo, Sarpeshkar, "Synthetic biology: a unifying view and review using analog circuits", IEEE TBioCAS 9(4):453 | 10.1109/TBCAS.2015.2461446 | – |
-| 2016 | Woo, MIT PhD thesis (cytomorphic chips + FPGA) | https://dspace.mit.edu/handle/1721.1/107292 | – |
-| 2018 | Woo, Kim, Sarpeshkar, "A digitally programmable cytomorphic chip for simulation of arbitrary biochemical reaction networks", IEEE TBioCAS 12(2):360 | 10.1109/TBCAS.2017.2781253 ; PMC5922985 | 0.35 µm BiCMOS; 311× vs COPASI and 15,500× vs MATLAB (board level) |
-| 2018 | Kim, Woo, Sarpeshkar, "Fast and precise emulation of stochastic biochemical reaction networks with amplified thermal noise in silicon chips", IEEE TBioCAS 12(2):379 | 10.1109/TBCAS.2017.2786306 | Amplified thermal noise as the stochastic source |
+| 2016 | Woo, MIT PhD thesis (cytomorphic chips + FPGA) | https://dspace.mit.edu/handle/1721.1/107292 | Gene and protein chips joined through FPGAs; up to 1,400 reactions; 700× vs COPASI, 30,000× vs MATLAB; amplified thermal noise |
+| 2018 | Woo, Kim, Sarpeshkar, "A digitally programmable cytomorphic chip for simulation of arbitrary biochemical reaction networks", IEEE TBioCAS 12(2):360 | 10.1109/TBCAS.2017.2781253 ; PMC5922985 | Full text read: 0.35 µm BiCMOS, 4.3 × 4.0 mm, ~30 mW; 20 blocks A+B⇌C+D (≤ 60 reactions); programmed in 70 µs via a Spartan-6; mismatch σ 1 % (bipolar) to 3.6 % (MOS); correlation with software 0.627–0.999; oscillation-period error 1.7–17.6 %; not claimed exact SSA |
+| 2018 | Kim, Woo, Sarpeshkar, "Fast and precise emulation of stochastic biochemical reaction networks with amplified thermal noise in silicon chips", IEEE TBioCAS 12(2):379 | 10.1109/TBCAS.2017.2786306 | Amplified thermal noise as the stochastic source; 80 reactions; 311× vs COPASI and 15,500× vs MATLAB Gillespie (abstract). The papers attribute speed-ups inconsistently: cite each figure to its own paper |
 | 2020 | Medley, Teo, Woo, Hellerstein, Sarpeshkar, Sauro, "A compiler for biological networks on silicon chips", PLoS Comput. Biol. 16:e1008063 | 10.1371/journal.pcbi.1008063 | SBML-to-chip compiler. Cites up to 30,000× vs MATLAB and 700× vs COPASI. Analog matching limits precision to about 10 bits. |
 | 2020 | Teo & Sarpeshkar, "The merging of biological and electronic circuits", iScience 23:101688 | PMC7607449 | Review |
 | 2020 | Abo Hanna et al., "Cytomorphic electronics with memristors for modeling fundamental genetic circuits", IEEE TBioCAS 14(3) | https://cris.iucc.ac.il/en/publications/cytomorphic-electronics-with-memristors-for-modeling-fundamental- | Memristive variant [META] |
+| 2021 | Beahm, Deng, Riley, Sarpeshkar, "Cytomorphic electronic systems: a review and perspective", IEEE Nanotechnology Mag. 15(6):41–53 | 10.1109/MNANO.2021.3113192 ; PMC8887891 | Emulation time constant with network size; simplified COVID-19 model on one chip; whole-cell ~10⁶× projected only |
+| 2023 | Zhao, Sarpeshkar, Mandal, "A compact and power-efficient noise generator for stochastic simulations", IEEE TCAS-I 70(1):3–16 (MWSCAS 2021 version) | 10.1109/TCSI.2022.3199561 ; PMC11329235 | Amplified BJT noise with a mean-tracking filter, 0.032 mm², ~400 µA, 2 nA–2 µA; explicitly a Gaussian (moment-closure) noise model: variance and autocorrelation, not Poisson higher moments or discrete jumps; needs calibration (−31 % to +40 % across corners); board-level measurement only |
+| 2026 | Green, Beahm, Cressman, Denbeaux, Tavakolian, Sarpeshkar, "Simulation of reaction-diffusion equations with reaction-reaction analog circuits", Biophys. J. 125(3):832–855 | 10.1016/j.bpj.2025.12.030 ; PMC13351851 | Reaction–diffusion on the 20-block chip (BMP-SOX9-WNT, 4 units); deterministic (noise generator off); qualitative agreement |
 | 2025 | Fatime & Waqas, AIMS Bioengineering | 10.3934/bioeng.2025020 | Frames FPGAs as a digital cytomorphic substrate (ODE) |
 
 **Relevance.** The cytomorphic line competes on speed and energy per trajectory, not on exactness.
 Medley 2020 states that about 10-bit analog matching limits precision, which is the opening for an
-exact digital SSA. The analog line has been quiet since about 2020 in the venues searched.
+exact digital SSA. The line continues (Zhao 2023 noise generator; Beahm 2021 review; Green 2026
+reaction–diffusion), but its stochastic source is Gaussian by construction (Zhao 2023), so it gives
+Langevin-like statistics, not samples of the CME. Checked 2026-12-18 (DOIs via Crossref/PubMed; full
+text read for Woo 2018, Medley 2020, Zhao 2023, Beahm 2021, Green 2026; the others abstract only).
 
 ---
 

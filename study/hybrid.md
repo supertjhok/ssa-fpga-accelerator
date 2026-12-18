@@ -110,6 +110,18 @@ old format, and their runs are unchanged: same events, moments equal to 1e-15, a
   target that grows with V (large-count growing Hill model: 0.70 SD at eps 0.03, 0.25 at 0.01), and carry the
   usual eps bias at 10⁴ molecules (SBML suite 5, 23: up to 0.93 SD at eps 0.03, 0.04 at 0.003); the
   supervisor's bias check measures it on every run.
+- **Mode 3: operator splitting on IR lattices** (W6; the supervisor's split_cpu; args
+  `T n seed 0 100 100 3 0.1 dt 0 threads`). The IR comes from compiler/lattice.py `on_lattice` (one compartment
+  expanded into voxels; the hops are first-order mass action marked by an optional `hops` line; a `voxels` line
+  gives each species' voxel). Strang steps D(h/2) R(h) D(h/2) with h ≤ dt: R is the exact RSSA path (θ = 0)
+  on every non-hop reaction, so the voxels keep growth and division, rational and time-dependent laws, events,
+  observables and the grid; D moves molecules per source species by binomials (leavers ~ Bin(n, Σ q_l),
+  q_l = 1 − exp(−k_l h), then sequential binomials over the links; spatial_os.c's sampler). Steps end at grid
+  times, time events, divisions and T; at a boundary the previous step's second half runs first, then state
+  events, divisions, events and records, then the next step's first half. Output adds `hops_per_traj`,
+  `binomial_draws_per_traj`, `normal_approx_draws`. On spatial_os.c's 4³ binding harness it agrees with
+  spatial_os.c (events, hops and draws identical at 10³ copies; two-sample z rms 0.99) and with exact RSSA on
+  the expanded network ([w6_check.py](w6_check.py)).
 - Checks ([w3_check.py](w3_check.py)): every feature on rssa_cpu, hybrid_cpu, jump_cpu and tauleap_cpu against
   an exact reference (CME, Poisson closed forms) or ir_ref; the SBML Test Suite's stochastic cases 1–100 on
   their full grids ([w3_suite.py](w3_suite.py)); COPASI on the same SBML files ([w3_copasi.py](w3_copasi.py)).

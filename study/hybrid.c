@@ -50,6 +50,17 @@
  * event fires on time; state events are checked after every leap and exact step. Critical reactions (fewer than
  * 10 firings left), exact steps when tau < 10 / a0, and halving on a negative count follow study/tauleap.c.
  *
+ * MODE 3: operator splitting of a lattice (docs/work_plan.md W6, R6; compiler/lattice.py): the reactions listed
+ * on the model's `hops` line are diffusion, done in Strang steps D(h/2) R(h) D(h/2) of length at most EPSC (the
+ * split step dt), cut at grid times, time events, divisions and T; at a step boundary the previous step's second
+ * diffusion half comes first, then divisions, time events, state events and grid records, then the next step's
+ * first half (stage0/cuda/ssa_ir.cu does the same). As in study/spatial_os.c: per source species, the molecules
+ * that leave are Binomial(n, sum q_l) with the per-link probability q_l = 1 - exp(-k_l h) (k_l at the step's
+ * start, with its volume scale), split among the links by sequential binomials; the other reactions run exact
+ * (the RSSA path with THETA 0, so every IR feature still works inside the voxels; a state event fires at its time
+ * within a step). The binomial is
+ * spatial_os.c's (exact up to a mean of 40, normal approximation above it, counted).
+ *
  * Usage: hybrid MODEL.txt T NTRAJ SEED THETA FMIN NPART MODE [DELTA 0.1] [EPSC 0.005] [STAB 0.01] [THREADS]
  *   (EPSC 0.02 / STAB 0.05 biased BCR means by up to 5 sigma at THETA 100; 0.005 / 0.01 did not)
  *   MODEL.txt as for netstat.c. Output JSON: mean and variance at T, slow events, candidates, continuous
@@ -92,6 +103,7 @@ static Ev *EV;
 static Prog *OB;
 static double THETA, FMIN, DELTA = 0.1, EPSC = 0.005, STAB = 0.01, TWIN = 0.01;
 static int NPART, MODE, TRACE;
+static int NH = 0, *ISHOP, *HS_OFF, *HS, NHS = 0, *HSRC;   /* MODE 3: hops; grouped by source species */
 static double GROW = 0, DV = 0.01;   /* old format: volume growth rate (1/time); relative volume change per bound window */
 static int DIVIDE = 0;
 
@@ -231,6 +243,30 @@ static void load_new(FILE *f) {
     for (int a = 1; a < NTE; ++a) for (int b = a; b > 0 && EV[TEV[b]].t < EV[TEV[b - 1]].t; --b) { int q = TEV[b]; TEV[b] = TEV[b - 1]; TEV[b - 1] = q; }
     OB = malloc(sizeof(Prog) * (NO + 1));
     for (int o = 0; o < NO; ++o) read_prog(f, &OB[o]);
+    ISHOP = calloc(M + 1, sizeof(int));
+    char key[16];
+    if (fscanf(f, "%15s", key) == 1 && !strcmp(key, "hops")) {
+        NH = inum(f);
+        for (int q = 0; q < NH; ++q) {
+            int j = inum(f);
+            if (j < 0 || j >= M || R[j].isprog || R[j].nre != 1 || R[j].rn[0] != 1) die("a hop must be first-order mass action");
+            ISHOP[j] = 1;
+        }
+    }
+}
+
+/* MODE 3: the hops grouped by source species (HSRC[g] the species, HS[HS_OFF[g] ..] its hops, in reaction order) */
+static void hop_groups(void) {
+    HSRC = malloc(sizeof(int) * (N + 1)); HS_OFF = calloc(N + 2, sizeof(int)); HS = malloc(sizeof(int) * (M + 1));
+    int *first = malloc(sizeof(int) * N), *cnt = calloc(N, sizeof(int));
+    for (int i = 0; i < N; ++i) first[i] = -1;
+    for (int j = 0; j < M; ++j) if (ISHOP[j]) cnt[R[j].rs[0]]++;
+    int at = 0;
+    for (int i = 0; i < N; ++i) if (cnt[i]) { first[i] = NHS; HSRC[NHS] = i; HS_OFF[NHS] = at; at += cnt[i]; NHS++; }
+    HS_OFF[NHS] = at;
+    int *fill = calloc(N, sizeof(int));
+    for (int j = 0; j < M; ++j) if (ISHOP[j]) { int i = R[j].rs[0]; HS[HS_OFF[first[i]] + fill[i]++] = j; }
+    free(first); free(cnt); free(fill);
 }
 
 static void load(const char *path) {
@@ -534,7 +570,7 @@ static inline int tree_pick(const Tree *T, double r) {
     return n - T->P;
 }
 
-typedef struct { long long slow_events, cand, steps, fast_evals, gauss, exits, parts, nfast_sum, negclamp, rebuilds, divisions, windows, events; } Cnt;
+typedef struct { long long slow_events, cand, steps, fast_evals, gauss, exits, parts, nfast_sum, negclamp, rebuilds, divisions, windows, events, hops, draws, normal; } Cnt;
 
 typedef struct {   /* per-thread work arrays */
     double *x, *lo, *hi, *alo, *d, *a;
@@ -607,7 +643,7 @@ static void interval(Work *w, int s) {
 
 static void bound(Work *w, int j) {
     const Rx *r = &R[j];
-    if (w->fast[j]) { w->alo[j] = 0; tree_set(&w->tr, j, 0); return; }
+    if (w->fast[j] || (MODE == 3 && ISHOP[j])) { w->alo[j] = 0; tree_set(&w->tr, j, 0); return; }
     if (r->isprog) {
         double l, h;
         ieval(&r->pr, w->lo, w->hi, w->vlo, w->vhi, w->P, w->tlo, w->thi, w->sl, w->sh, &l, &h);
@@ -819,6 +855,54 @@ static double window_end(Work *w, double t, double hard, double T) {
     return we;
 }
 
+/* ---- MODE 3: diffusion by operator splitting (see the header) ---- */
+static double binom_s(Rng *g, double n, double p, Cnt *c) {   /* study/spatial_os.c binom */
+    if (n <= 0 || p <= 0) return 0;
+    if (p >= 1) return n;
+    c->draws++;
+    if (n <= 32) { double k = 0; for (int i = 0; i < (int)n; ++i) k += unif(g) < p; return k; }
+    int flip = p > 0.5; double q = flip ? 1 - p : p, mu = n * q, k;
+    if (mu <= 40) {
+        double r = q / (1 - q), pk = exp(n * log1p(-q)), sm = pk, u = unif(g);
+        k = 0;
+        while (u > sm && k < n) { pk *= r * (n - k) / (k + 1); k++; sm += pk; }
+    } else {
+        c->normal++;
+        double z = sqrt(-2 * log(unif(g))) * cos(6.283185307179586 * unif(g));
+        k = floor(mu + z * sqrt(mu * (1 - q)) + 0.5);
+        if (k < 0) k = 0;
+        if (k > n) k = n;
+    }
+    return flip ? n - k : k;
+}
+static void diffuse(Work *w, double t, double h, Rng *g, Cnt *c) {
+    if (h <= 0) return;
+    double *dx = w->d, *q = w->a;   /* d: count changes; a: per-link probabilities (hops never use a[] otherwise) */
+    memset(dx, 0, sizeof(double) * N);
+    set_vol(w, t);
+    for (int gi = 0; gi < NHS; ++gi) {
+        int s = HSRC[gi], q0 = HS_OFF[gi], q1 = HS_OFF[gi + 1];
+        double n = floor(w->x[s] + 0.5);
+        if (n <= 0) continue;
+        double Q = 0;
+        for (int u = q0; u < q1; ++u) { const Rx *r = &R[HS[u]]; double k = r->c * (r->nsc ? scale(r, w->V, w->P) : 1); q[u - q0] = -expm1(-k * h); Q += q[u - q0]; }
+        if (Q > 1) { for (int u = 0; u < q1 - q0; ++u) q[u] /= Q; Q = 1; }
+        double L = binom_s(g, n, Q, c), rem = Q;
+        dx[s] -= L; c->hops += (long long)L;
+        for (int u = q0; u < q1 && L > 0; ++u) {
+            double k = u == q1 - 1 ? L : binom_s(g, L, fmin(1.0, q[u - q0] / rem), c);
+            dx[R[HS[u]].ns[R[HS[u]].nd[0] > 0 ? 0 : 1]] += k;
+            L -= k; rem -= q[u - q0];
+        }
+    }
+    for (int i = 0; i < N; ++i) {
+        if (dx[i] == 0) continue;
+        w->x[i] += dx[i];
+        if (w->x[i] < w->lo[i] || w->x[i] > w->hi[i]) exit_species(w, i, c);
+    }
+    c->steps++;
+}
+
 static void run_traj(double T, Rng *g, Work *w, Cnt *c) {
     for (int i = 0; i < N; ++i) w->x[i] = x0[i];
     for (int k = 0; k < NP; ++k) w->P[k] = P0[k];
@@ -835,7 +919,15 @@ static void run_traj(double T, Rng *g, Work *w, Cnt *c) {
     for (int q = 0; q < NSE; ++q) w->evp[SEV[q]] = (char)EV[SEV[q]].init;
     if (NSE) check_state(w, 0, c);
     while (gi < G && grid[gi] <= 0) record(w, gi++, 0);
+    int split = MODE == 3, atb = 0;
+    double nsplit = split ? 0 : INFINITY, hcur = 0;   /* the next step boundary; the current step's length */
+    if (split) partition(w, 0, T / 100, c, 1);   /* intervals, before the first diffusion */
     for (;;) {
+        if (t >= nsplit) {   /* a step boundary: the previous step's second half (then divisions, events, records) */
+            if (hcur > 0) diffuse(w, t, 0.5 * hcur, g, c);
+            if (NSE) check_state(w, t, c);
+            atb = 1; nsplit = INFINITY;
+        }
         int hard = 0;
         for (int k = 0; k < NC; ++k) if (t >= w->tdiv[k]) { divide(w, k, t, g, c); hard = 1; }
         while (ti < NTE && EV[TEV[ti]].t <= t && t < T) { fire(w, TEV[ti++], t, c); hard = 1; }
@@ -845,6 +937,11 @@ static void run_traj(double T, Rng *g, Work *w, Cnt *c) {
         if (gi < G - 1) tnext = fmin(tnext, grid[gi]);
         if (ti < NTE) tnext = fmin(tnext, EV[TEV[ti]].t);
         for (int k = 0; k < NC; ++k) tnext = fmin(tnext, w->tdiv[k]);
+        if (atb) {   /* the next step, cut at the next grid time, time event, division or T: its first half */
+            atb = 0;
+            if (t < T) { hcur = fmin(EPSC, tnext - t); nsplit = tnext - t <= EPSC ? tnext : t + hcur; diffuse(w, t, 0.5 * hcur, g, c); if (NSE) check_state(w, t, c); }
+            else hcur = 0;
+        }
         int refresh = 0;
         if (WIN && t >= wend) {   /* new bound window: volumes and time over [t, wend] */
             wend = window_end(w, t, tnext, T);
@@ -864,6 +961,7 @@ static void run_traj(double T, Rng *g, Work *w, Cnt *c) {
             for (int j = 0; j < M; ++j) if (R[j].vt && !w->fast[j]) { bound(w, j); c->rebuilds++; }
         double nb = fmin(next_part, WIN ? wend : INFINITY);
         if (tnext < T) nb = fmin(nb, tnext);
+        if (nsplit < T) nb = fmin(nb, nsplit);
         double A = w->tr.t[1];
         double tc = A > 0 ? t - log(unif(g)) / A : INFINITY;
         double tstop = fmin(fmin(tc, nb), T), t0 = t;
@@ -896,6 +994,7 @@ static void run_traj(double T, Rng *g, Work *w, Cnt *c) {
         }
         if (NSE && check_state(w, t, c)) { full = 1; next_part = t; }
     }
+    if (split && hcur > 0 && nsplit <= T) diffuse(w, T, 0.5 * hcur, g, c);   /* the last step's second half */
     while (ti < NTE && EV[TEV[ti]].t <= T) fire(w, TEV[ti++], T, c);
     while (gi < G) record(w, gi++, T);
 }
@@ -1069,6 +1168,12 @@ int main(int argc, char **argv) {
     if (argc > 9) DELTA = atof(argv[9]);
     if (argc > 10) EPSC = atof(argv[10]);
     if (argc > 11) STAB = atof(argv[11]);
+    if (MODE == 3) {
+        if (!NH) die("MODE 3 needs a lattice (a hops line)");
+        if (!(EPSC > 0)) die("MODE 3: EPSC is the split step dt (> 0)");
+        THETA = 0;
+        hop_groups();
+    }
 #ifdef _OPENMP
     if (argc > 12) omp_set_num_threads(atoi(argv[12]));
     double w0 = omp_get_wtime();
@@ -1099,6 +1204,7 @@ int main(int argc, char **argv) {
             tot.slow_events += c.slow_events; tot.cand += c.cand; tot.steps += c.steps; tot.fast_evals += c.fast_evals;
             tot.gauss += c.gauss; tot.exits += c.exits; tot.parts += c.parts; tot.nfast_sum += c.nfast_sum; tot.negclamp += c.negclamp;
             tot.rebuilds += c.rebuilds; tot.divisions += c.divisions; tot.windows += c.windows; tot.events += c.events;
+            tot.hops += c.hops; tot.draws += c.draws; tot.normal += c.normal;
         }
     }
     double wall = 0;
@@ -1108,11 +1214,12 @@ int main(int argc, char **argv) {
     printf("{\"M\":%d,\"N\":%d,\"T\":%g,\"trajectories\":%d,\"theta\":%g,\"fmin\":%g,\"npart\":%d,\"mode\":\"%s\",\"delta\":%g,\"epsc\":%g,\"stab\":%g,\"wall_s\":%.3f,"
            "\"slow_events_per_traj\":%.6g,\"candidates_per_traj\":%.6g,\"steps_per_traj\":%.6g,\"fast_evals_per_traj\":%.6g,\"gauss_per_traj\":%.6g,"
            "\"exits_per_traj\":%.6g,\"avg_fast_reactions\":%.4g,\"negative_clamps\":%lld,\"partitions_per_traj\":%.4g,\"bound_rebuilds_per_traj\":%.6g,\"growth\":%g,\"divide\":%d,\"divisions_per_traj\":%.4g,\"windows_per_traj\":%.6g,"
-           "\"model_events_per_traj\":%.6g,\"leaps\":%lld,\"ssa_steps\":%lld,\"retries\":%lld,\"grid\":%d,\"values\":%d,\"mean\":[",
-           M, N, T, NT, THETA, FMIN, NPART, MODE == 2 ? "tau" : MODE ? "cle" : "ode", DELTA, EPSC, STAB, wall, (double)tot.slow_events / NT, (double)tot.cand / NT,
+           "\"model_events_per_traj\":%.6g,\"hops_per_traj\":%.6g,\"binomial_draws_per_traj\":%.6g,\"normal_approx_draws\":%lld,\"leaps\":%lld,\"ssa_steps\":%lld,\"retries\":%lld,\"grid\":%d,\"values\":%d,\"mean\":[",
+           M, N, T, NT, THETA, FMIN, NPART, MODE == 3 ? "split" : MODE == 2 ? "tau" : MODE ? "cle" : "ode", DELTA, EPSC, STAB, wall, (double)tot.slow_events / NT, (double)tot.cand / NT,
            (double)tot.steps / NT, (double)tot.fast_evals / NT, (double)tot.gauss / NT, (double)tot.exits / NT,
            tot.parts ? (double)tot.nfast_sum / tot.parts : 0, tot.negclamp, (double)tot.parts / NT, (double)tot.rebuilds / NT,
            GROW, DIVIDE, (double)tot.divisions / NT, (double)tot.windows / NT, (double)tot.events / NT,
+           (double)tot.hops / NT, (double)tot.draws / NT, tot.normal,
            MODE == 2 ? tot.steps : 0LL, MODE == 2 ? tot.slow_events : 0LL, MODE == 2 ? tot.negclamp : 0LL, G, K);
     for (int i = 0; i < N; ++i) printf("%s%.8g", i ? "," : "", sum[i] / NT);
     printf("],\"var\":[");

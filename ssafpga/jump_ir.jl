@@ -687,12 +687,24 @@ function ir_jump_problem(m::IRModel, T::Float64)
     p = IRState(copy(m.P0), zeros(length(m.comps)), fill(Inf, length(m.comps)), [c.size for c in m.comps],
                 zeros(length(m.comps)), zeros(length(m.comps)), zeros(S), zeros(S), zeros(S),
                 falses(length(m.ev)) |> collect, Xoshiro(0), [T], 1, 1, zeros(m.N + nk), T, 0)
-    # JumpProcesses orders constant-rate jumps before variable-rate ones; the dependency graph must use that order
+    # Plain mass action (no program, no parameter scale, volume scales only of constant compartments) goes into
+    # one MassActionJump: hundreds of ConstantRateJumps (a lattice) take minutes to compile, one MassActionJump
+    # none (W6). JumpProcesses orders mass-action jumps, then constant-rate, then variable-rate ones; the
+    # dependency graph uses that order.
     isvar = [r.readst || !isempty(r.readsV) for r in m.rx]
-    order = vcat(findall(!, isvar), findall(isvar))         # position -> reaction
+    isma = [!r.isprog && !isvar[j] && all(s[1] == 0 && m.comps[s[2]].kind == 0 for s in r.scl) for (j, r) in enumerate(m.rx)]
+    order = vcat(findall(isma), findall(j -> !isma[j] && !isvar[j], eachindex(m.rx)), findall(isvar))   # position -> reaction
     pos = invperm(order)                                     # reaction -> position
     jumps = Any[]
+    mas = findall(isma)
+    if !isempty(mas)
+        rates = [m.rx[j].c * prod((m.comps[s[2]].size^s[3] for s in m.rx[j].scl); init = 1.0) for j in mas]
+        rst = [isempty(m.rx[j].pat) ? [0 => 1] : [i => k for (i, k) in m.rx[j].pat] for j in mas]
+        nst = [[i => d for (i, d) in m.rx[j].net] for j in mas]
+        push!(jumps, MassActionJump(rates, rst, nst; scale_rates = true))
+    end
     for j in order
+        isma[j] && continue
         r = m.rx[j]
         aff = let net = r.net
             integ -> (for (i, d) in net; integ.u[i] += d; end)
@@ -717,10 +729,13 @@ function ir_jump_problem(m::IRModel, T::Float64)
     end
     # dependency graph (positions): a jump's rate reads the species another changes; every jump depends on itself
     reads = [r.isprog ? Set(o.i for o in r.prog if o.op == 1) : Set(i for (i, _) in r.pat) for r in m.rx]
+    readers = Dict{Int, Vector{Int}}()
+    for k in eachindex(m.rx), i in reads[k]
+        push!(get!(readers, i, Int[]), pos[k])
+    end
     dg = Vector{Vector{Int}}(undef, length(m.rx))
     for j in eachindex(m.rx)
-        ch = Set(i for (i, _) in m.rx[j].net)
-        dg[pos[j]] = sort(unique(vcat([pos[j]], [pos[k] for k in eachindex(m.rx) if !isempty(intersect(reads[k], ch))])))
+        dg[pos[j]] = sort(unique(vcat([pos[j]], [q for (i, _) in m.rx[j].net for q in get(readers, i, Int[])])))
     end
     dprob = DiscreteProblem(copy(m.x0), (0.0, T), p)
     if isempty(jumps)   # no reactions: a jump that never fires keeps the aggregator happy

@@ -9,6 +9,8 @@ and returns merge-ready moments (ssafpga/moments.py).
 | tauleap_cpu | cpu    | Cao-Gillespie-Petzold tau-leaping        | no    |
 | split_cpu   | cpu    | operator-split RDME (lattices only)      | no    |
 | dm_gpu      | gpu    | direct method, CUDA (stage 0)            | yes*  |
+| split_gpu   | gpu    | operator-split RDME, CUDA (IR lattices)  | no    |
+| tauleap_gpu | gpu    | tau-leaping, CUDA (model IR)             | no    |
 | board       | board  | Design A lanes on the ZC706              | yes   |
 | ir_ref      | cpu    | direct method + exact thinning, model IR | yes   |
 
@@ -332,7 +334,7 @@ class _StudyEngine(Engine):
 # Model IR v2 features study/hybrid.c runs (its `ssair 1` input, compiler/ir.py to_text; W3)
 HYBRID_SUPPORTS = frozenset({"mass_action", "order3", "parameter_scales", "rational", "general_law", "time_dependent",
                              "volume_exponential", "volume_linear", "division", "time_event", "state_event",
-                             "observables", "continuous_trigger", "draws"})
+                             "observables", "continuous_trigger", "draws", "lattice"})   # lattice: hops run as reactions (W6)
 
 
 class _IrStudyEngine(_StudyEngine):
@@ -578,26 +580,77 @@ class TauLeapCpu(_IrStudyEngine):
 
 
 class SplitCpu(_StudyEngine):
+    """Operator splitting of a lattice (Strang steps, binomial diffusion, exact reactions per voxel).
+    Lattices in the model IR (compiler/lattice.py, W6): study/hybrid.c MODE 3, which keeps every IR feature
+    inside the voxels (growth, division, rate laws, events, observables, the output grid). The older
+    `Lattice` problems (a plain base network, study/spatial.py): study/spatial_os.c, unchanged."""
     name, device, method, exact, exe = "split_cpu", "cpu", "operator-split RDME (k dt 0.05)", False, "spatial_os.exe"
     kdt = 0.05
+    supports = HYBRID_SUPPORTS
+    grid = True
+
+    @staticmethod
+    def _ir_lattice(p) -> bool:
+        return p.lattice is None and p.ir is not None and "lattice" in p.ir.features
+
+    def capable(self, p):
+        if p.lattice is not None:
+            return None if len(p.times) == 1 else "spatial_os records only the final time"
+        if not self._ir_lattice(p):
+            return "not a lattice problem"
+        why = super().capable(p)
+        if why:
+            return why
+        if any(c.law.kind not in ("constant", "exponential", "linear") for c in p.ir.compartments):
+            return "volume laws given as programs"
+        if any(a.target == "compartment" for e in p.ir.events for a in e.assignments):
+            return "an event assigns a compartment"
+        return None
 
     def eligible(self, p):
-        return None if p.lattice is not None else "not a lattice problem"
+        return None if p.lattice is not None or self._ir_lattice(p) else "not a lattice problem"
+
+    @staticmethod
+    def max_hop(p) -> float:
+        """The largest hop rate to one neighbour, at the initial volumes."""
+        if p.lattice is not None:
+            return max(p.lattice.hop.values()) if p.lattice.hop else 0.0
+        size = {c.id: c.size for c in p.ir.compartments}
+        k = 0.0
+        for r in p.ir.reactions:
+            if r.note != "hop":
+                continue
+            a = r.prop.c
+            for key, e in r.prop.scales.items():
+                kind, sid = key.split(":", 1)
+                a *= (size[sid] if kind == "V" else p.ir.parameters[sid]) ** e
+            k = max(k, a)
+        return k
 
     def dt(self, p) -> float:
-        k = max(p.lattice.hop.values()) if p.lattice.hop else 0.0
+        k = self.max_hop(p)
         return min(p.T, self.kdt / k) if k > 0 else p.T
 
+    def _exe(self, p) -> str:
+        return "spatial_os.exe" if p.lattice is not None else "hybrid.exe"
+
     def _text(self, p):
-        from spatial import os_input
-        L = p.lattice
-        return os_input(L.base, L.shape, L.hop, L.init, L.where)
+        if p.lattice is not None:
+            from spatial import os_input
+            L = p.lattice
+            return os_input(L.base, L.shape, L.hop, L.init, L.where)
+        sys.path.insert(0, str(config.ROOT / "compiler")) if str(config.ROOT / "compiler") not in sys.path else None
+        import ir as _ir
+        return _ir.to_text(p.ir, p.times)
 
     def _args(self, p, n, seed, threads):
-        return [f"{p.T:g}", str(n), str(seed), f"{self.dt(p):g}", str(threads)]
+        if p.lattice is not None:
+            return [f"{p.T:g}", str(n), str(seed), f"{self.dt(p):g}", str(threads)]
+        return [f"{p.T:g}", str(n), str(seed), "0", "100", "100", "3", "0.1", repr(self.dt(p)), "0", str(threads)]
 
     def _work(self, d, n):
-        return float(d.get("reaction_events_per_traj", 0) + d.get("binomial_draws_per_traj", 0)) * n
+        ev = d.get("reaction_events_per_traj", d.get("slow_events_per_traj", 0))
+        return float(ev + d.get("binomial_draws_per_traj", 0)) * n
 
 
 class DmGpu(Engine):
@@ -655,6 +708,9 @@ class DmGpu(Engine):
         return Chunk(self.name, n, seed, None, _parts(d), float(d["events"]),
                      time.perf_counter() - t0, dict(launches=d.get("launches"), sim_wall_s=d.get("sim_wall_s")))
 
+    def _mode_env(self, p) -> dict:
+        return {}
+
     def _run_ir(self, p, n, seed, timeout):
         sys.path.insert(0, str(config.ROOT / "compiler")) if str(config.ROOT / "compiler") not in sys.path else None
         import ir as _ir
@@ -662,14 +718,71 @@ class DmGpu(Engine):
         t0 = time.perf_counter()
         try:
             r = subprocess.run([str(GPU_IR_EXE), path, f"{p.T:g}", str(n), str(seed)], capture_output=True, text=True,
-                               env=_env(), timeout=timeout)
+                               env=_env(**self._mode_env(p)), timeout=timeout)
         finally:
             Path(path).unlink()
         if r.returncode != 0:
             raise RuntimeError(f"ssa_ir failed ({r.returncode}): {(r.stdout + r.stderr)[-2000:]}")
         d = _last_json(r.stdout)
         info = {k: v for k, v in d.items() if not isinstance(v, (list, dict))}
-        return Chunk(self.name, n, seed, None, _parts(d), float(d["events"]), time.perf_counter() - t0, info)
+        return Chunk(self.name, n, seed, None, _parts(d), self._gpu_work(d), time.perf_counter() - t0, info)
+
+    def _gpu_work(self, d) -> float:
+        return float(d["events"])
+
+
+class SplitGpu(DmGpu):
+    """Operator splitting of an IR lattice on the GPU (W6; stage0/cuda/ssa_ir.cu with SSA_IR_SPLIT): one
+    block per trajectory, one thread per voxel, when every reaction stays in one voxel and there are no state
+    events; one thread per trajectory otherwise. The same schedule and sampler as split_cpu (the sampler in
+    single precision)."""
+    name, device, method, exact = "split_gpu", "gpu", "operator-split RDME, CUDA (k dt 0.05)", False
+    kdt = SplitCpu.kdt
+    full_occupancy = 8192
+
+    def capable(self, p):
+        if p.lattice is not None or p.ir is None or "lattice" not in p.ir.features:
+            return "not a lattice problem in the model IR"
+        return Engine.capable(self, p) or DmGpu.capable(self, p)
+
+    def eligible(self, p):
+        return None if GPU_IR_EXE.exists() else f"{GPU_IR_EXE.name} not built (stage0/cuda/build.bat)"
+
+    def _mode_env(self, p):
+        k = SplitCpu.max_hop(p)
+        return {"SSA_IR_SPLIT": repr(min(p.T, self.kdt / k) if k > 0 else p.T)}
+
+    def run(self, p, n, seed, first=None, threads=20, timeout=None):
+        return self._run_ir(p, n, seed, timeout)
+
+    def _gpu_work(self, d):
+        return float(d["events"]) + float(d.get("binomial_draws_per_traj", 0)) * d["trajectories"]
+
+
+class TauLeapGpu(DmGpu):
+    """Adaptive explicit tau-leaping on the GPU (W6; ssa_ir.cu with SSA_IR_TAU), line for line study/hybrid.c
+    MODE 2 on the model IR (every IR feature), one thread per trajectory."""
+    name, device, method, exact = "tauleap_gpu", "gpu", "tau-leaping, CUDA (eps 0.03)", False
+    eps = TauLeapCpu.eps
+
+    def capable(self, p):
+        if p.lattice is not None or p.ir is None:
+            return "lattice problems outside the model IR"
+        return Engine.capable(self, p) or DmGpu.capable(self, p)
+
+    def eligible(self, p):
+        if p.M > 5000:
+            return "more than 5000 reactions"
+        return None if GPU_IR_EXE.exists() else f"{GPU_IR_EXE.name} not built (stage0/cuda/build.bat)"
+
+    def _mode_env(self, p):
+        return {"SSA_IR_TAU": f"{self.eps:g} 0"}
+
+    def run(self, p, n, seed, first=None, threads=20, timeout=None):
+        return self._run_ir(p, n, seed, timeout)
+
+    def _gpu_work(self, d):
+        return float(d.get("leaps", 0)) + float(d.get("ssa_steps", 0))
 
 
 def foreign_board_tools() -> list[str]:
@@ -1022,4 +1135,4 @@ def _ir_batch(js, times, n, seed, first):
     return Moments.from_samples(X).to_dict(), ev
 
 
-ALL = [LaneC, RssaCpu, JumpCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, Board, IrRef]
+ALL = [LaneC, RssaCpu, JumpCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, SplitGpu, TauLeapGpu, Board, IrRef]
