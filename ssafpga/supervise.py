@@ -13,6 +13,13 @@ Preferences (decided 2026-12-16):
 - optional deadline (s) and energy budget (J): hard limits.
 One ensemble may be split across several engines at once (allowed, 2026-12-16).
 
+Supervisor v2 (docs/work_plan.md W2, 2026-12-18): the problem carries the model IR v2 and an output
+grid (`times`); results are moments at every grid time, the values being the species and then the
+observables. Engines declare the features they run (engines.Engine.supports, .grid); the planner
+uses only engines that cover the model, and lists the others with the reason, so a model one engine
+cannot run is routed around it. The bias check tests every grid time; the result records which
+engine ran which share with which features (Result.provenance).
+
     from ssafpga import Model, supervise
     r = supervise.run(Model.load("model.net"), T=10, prefs=supervise.Preferences(accuracy=0.05, weight=0.5))
     print(r.report())
@@ -36,7 +43,7 @@ from . import engines as E
 from .moments import STATS, Moments, jackknife_se, regroup, scale, standardized_bias
 
 LOG = config.ROOT / "logs" / "supervisor_runs.jsonl"
-EXACT = ("lane_c", "rssa_cpu", "jump_cpu", "dm_gpu", "board")      # exact engines (jump_cpu counts no events)
+EXACT = ("lane_c", "rssa_cpu", "jump_cpu", "dm_gpu", "board", "ir_ref")      # exact engines (jump_cpu counts no events)
 
 # ---- cost and bias tables (seeds; measured values replace them, see _learned) ----------------
 # Power, W: (marginal while busy, idle of the device). Estimates from stage 0 (RAPL, NVML: net
@@ -131,6 +138,22 @@ class Result:
     bias_check: dict | None
     profile: dict
     notes: list[str] = field(default_factory=list)
+    times: list[float] = field(default_factory=list)      # the output grid; stats are grid-time major
+    provenance: dict = field(default_factory=dict)
+
+    @property
+    def values(self) -> list[str]:
+        return self.species
+
+    def at(self, t: float | None = None) -> dict:
+        """{stat: array over values} at grid time t (default: the last); 'se' likewise."""
+        G = max(1, len(self.times))
+        K = len(self.species)
+        g = G - 1 if t is None else min(range(G), key=lambda i: abs(self.times[i] - t))
+        sl = slice(g * K, (g + 1) * K)
+        return dict(t=self.times[g] if self.times else self.T,
+                    stats={k: np.asarray(v)[sl] for k, v in self.stats.items()},
+                    se={k: np.asarray(v)[sl] for k, v in self.se.items()})
 
     def report(self, top: int = 12) -> str:
         L = [f"{self.problem}, T = {self.T:g}: {self.n} trajectories in {self.wall_s:.1f} s",
@@ -161,11 +184,20 @@ class Result:
                          + " (smallest detectable, standardized; more exact trajectories would)")
         for n in self.notes:
             L.append("note: " + n)
+        if self.provenance:
+            pv = self.provenance
+            L.append("model features: " + (", ".join(pv["features"]) or "none") + "; ran on "
+                     + ", ".join(f"{k} ({v['method']})" for k, v in pv["engines"].items()))
         sts = list(self.stats)
+        last = self.at()
+        if len(self.times) > 1:
+            L.append(f"output grid: {len(self.times)} times, {self.times[0]:g} .. {self.times[-1]:g}; "
+                     f"shown at t = {last['t']:g} (Result.at(t) for the others)")
         w = max(8, max(len(s) for s in self.species[:top]))
         L.append(f"{'species':<{w}}  " + "  ".join(f"{s:>18}" for s in sts))
         for i, sp in enumerate(self.species[:top]):
-            L.append(f"{sp:<{w}}  " + "  ".join(f"{self.stats[s][i]:>10.5g} ±{self.se[s][i]:<7.2g}" for s in sts))
+            L.append(f"{sp:<{w}}  " + "  ".join(f"{last['stats'][s][i]:>10.5g} ±{last['se'][s][i]:<7.2g}"
+                                                for s in sts))
         if len(self.species) > top:
             L.append(f"... {len(self.species) - top} more species")
         return "\n".join(L)
@@ -175,14 +207,22 @@ class Result:
                  plan=asdict(self.plan), alternatives=[asdict(p) for p in self.alternatives],
                  species=self.species, stats={k: np.asarray(v).tolist() for k, v in self.stats.items()},
                  se={k: np.asarray(v).tolist() for k, v in self.se.items()}, chunks=self.chunks,
-                 energy=self.energy, bias_check=self.bias_check, profile=self.profile, notes=self.notes)
+                 energy=self.energy, bias_check=self.bias_check, profile=self.profile, notes=self.notes,
+                 times=self.times, provenance=self.provenance)
         return d
 
 
 # ---- helpers ----------------------------------------------------------------------------------
 def _key(p: E.Problem) -> str:
-    from run_netstat import export
-    return hashlib.sha1((export(p.model) + f"|T={p.T:g}").encode()).hexdigest()[:16]
+    """Plain models keep the key of the model text (so rates learned before v2 still apply); the
+    others hash the IR. A grid of more than one time is part of the key."""
+    if p.plain:
+        from run_netstat import export
+        text = export(p.model)
+    else:
+        text = p.ir.dumps()
+    grid = "" if len(p.times) == 1 else "|grid=" + ",".join(f"{t:g}" for t in p.times)
+    return hashlib.sha1((text + f"|T={p.T:g}" + grid).encode()).hexdigest()[:16]
 
 
 MIN_RATE_WALL_S = 1.0       # engine busy time a logged run needs to set that engine's rate
@@ -310,12 +350,13 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
     key = _key(p)
     learned = _learned(key)
     prof = dict(name=p.name, M=p.M, N=p.N, max_order=p.max_order, lane_size=p.lane_size, key=key,
-                lattice=None, eligible={}, excluded={})
+                lattice=None, eligible={}, excluded={}, features=sorted(p.features), grid=len(p.times),
+                values=len(p.values))
     if p.lattice is not None:
         V = int(np.prod(p.lattice.shape))
         prof["lattice"] = dict(shape=list(p.lattice.shape), voxels=V)
     for eng in engines:
-        why = eng.eligible(p)
+        why = eng.capable(p) or eng.eligible(p)      # capabilities first: eligible() may need a network
         if eng.device not in prefs.devices:
             why = why or f"device {eng.device} not allowed"
         if not eng.exact and prefs.accuracy <= 0:
@@ -324,11 +365,16 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             prof["excluded"][eng.name] = why
         else:
             prof["eligible"][eng.name] = eng.method
+    # the IR reference engine is the engine of last resort: slow (Python), it runs only what no
+    # faster exact engine covers (growth, events, rational laws, an output grid, ...)
+    if "ir_ref" in prof["eligible"] and any(x in prof["eligible"] for x in EXACT if x != "ir_ref"):
+        del prof["eligible"]["ir_ref"]
+        prof["excluded"]["ir_ref"] = "a faster exact engine covers this model"
     elig = {e.name: e for e in engines if e.name in prof["eligible"]}
 
     # events per trajectory: MFK if cheap (it also says how far apart scales are), then an exact pilot
     ev_hint = None
-    if p.N <= 400 and p.max_order <= 2:
+    if p.plain and p.N <= 400 and p.max_order <= 2:
         try:
             r = _mfk_isolated(p.model, p.T, "full" if p.N <= 150 else "diag")
             if r["success"]:
@@ -337,7 +383,9 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
         except Exception as ex:                       # MFK is advisory
             prof["mfk_error"] = str(ex)[:200]
     rates, pilot_moms = {}, {}
-    exact_cpu = [n for n in ("lane_c", "rssa_cpu") if n in elig]
+    exact_cpu = [n for n in ("lane_c", "rssa_cpu", "ir_ref") if n in elig]
+    # never refuse a model: the general exact CPU engine stays even when its pilot is over budget
+    last_resort = next((n for n in ("rssa_cpu", "ir_ref") if n in elig), None)
     for name in list(elig):
         eng = elig[name]
         lr = learned.get(name, {}).get("rate")
@@ -359,7 +407,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             continue
         if eng.device == "cpu":
             r, ch = _pilot(eng, p, prefs, ev_hint)
-            if r is None and name == "rssa_cpu":
+            if r is None and name == last_resort:
                 # never refuse a model: the exact CPU engine stays, costed from MFK events (or a guess)
                 tps = prefs.threads * 3e6 / ev_hint if ev_hint else prefs.threads / 600.0
                 r = Rate(name, "cpu", tps, eng.fixed_s, ev_hint, "estimate (pilot over budget)")
@@ -566,7 +614,7 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
                 Ej = _energy(grp, sh, n, T, prefs)
                 # the bias check needs n_check exact trajectories: from the exact engines in the plan,
                 # and any shortfall run after the plan on the fastest exact engine
-                n_check = _n_check(prefs, n, prof.get("N") or 64)
+                n_check = _n_check(prefs, n, (prof.get("N") or 64) * prof.get("grid", 1))
                 check = None
                 n_in = sum(sh.get(r.engine, 0) for r in S) * n
                 if n_in < n_check:
@@ -733,7 +781,8 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
     return out
 
 
-def _bias_check(approx: list[Moments], exact: list[Moments], prefs: Preferences, name: str) -> dict:
+def _bias_check(approx: list[Moments], exact: list[Moments], prefs: Preferences, name: str,
+                times: tuple = ()) -> dict:
     from scipy import stats as sst
     approx, exact = regroup(approx), regroup(exact)
     A, X = Moments.merge_all(approx), Moments.merge_all(exact)
@@ -762,24 +811,33 @@ def _bias_check(approx: list[Moments], exact: list[Moments], prefs: Preferences,
     # the smallest bias flagged with 80 % power at this threshold (normal-theory SE)
     det = {s: float((thr + CHECK_POWER_Z) * math.sqrt(SE_FACTOR[s] * (1 / X.n + 1 / A.n))) for s in prefs.stats}
     verified = [s for s in prefs.stats if det[s] <= prefs.accuracy]
+    # per grid time: the worst standardized bias of each statistic (values are grid-time major)
+    per_time = None
+    G = len(times)
+    if G > 1 and len(live) % G == 0:
+        K = len(live) // G
+        per_time = {s: [float(np.max(b[s][g * K:(g + 1) * K][live[g * K:(g + 1) * K]]))
+                        if live[g * K:(g + 1) * K].any() else 0.0 for g in range(G)] for s in prefs.stats}
     return dict(engine=name, exact_n=int(X.n), approx_n=int(A.n), tested_species=int(live.sum()),
                 untested_rare_species=rare, worst=worst, worst_upper=upper, worst_significant=sig,
                 threshold_z=thr, failed=fail, limit=prefs.accuracy, detectable=det, verified=verified,
-                **{"pass": not fail})
+                times=list(times), worst_per_time=per_time, **{"pass": not fail})
 
 
 def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | None = None, seed: int = 1,
-        plan_only: bool = False, allow_board: bool = True, verbose: bool = True, force: str | None = None) -> Result:
+        plan_only: bool = False, allow_board: bool = True, verbose: bool = True, force: str | None = None,
+        times=None) -> Result:
     """force: run the plan with this label (as Plan.label() prints it) instead of the best one, e.g.
-    to measure what the planner turned down."""
+    to measure what the planner turned down. times: the output grid (ending at T; default (T,))."""
     prefs = prefs or Preferences()
-    p = E.Problem(model, T, lattice)
+    p = E.Problem(model, T, lattice, times)
     engines = {c.name: c() if c is not E.Board else c(allow_board) for c in E.ALL}
     say = print if verbose else (lambda *a, **k: None)
     t_an = time.perf_counter()
     prof, rates, pilot = analyze(p, prefs, list(engines.values()))
     prof["analysis_s"] = time.perf_counter() - t_an
-    say(f"analysis {prof['analysis_s']:.1f} s: {p.M} reactions, {p.N} species; eligible "
+    say(f"analysis {prof['analysis_s']:.1f} s: {p.M} reactions, {p.N} species, features "
+        + ",".join(prof["features"]) + (f", {len(p.times)} grid times" if len(p.times) > 1 else "") + "; eligible "
         + ", ".join(prof["eligible"]) + "; excluded " + "; ".join(f"{k} ({v})" for k, v in prof["excluded"].items()))
     for r in rates.values():
         say(f"  {r.engine:12s} {r.traj_per_s:12.4g} traj/s  fixed {r.fixed_s:5.2f} s  ({r.source})")
@@ -799,7 +857,8 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     for q in plans[1:6]:
         say(f"   alt: {q.label():45s} {q.time_s:9.1f} s {q.energy_j:9.0f} J  score {q.score:.3f}")
     if plan_only:
-        return Result(p.name, T, asdict(prefs), best, plans[1:], p.species, {}, {}, 0, [], 0.0, {}, None, prof)
+        return Result(p.name, T, asdict(prefs), best, plans[1:], p.values, {}, {}, 0, [], 0.0, {}, None, prof,
+                      times=list(p.times))
     t_set = time.perf_counter()
     for x in set(best.engines) | ({best.check} if best.check else set()):
         engines[x].prepare(p, prefs.threads)        # one-time set-up (e.g. a Julia compile), not timed
@@ -822,7 +881,7 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
             for c in chk:
                 c.info["role"] = "bias check"
             chunks += chk
-        bc = _bias_check(ap, ex, prefs, best.approx)
+        bc = _bias_check(ap, ex, prefs, best.approx, p.times)
         ex_best = max((rates[x] for x in exact_names if x in rates), key=lambda r: r.traj_per_s, default=None)
         t_fb = n / ex_best.traj_per_s if ex_best else float("inf")
         if not bc["pass"] and prefs.fallback_exact and t_fb > prefs.fallback_max * best.time_s:
@@ -834,7 +893,8 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
                          "dropped and replaced by exact ones")
             kept = [c for c in chunks if c.engine in exact_names]
             done = sum(c.n for c in kept)
-            ex_eng = [x for x in ("board", "dm_gpu", "jump_cpu", "lane_c", "rssa_cpu") if x in rates][:1] or ["rssa_cpu"]
+            ex_eng = [x for x in ("board", "dm_gpu", "jump_cpu", "lane_c", "rssa_cpu", "ir_ref") if x in rates][:1] \
+                or ["rssa_cpu"]
             if done < n:
                 kept += _execute(p, best, rates, engines, prefs, seed, streams, n - done, ex_eng)
             chunks = kept
@@ -867,13 +927,34 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     cl = [dict(engine=c.engine, n=c.n, seed=c.seed, first=c.first, wall_s=round(c.wall_s, 3), work=c.work,
                **({"role": c.info["role"]} if "role" in c.info else {}), **({"t": c.info["t"]} if "t" in c.info else {}),
                **({"drain_s": round(c.info["drain_s"], 3)} if "drain_s" in c.info else {})) for c in chunks]
-    res = Result(p.name, T, asdict(prefs), best, plans[1:], p.species, st, se, int(allm.n), cl, wall, energy, bc, prof,
-                 notes)
-    _log(prof, chunks, bc, best, wall, energy, n)
+    prov = _provenance(p, chunks, engines)
+    res = Result(p.name, T, asdict(prefs), best, plans[1:], p.values, st, se, int(allm.n), cl, wall, energy, bc, prof,
+                 notes, list(p.times), prov)
+    _log(prof, chunks, bc, best, wall, energy, n, prov)
     return res
 
 
-def _log(prof, chunks, bc, best, wall, energy, n):
+def _provenance(p: E.Problem, chunks: list, engines: dict) -> dict:
+    """Which engine ran which share of the ensemble, with which method, on which model features."""
+    out = dict(features=sorted(p.features), grid=list(p.times), unsupported=[f"{u.what}: {u.why}" for u in
+                                                                            (p.ir.unsupported if p.ir else [])],
+               engines={})
+    total = sum(c.n for c in chunks) or 1
+    for c in chunks:
+        e = engines[c.engine]
+        d = out["engines"].setdefault(c.engine, dict(method=e.method, exact=e.exact, device=e.device,
+                                                     trajectories=0, roles=[],
+                                                     features=sorted(p.features & set(e.supports))))
+        d["trajectories"] += c.n
+        role = c.info.get("role", "ensemble")
+        if role not in d["roles"]:
+            d["roles"].append(role)
+    for d in out["engines"].values():
+        d["share"] = d["trajectories"] / total
+    return out
+
+
+def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
     rates = {}
     for name in {c.engine for c in chunks}:
         cs = [c for c in chunks if c.engine == name]
@@ -899,7 +980,8 @@ def _log(prof, chunks, bc, best, wall, energy, n):
                        max(c.wall_s - E.Board.fixed_s - (E.Board.program_s if c.info.get("programmed") else 0.0),
                            0.2 * c.wall_s) for c in cs)
             extra["path"] = "10G" if ten else "jtag"
-        ev = sum(c.work for c in cs) / sum(c.n for c in cs) if name in ("lane_c", "rssa_cpu", "dm_gpu", "board") else None
+        ev = sum(c.work for c in cs) / sum(c.n for c in cs) if name in ("lane_c", "rssa_cpu", "dm_gpu", "board", "ir_ref") \
+            else None
         tps = tot_n / busy
         if name != "board" and len({c.n for c in cs}) > 1:
             # chunks of different sizes: fit wall = fixed + n / rate (kept only if both are sane)
@@ -934,7 +1016,8 @@ def _log(prof, chunks, bc, best, wall, energy, n):
                            events_per_traj=ev, **extra)
     rec = dict(time=time.strftime("%Y-%m-%dT%H:%M:%S"), key=prof["key"], model=prof["name"], n=n, plan=best.label(),
                predicted_s=best.time_s, predicted_J=best.energy_j, wall_s=wall, energy=energy, rates=rates,
-               bias_check=bc)
+               bias_check=bc, features=prof.get("features"), grid=prof.get("grid", 1),
+               provenance={k: dict(share=v["share"], features=v["features"]) for k, v in (prov or {}).get("engines", {}).items()})
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a") as f:
         f.write(json.dumps(rec, default=float) + "\n")

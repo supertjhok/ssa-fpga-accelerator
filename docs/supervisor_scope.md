@@ -338,6 +338,10 @@ real user.
   | dm_gpu | CUDA direct method, float32 | |
   | board | Design A via `run_board.py --no-check` | |
   | jump_cpu | JumpProcesses.jl: SortingDirect up to 100 reactions, RSSACR above (added 2026-12-16) | a persistent Julia worker ([ssafpga/jump_server.jl](../ssafpga/jump_server.jl)) started once per session; loading and compiling (25–80 s) happen in `prepare`, outside the pilot |
+  | ir_ref | direct method + exact thinning on the model IR v2 (added 2026-12-18, W2) | the reference and last resort: runs growth, division, rational laws, events and output grids; used only when no faster exact engine covers the model ([work_plan.md](work_plan.md) W2) |
+
+  Since W2 (2026-12-18) every engine declares the model features it runs and whether it records an
+  output grid; the planner uses only engines that cover the model and lists the others with the reason.
 
   - `--no-check` is new. It skips the C-copy comparison for production runs and writes the decoded trajectories.
   - Streams: lane_c and the board draw disjoint xoroshiro stream ranges of one seed, from a shared counter. The other

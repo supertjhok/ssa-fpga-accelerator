@@ -1,0 +1,249 @@
+"""Reference engine for the model IR v2 (docs/work_plan.md W2): exact SSA of everything the IR can
+express that has an exact algorithm here, in plain Python. Slow (about 1e5 events/s per process);
+its job is to be right, so the faster engines (W3-W5) can be checked against it, and to run models
+no other engine covers yet.
+
+Algorithm: the direct method, with exact thinning (Lewis-Shedler, as tRSSA/Extrande use it) while a
+compartment's volume changes:
+- the run is cut into windows that end at the next output time, time event, division, the end, or
+  when a varying volume has changed by DV_MAX (1 %);
+- within a window each mass-action propensity with volume exponent e is bounded by its value at the
+  window start times max(1, (V_end / V_start)^e) (volumes are monotone within a window);
+- candidates come at the bound's rate and are accepted with probability a(t) / bound, the reaction
+  chosen in proportion to the propensities at the candidate time. Constant-volume models take
+  every candidate (the bound is the propensity): the plain direct method.
+Division: at the time V reaches `at`, every species of the compartment goes to Binomial(n, 1/2)
+and V to `reset` (one daughter followed). Time events fire at their time; state events on a
+false -> true change of the trigger, checked after every reaction and at every window end
+(exact for triggers on counts and parameters).
+
+Not covered (the engine is not eligible): laws with explicit time dependence, programs that read a
+varying volume, volume laws given as programs, events that assign a compartment, unsupported parts.
+"""
+from __future__ import annotations
+
+import math
+import sys
+
+import numpy as np
+
+from .config import ROOT
+
+if str(ROOT / "compiler") not in sys.path:
+    sys.path.insert(0, str(ROOT / "compiler"))
+
+import ir as _ir  # noqa: E402
+
+DV_MAX = 0.01
+SUPPORTS = frozenset({"mass_action", "order3", "parameter_scales", "rational", "general_law",
+                      "volume_exponential", "volume_linear", "division", "time_event", "state_event",
+                      "observables"})
+
+
+def why_not(m: "_ir.ModelIR") -> str | None:
+    """None if this engine can run the model exactly, else the reason."""
+    extra = m.features - SUPPORTS
+    if extra:
+        return "not covered: " + ", ".join(sorted(extra))
+    varying = {c.id for c in m.compartments if c.varies}
+    for r in m.reactions:
+        if isinstance(r.prop, _ir.Program) and any(op[0] == "V" and op[1] in varying for op in r.prop.code):
+            return f"reaction {r.id}: a program that reads a varying volume (no exact bound)"
+    for e in m.events:
+        if any(a.target == "compartment" for a in e.assignments):
+            return f"event {e.id} assigns a compartment"
+    return None
+
+
+class _Sim:
+    def __init__(self, m: "_ir.ModelIR"):
+        self.m = m
+        self.M, self.N = len(m.reactions), len(m.species)
+        self.cidx = {c.id: c for c in m.compartments}
+        self.varying = [c for c in m.compartments if c.varies]
+        self.net = [list(r.net.items()) for r in m.reactions]
+        self.ma = []          # (j, c, [(i, k)], [(scale key kind, id, e)])
+        self.prog = []        # (j, code)
+        for j, r in enumerate(m.reactions):
+            if isinstance(r.prop, _ir.MassAction):
+                sc = [(s.split(":", 1)[0], s.split(":", 1)[1], e) for s, e in r.prop.scales.items()]
+                self.ma.append((j, r.prop.c, list(r.prop.pattern.items()), sc))
+            else:
+                self.prog.append((j, r.prop.code))
+        self.comp_species = {c.id: [i for i, s in enumerate(m.species_compartment) if s == c.id]
+                             for c in m.compartments}
+        self.obs = [o.code for o in m.observables]
+
+    def props(self, x, t, vol, par, out):
+        for j, c, pat, sc in self.ma:
+            a = c
+            for i, k in pat:
+                n = x[i]
+                if k == 1:
+                    a *= n
+                elif n < k:
+                    a = 0.0
+                    break
+                else:
+                    a *= math.comb(int(n), k)
+            if a and sc:
+                for kind, sid, e in sc:
+                    a *= (vol[sid] if kind == "V" else par[sid]) ** e
+            out[j] = a
+        for j, code in self.prog:
+            a = _ir.run(code, x, t, vol, par)
+            out[j] = a if a > 0.0 else 0.0           # a negative propensity (a law with negative terms) is 0
+        return out
+
+    def vol_at(self, c, tau):
+        L = c.law
+        return c.size * math.exp(L.rate * tau) if L.kind == "exponential" else c.size + L.rate * tau
+
+    def tau_for(self, c, v):
+        """time since birth at which V reaches v (inf if never)"""
+        L = c.law
+        if L.kind == "exponential":
+            return math.log(v / c.size) / L.rate if L.rate > 0 and v > c.size else math.inf
+        return (v - c.size) / L.rate if L.rate > 0 and v > c.size else math.inf
+
+    def trajectory(self, rng, times):
+        m = self.m
+        x = list(m.x0)
+        par = dict(m.parameters)
+        vol = {c.id: c.size for c in m.compartments}
+        birth = {c.id: 0.0 for c in self.varying}
+        t, T = 0.0, times[-1]
+        tev = sorted((e.trigger["time"], k) for k, e in enumerate(m.events) if "time" in e.trigger)
+        sev = [(k, e) for k, e in enumerate(m.events) if "state" in e.trigger]
+        sev_prev = {k: e.initial_value for k, e in sev}
+        a = [0.0] * self.M
+        out = np.empty((len(times), self.N + len(self.obs)))
+        ki, ti = 0, 0
+        events = 0
+
+        def record(k):
+            out[k, :self.N] = x
+            for q, code in enumerate(self.obs):
+                out[k, self.N + q] = _ir.run(code, x, t, vol, par)
+
+        def fire(e):
+            vals = [(asg, _ir.run(asg.code, x, t, vol, par)) for asg in e.assignments]
+            for asg, v in vals:
+                if asg.target == "species":
+                    x[int(asg.id)] = max(0, int(round(v)))
+                else:
+                    par[asg.id] = v
+
+        def check_state():
+            fired = False
+            for k, e in sev:
+                cur = bool(_ir.run(e.trigger["state"], x, t, vol, par))
+                if cur and not sev_prev[k]:
+                    fire(e)
+                    fired = True
+                sev_prev[k] = cur
+            return fired
+
+        check_state()
+        while ki < len(times) and times[ki] <= 0.0:
+            record(ki)
+            ki += 1
+        while t < T:
+            # window end: next output, time event, division, end, or a 1 % volume change
+            wend = times[ki] if ki < len(times) else T
+            if ti < len(tev):
+                wend = min(wend, tev[ti][0])
+            ratio = {}
+            for c in self.varying:
+                tau = t - birth[c.id]
+                if c.division:
+                    wend = min(wend, birth[c.id] + self.tau_for(c, c.division.at))
+                wend = min(wend, birth[c.id] + self.tau_for(c, vol[c.id] * (1 + DV_MAX)))
+                wend = max(wend, t)
+            for c in self.varying:
+                ratio[c.id] = self.vol_at(c, wend - birth[c.id]) / vol[c.id]
+            self.props(x, t, vol, par, a)
+            if self.varying:
+                bound = list(a)
+                for j, c0, pat, sc in self.ma:
+                    f = 1.0
+                    for kind, sid, e in sc:
+                        if kind == "V" and sid in ratio:
+                            f *= max(1.0, ratio[sid] ** e)
+                    bound[j] *= f
+                B = sum(bound)
+            else:
+                B = sum(a)
+            # candidates within the window
+            while True:
+                if B <= 0.0:
+                    t = wend
+                    break
+                tc = t + rng.exponential(1.0 / B)
+                if tc >= wend:
+                    t = wend
+                    break
+                t = tc
+                if self.varying:
+                    for c in self.varying:
+                        vol[c.id] = self.vol_at(c, t - birth[c.id])
+                    self.props(x, t, vol, par, a)
+                    tot = sum(a)
+                    if rng.random() * B >= tot:
+                        continue                       # thinned: no reaction, same bound
+                    u = rng.random() * tot
+                else:
+                    tot = B
+                    u = rng.random() * tot
+                acc = 0.0
+                for j in range(self.M):
+                    acc += a[j]
+                    if u < acc:
+                        break
+                for i, d in self.net[j]:
+                    x[i] += d
+                events += 1
+                if sev and check_state():
+                    pass
+                self.props(x, t, vol, par, a)
+                if self.varying:
+                    break                              # new window: bounds from the new state
+                B = sum(a)
+            # at the window end
+            for c in self.varying:
+                vol[c.id] = self.vol_at(c, t - birth[c.id])
+                if c.division and vol[c.id] >= c.division.at * (1 - 1e-12) and t - birth[c.id] > 0:
+                    for i in self.comp_species[c.id]:
+                        x[i] = int(rng.binomial(x[i], 0.5)) if x[i] > 0 else 0
+                    # restart the law where V = reset: V(tau) = reset at tau = t - birth
+                    L = c.law
+                    tau0 = math.log(c.division.reset / c.size) / L.rate if L.kind == "exponential" \
+                        else (c.division.reset - c.size) / L.rate
+                    birth[c.id] = t - tau0
+                    vol[c.id] = c.division.reset
+            while ti < len(tev) and tev[ti][0] <= t:
+                fire(m.events[tev[ti][1]])
+                ti += 1
+            if sev:
+                check_state()
+            while ki < len(times) and times[ki] <= t:
+                record(ki)
+                ki += 1
+        while ki < len(times):
+            record(ki)
+            ki += 1
+        return out.reshape(-1), events
+
+
+def simulate(ir_json: dict, times: list[float], n: int, seed: int, first: int = 0) -> tuple[np.ndarray, int]:
+    """n trajectories; trajectory i uses the generator seeded (seed, first + i). Returns the samples
+    (n x len(times) * values) and the total events."""
+    m = _ir.ModelIR.from_json(ir_json)
+    sim = _Sim(m)
+    X = np.empty((n, len(times) * (sim.N + len(sim.obs))))
+    ev = 0
+    for i in range(n):
+        rng = np.random.default_rng([seed, first + i])
+        X[i], e = sim.trajectory(rng, times)
+        ev += e
+    return X, ev

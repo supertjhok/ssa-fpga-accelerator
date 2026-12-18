@@ -10,9 +10,17 @@ and returns merge-ready moments (ssafpga/moments.py).
 | split_cpu   | cpu    | operator-split RDME (lattices only)      | no    |
 | dm_gpu      | gpu    | direct method, CUDA (stage 0)            | yes*  |
 | board       | board  | Design A lanes on the ZC706              | yes   |
+| ir_ref      | cpu    | direct method + exact thinning, model IR | yes   |
 
 * float32 propensity sums: the algorithm is exact, the rounding (about 1e-7 relative in the
   selection) is far below any accuracy limit the supervisor accepts.
+
+Capabilities (work_plan.md W2): every engine declares the model features it runs (`supports`,
+the names of compiler/ir.py ModelIR.features) and whether it records an output grid (`grid`).
+`capable()` compares them with the problem before `eligible()` looks at anything else, so a model
+one engine cannot run is routed to the others, with the reason, instead of failing. ir_ref
+(ssafpga/ir_engine.py) covers growth, division, rational and general laws and events; it is slow,
+the reference the faster engines are checked against, and the engine of last resort.
 
 Streams: lane_c and board draw from the xoroshiro128** streams of one seed, in disjoint ranges
 handed out by the supervisor (`first`); the other engines get one derived seed per chunk.
@@ -90,10 +98,38 @@ class Lattice:
 @dataclass
 class Problem:
     """What to simulate. model: an ssafpga Model, or anything with .network/.name/.species (a
-    study/spatial.Spatial for lattices, then `lattice` is set too)."""
+    study/spatial.Spatial for lattices, then `lattice` is set too). times: the output grid (sorted,
+    ending at T; default (T,)): moments are reported at every grid time."""
     model: object
     T: float
     lattice: Lattice | None = None
+    times: tuple | None = None
+
+    def __post_init__(self):
+        g = tuple(sorted(float(t) for t in (self.times or (self.T,))))
+        if not g or g[-1] != float(self.T) or g[0] < 0:
+            raise ValueError(f"output grid {g} must be non-negative and end at T = {self.T:g}")
+        self.times = g
+
+    @property
+    def ir(self):
+        """The model IR v2 (compiler/ir.py), or None (lattice problems)."""
+        return getattr(self.model, "ir", None)
+
+    @property
+    def features(self) -> set[str]:
+        ir = self.ir
+        return set(ir.features) if ir is not None else {"mass_action"}
+
+    @property
+    def plain(self) -> bool:
+        return self.ir is None or self.ir.plain
+
+    @property
+    def values(self) -> list[str]:
+        """What one grid time reports: the species, then the observables."""
+        ir = self.ir
+        return self.species + ([o.id for o in ir.observables] if ir is not None else [])
 
     @property
     def network(self):
@@ -109,14 +145,16 @@ class Problem:
 
     @property
     def M(self) -> int:
-        return len(self.network.reactions)
+        return len(self.network.reactions) if self.plain else len(self.ir.reactions)
 
     @property
     def N(self) -> int:
-        return len(self.network.species)
+        return len(self.network.species) if self.plain else len(self.ir.species)
 
     @property
     def max_order(self) -> int:
+        if not self.plain:
+            return self.ir.max_order()
         return max((r.order() for r in self.network.reactions), default=0)
 
     @property
@@ -148,6 +186,17 @@ class Engine:
     exact = True
     uses_streams = False           # draws from the shared xoroshiro stream ranges
     fixed_s = 0.05                 # per-call overhead (process start, model load)
+    supports = frozenset({"mass_action"})      # model features (compiler/ir.py) the engine runs
+    grid = False                   # records moments at an output grid (else only at T)
+
+    def capable(self, p: Problem) -> str | None:
+        """None if the engine covers every feature of p and its output grid, else the reason."""
+        miss = p.features - self.supports
+        if miss:
+            return "does not run " + ", ".join(sorted(miss))
+        if len(p.times) > 1 and not self.grid:
+            return f"records only the final time (asked for {len(p.times)} grid times)"
+        return None
 
     def eligible(self, p: Problem) -> str | None:
         """None if the engine can run p, else the reason it cannot."""
@@ -233,6 +282,7 @@ class JumpCpu(Engine):
     best methods). A persistent Julia worker (jump_server.jl) is started once per session; prepare()
     loads the model and compiles it, outside any timing."""
     name, device, method, exact, uses_streams = "jump_cpu", "cpu", "JumpProcesses (exact)", True, False
+    supports = frozenset({"mass_action", "order3"})
     fixed_s = 0.02
     _proc = None
     _lines = None
@@ -403,12 +453,15 @@ class DmGpu(Engine):
     name, device, method, exact = "dm_gpu", "gpu", "direct method, CUDA float32", True
     fixed_s = 0.6                  # process start + CUDA context
     full_occupancy = 16384         # trajectories for the full rate (small models)
+    supports = frozenset({"mass_action", "order3"})       # any stoichiometry, <= 2 distinct reactants
 
     def eligible(self, p):
         if not GPU_EXE.exists():
             return f"{GPU_EXE.name} not built (stage0/cuda/build.bat)"
         if p.M > 5000:
             return "more than 5000 reactions (stage 0 never ran one on the GPU)"
+        if p.lattice is None and any(len(r.reactants) > 2 for r in p.network.reactions):
+            return "a reaction with more than 2 distinct reactants (the kernel has 2 entries)"
         return None
 
     def run(self, p, n, seed, first=None, threads=20, timeout=None):
@@ -618,4 +671,73 @@ class Board(Engine):
         return 64 * self.lanes(p)
 
 
-ALL = [LaneC, RssaCpu, JumpCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, Board]
+class IrRef(Engine):
+    """The model IR v2 reference engine (ssafpga/ir_engine.py) in a pool of worker processes, one
+    per thread, kept for the session. Exact; about 1e5 events/s per process."""
+    name, device, method, exact, uses_streams = "ir_ref", "cpu", "direct method + exact thinning (IR v2)", True, False
+    fixed_s = 0.15
+    grid = True
+    _pool = None
+    _workers = 0
+
+    @property
+    def supports(self):
+        from .ir_engine import SUPPORTS
+        return SUPPORTS
+
+    def capable(self, p):
+        if p.ir is None:
+            return "lattice problems have no model IR"
+        from .ir_engine import why_not
+        return why_not(p.ir)
+
+    def prepare(self, p, threads=20):
+        if IrRef._pool is None or IrRef._workers != threads:
+            import multiprocessing as mp
+            from concurrent.futures import ProcessPoolExecutor
+            if IrRef._pool is not None:
+                IrRef._pool.shutdown()
+            IrRef._pool = ProcessPoolExecutor(max_workers=threads, mp_context=mp.get_context("spawn"))
+            IrRef._workers = threads
+            list(IrRef._pool.map(_ir_warm, range(threads)))      # start (and import in) every worker
+
+    def run(self, p, n, seed, first=None, threads=20, timeout=None):
+        from concurrent.futures import TimeoutError as FTimeout
+        self.prepare(p, threads)
+        js = p.ir.to_json()
+        k = max(1, min(BATCHES, n))
+        sizes = [n // k + (i < n % k) for i in range(k)]
+        firsts = np.cumsum([0] + sizes[:-1])
+        t0 = time.perf_counter()
+        futs = [IrRef._pool.submit(_ir_batch, js, p.times, int(m), int(seed), int(f))
+                for m, f in zip(sizes, firsts) if m > 0]
+        parts, ev = [], 0
+        try:
+            for fu in futs:
+                left = None if timeout is None else max(0.01, timeout - (time.perf_counter() - t0))
+                d, e = fu.result(timeout=left)
+                parts.append(Moments.from_json(d))
+                ev += e
+        except FTimeout:
+            for fu in futs:
+                fu.cancel()
+            # the running batches cannot be interrupted: drop the pool rather than wait for them
+            IrRef._pool.shutdown(wait=False, cancel_futures=True)
+            IrRef._pool = None
+            raise subprocess.TimeoutExpired("ir_ref", timeout)
+        return Chunk(self.name, n, seed, None, parts, float(ev), time.perf_counter() - t0,
+                     dict(grid=len(p.times)))
+
+
+def _ir_warm(_):
+    from . import ir_engine  # noqa: F401
+    return 0
+
+
+def _ir_batch(js, times, n, seed, first):
+    from .ir_engine import simulate
+    X, ev = simulate(js, list(times), n, seed, first)
+    return Moments.from_samples(X).to_dict(), ev
+
+
+ALL = [LaneC, RssaCpu, JumpCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, Board, IrRef]
