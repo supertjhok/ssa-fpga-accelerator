@@ -153,10 +153,25 @@ def import_ir(path: str | Path, substance_units: str = "declared", convention: s
             psym[pid] = sp.Symbol(f"P_{pid}")
             names[pid] = psym[pid]
             params[pid] = val
-            if pid in rule_of:
-                unsupported.append(Unsupported(f"rate rule for parameter {pid}", "ODE-defined parameter"))
         else:
             names[pid] = sp.Float(val, 17)
+    # clocks: a parameter whose rate rule is a constant r is p = q + r t, q changed only by events
+    # (p := e becomes q := e - r t); any other rate rule on a parameter is an ODE no engine runs
+    clock: dict[str, sp.Expr] = {}
+    for pid in list(psym):
+        r = rule_of.get(pid)
+        if r is None or not r.isRate():
+            continue
+        try:
+            rate = ast_to_sympy(r.getMath(), names)
+        except (KeyError, NotImplementedError):
+            rate = None
+        if rate is not None and rate.is_Number and rate.is_finite:
+            clock[pid] = rate
+            names[pid] = psym[pid] + rate * T
+            warnings.append(f"parameter {pid}: rate rule d{pid}/dt = {rate} read as a clock")
+        else:
+            unsupported.append(Unsupported(f"rate rule for parameter {pid}", "ODE-defined parameter"))
     par_of = {s: pid for pid, s in psym.items()}
 
     # species
@@ -389,7 +404,7 @@ def import_ir(path: str | Path, substance_units: str = "declared", convention: s
         asg_math = {}
         try:
             for a_ in e.getListOfEventAssignments():
-                asg_math[a_.getVariable()] = ast_to_sympy(a_.getMath(), names)
+                asg_math[a_.getVariable()] = ast_to_sympy(a_.getMath(), names, draws=True)
         except (KeyError, NotImplementedError) as err:
             unsupported.append(Unsupported(f"event {eid}", f"assignment: {err}"))
             continue
@@ -410,6 +425,8 @@ def import_ir(path: str | Path, substance_units: str = "declared", convention: s
                 assigns.append(Assignment("species", str(index[var]),
                                           compile_expr(sp.expand(cnt), count_sym, par_of, vol_of, T)))
             elif var in psym:
+                if var in clock:
+                    val = val - clock[var] * T
                 assigns.append(Assignment("parameter", var, compile_expr(val, count_sym, par_of, vol_of, T)))
             elif var in vsym:
                 assigns.append(Assignment("compartment", var, compile_expr(val, count_sym, par_of, vol_of, T)))

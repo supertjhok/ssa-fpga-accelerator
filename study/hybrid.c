@@ -32,7 +32,23 @@
  * grid-time major, species then observables). RSSA bounds of a program come from interval arithmetic over the
  * species' fluctuation intervals, the window's volume range and, for laws that read t, the window's time range
  * (windows of at most T/100, env HYBRID_TWIN as a fraction of T), so thinning stays exact. State events are
- * checked after every slow event and at every window end. In the old format the env growth below still applies.
+ * checked after every slow event and at every window end; a trigger that reads t or a varying volume (clock
+ * parameters, forcing) is also searched for its first crossing over every step (interval subdivision with the
+ * same interval arithmetic, to 1e-13 relative; with RSSA the state is fixed over the step, so the crossing is
+ * exact; the pending candidate is dropped, memoryless). After an event fires its trigger is re-read with the new
+ * values, so it re-arms at once if now false, and events its assignments trigger fire in cascade. Event
+ * assignments may draw random numbers (SBML distrib: 12 families, optionally truncated to [lo, hi] by rejection);
+ * species no reaction reads or changes keep real values, others are rounded. In the old format the env growth
+ * below still applies.
+ *
+ * MODE 2: adaptive explicit tau-leaping (Cao, Gillespie, Petzold 2006, as study/tauleap.c) on the same model layer
+ * (the tauleap_cpu engine's path for models that are not plain): EPSC is eps, STAB > 0 caps tau at STAB / lambda.
+ * g_i for mass action of any order (n the order, m the copies of species i: n (1 + (m - 1)/(x - m + 1)), at least
+ * Cao's value) and, for rate-law programs, the propensity's finite-difference elasticity in each species it reads;
+ * tau is also capped at a relative volume change eps, at T/100 for laws that read t, and stops at grid times, time
+ * events and divisions; a continuous trigger's crossing for the state at the start of a leap shortens it, so the
+ * event fires on time; state events are checked after every leap and exact step. Critical reactions (fewer than
+ * 10 firings left), exact steps when tau < 10 / a0, and halving on a negative count follow study/tauleap.c.
  *
  * Usage: hybrid MODEL.txt T NTRAJ SEED THETA FMIN NPART MODE [DELTA 0.1] [EPSC 0.005] [STAB 0.01] [THREADS]
  *   (EPSC 0.02 / STAB 0.05 biased BCR means by up to 5 sigma at THETA 100; 0.005 / 0.01 did not)
@@ -53,7 +69,7 @@
 /* ---- stack programs (compiler/ir.py OPS order) ---- */
 enum { OP_N, OP_C, OP_P, OP_V, OP_T, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_POW, OP_NEG, OP_EXP, OP_LOG, OP_SIN, OP_COS,
        OP_TAN, OP_TANH, OP_ABS, OP_FLOOR, OP_CEIL, OP_NOT, OP_LT, OP_LE, OP_GT, OP_GE, OP_EQ, OP_NE, OP_AND, OP_OR,
-       OP_PW, NOPS };
+       OP_PW, OP_DRAW, NOPS };
 typedef struct { int op, i; double v; } Op;
 typedef struct { int n; Op *o; } Prog;
 
@@ -64,10 +80,11 @@ typedef struct {
     int vt;                                             /* bound depends on a varying volume or on t */
 } Rx;
 typedef struct { double size, rate, at, reset; int kind; } Comp;    /* kind 0 constant, 1 exponential, 2 linear */
-typedef struct { int kind; double t; Prog trig; int init, na, *at, *ai; Prog *av; } Ev;
+typedef struct { int kind; double t; Prog trig; int init, na, *at, *ai; Prog *av; int cont; } Ev;
 
 static int M, N, NC = 1, NP = 0, NE = 0, NO = 0, G = 1, K, *x0, *dep_off, *dep, *scomp, *part, MAXOPS = 1;
-static int NVARY = 0, TDEP = 0, WIN = 0, NTE = 0, NSE = 0, *TEV, *SEV, NEWFMT = 0;
+static int NVARY = 0, TDEP = 0, WIN = 0, NTE = 0, NSE = 0, *TEV, *SEV, NEWFMT = 0, NCT = 0;
+static char *FREE;   /* species no reaction reads or changes: events may set real values */
 static Rx *R;
 static Comp *CP;
 static double *P0, *grid;
@@ -118,6 +135,18 @@ static void finish(void) {   /* dependency lists: species -> reactions whose pro
     }
     WIN = NVARY > 0 || TDEP;
     K = N + NO;
+    FREE = malloc(N + 1);
+    memset(FREE, 1, N + 1);
+    for (int j = 0; j < M; ++j) {
+        for (int k = 0; k < R[j].nre; ++k) FREE[R[j].rs[k]] = 0;
+        for (int k = 0; k < R[j].nnet; ++k) FREE[R[j].ns[k]] = 0;
+    }
+    for (int q = 0; q < NSE; ++q) {
+        Ev *v = &EV[SEV[q]];
+        for (int k = 0; k < v->trig.n; ++k)
+            if (v->trig.o[k].op == OP_T || (v->trig.o[k].op == OP_V && CP[v->trig.o[k].i].kind)) v->cont = 1;
+        NCT += v->cont;
+    }
 }
 
 static void load_old(FILE *f) {
@@ -216,6 +245,9 @@ static void load(const char *path) {
 }
 
 /* ---- point and interval evaluation ---- */
+struct Rng_;
+static double draw_dist(struct Rng_ *g, int kind, int n, const double *a);
+static __thread struct Rng_ *DRNG;   /* the trajectory's generator, for draws in event assignments */
 static double peval(const Prog *p, const double *x, const double *V, const double *P, double t, double *s) {
     int sp = 0;
     for (int k = 0; k < p->n; ++k) {
@@ -248,6 +280,12 @@ static double peval(const Prog *p, const double *x, const double *V, const doubl
             double out = s[sp - 1];
             for (int q = 0; q < n; ++q) if (s[base + 2 * q + 1] != 0) { out = s[base + 2 * q]; break; }
             sp = base; s[sp++] = out; break;
+        }
+        case OP_DRAW: {
+            int n = o->i % 8;
+            sp -= n;
+            s[sp] = DRNG ? draw_dist(DRNG, o->i / 8, n, &s[sp]) : NAN; sp++;
+            break;
         }
         default:
             b = s[--sp]; a = s[sp - 1];
@@ -317,6 +355,7 @@ static void ieval(const Prog *p, const double *xl, const double *xh, const doubl
         case OP_P: sl[sp] = sh[sp] = P[o->i]; sp++; break;
         case OP_V: sl[sp] = vl[o->i]; sh[sp++] = vh[o->i]; break;
         case OP_T: sl[sp] = tl; sh[sp++] = th; break;
+        case OP_DRAW: sp -= o->i % 8; sl[sp] = -INFINITY; sh[sp++] = INFINITY; break;
         case OP_NEG: l = sl[sp - 1]; sl[sp - 1] = -sh[sp - 1]; sh[sp - 1] = -l; break;
         case OP_EXP: sl[sp - 1] = exp(fmin(sl[sp - 1], 700)); sh[sp - 1] = sh[sp - 1] < 700 ? exp(sh[sp - 1]) : INFINITY; break;
         case OP_LOG: sl[sp - 1] = sl[sp - 1] > 0 ? log(sl[sp - 1]) : -INFINITY; sh[sp - 1] = sh[sp - 1] > 0 ? log(sh[sp - 1]) : -INFINITY; break;
@@ -396,7 +435,7 @@ static void ieval(const Prog *p, const double *xl, const double *xh, const doubl
 }
 
 /* ---- random numbers ---- */
-typedef struct { uint64_t s[4]; int have; double g2; } Rng;
+typedef struct Rng_ { uint64_t s[4]; int have; double g2; } Rng;
 static inline uint64_t rotl(uint64_t v, int k) { return (v << k) | (v >> (64 - k)); }
 static inline uint64_t nxt(Rng *g) {
     uint64_t *s = g->s, r = rotl(s[1] * 5, 7) * 9, t = s[1] << 17;
@@ -420,6 +459,69 @@ static void seed_rng(Rng *g, uint64_t seed) {
     g->have = 0;
 }
 
+/* ---- random draws (SBML distrib; compiler/ir.py DISTS order and dist_args) ---- */
+static double gamma_d(Rng *g, double k) {   /* Marsaglia-Tsang; k < 1 by the u^(1/k) boost */
+    if (k < 1) { double u = unif(g); return gamma_d(g, k + 1) * pow(u, 1 / k); }
+    double d = k - 1.0 / 3, c = 1 / sqrt(9 * d);
+    for (;;) {
+        double z, v;
+        do { z = gauss(g); v = 1 + c * z; } while (v <= 0);
+        v = v * v * v;
+        double u = unif(g);
+        if (u < 1 - 0.0331 * z * z * z * z || log(u) < 0.5 * z * z + d * (1 - v + log(v))) return d * v;
+    }
+}
+static double binom_d(Rng *g, double n, double p) {   /* Knuth 3.4.1: beta splitting down to small n, then trials */
+    double k = 0;
+    n = floor(n + 0.5);
+    while (n > 64) {
+        double a = 1 + floor(n / 2), b = n + 1 - a, ga = gamma_d(g, a), X = ga / (ga + gamma_d(g, b));
+        if (X >= p) { n = a - 1; p = p / X; } else { k += a; n = b - 1; p = (p - X) / (1 - X); }
+    }
+    for (int i = 0; i < (int)n; ++i) k += unif(g) < p;
+    return k;
+}
+static double pois_d(Rng *g, double mu) {   /* Knuth 3.4.1: gamma splitting, then the product method */
+    double k = 0;
+    while (mu > 16) {
+        double m = floor(7 * mu / 8), X = gamma_d(g, m);
+        if (X < mu) { k += m; mu -= X; } else return k + binom_d(g, m - 1, mu / X);
+    }
+    double L = exp(-mu), q = 1;
+    int j = -1;
+    do { ++j; q *= unif(g); } while (q > L);
+    return k + j;
+}
+static double draw_dist(Rng *g, int kind, int n, const double *a) {
+    static const int arity[12] = {2, 2, 1, 2, 1, 2, 1, 1, 1, 2, 2, 2};
+    double q[2], lo = -INFINITY, hi = INFINITY;
+    if (kind < 0 || kind > 11) return NAN;
+    int k = arity[kind];
+    if (n == 1 && k == 2 && (kind == 5 || kind == 9)) { q[0] = 0; q[1] = a[0]; }   /* cauchy(scale), laplace(scale) */
+    else if (n == k) { q[0] = a[0]; q[1] = k > 1 ? a[1] : 0; }
+    else if (n == k + 2) { q[0] = a[0]; q[1] = k > 1 ? a[1] : 0; lo = a[k]; hi = a[k + 1]; }
+    else return NAN;
+    for (long it = 0; it < 10000000; ++it) {
+        double v, u;
+        switch (kind) {
+        case 0: v = q[0] + q[1] * gauss(g); break;                                    /* normal(mean, sd) */
+        case 1: v = q[0] + (q[1] - q[0]) * unif(g); break;                            /* uniform(a, b) */
+        case 2: v = -log(unif(g)) / q[0]; break;                                      /* exponential(rate) */
+        case 3: v = q[1] * gamma_d(g, q[0]); break;                                   /* gamma(shape, scale) */
+        case 4: v = pois_d(g, q[0]); break;                                           /* poisson(rate) */
+        case 5: v = q[0] + q[1] * tan(3.141592653589793 * (unif(g) - 0.5)); break;    /* cauchy(location, scale) */
+        case 6: v = 2 * gamma_d(g, q[0] / 2); break;                                  /* chisquare(dof) */
+        case 7: v = q[0] * sqrt(-2 * log(unif(g))); break;                            /* rayleigh(scale) */
+        case 8: v = unif(g) < q[0]; break;                                            /* bernoulli(p) */
+        case 9: u = unif(g) - 0.5; v = q[0] - q[1] * (u < 0 ? -1 : 1) * log(1 - 2 * fabs(u)); break;   /* laplace */
+        case 10: v = exp(q[0] + q[1] * gauss(g)); break;                              /* lognormal(mu, sigma) */
+        default: v = binom_d(g, q[0], q[1]); break;                                   /* binomial(n, p) */
+        }
+        if (v >= lo && v <= hi) return v;
+    }
+    return NAN;
+}
+
 typedef struct { int P; double *t; } Tree;
 static void tree_init(Tree *T, int n) { T->P = 1; while (T->P < n) T->P <<= 1; T->t = calloc(2 * T->P, sizeof(double)); }
 static inline void tree_set(Tree *T, int j, double v) {
@@ -440,6 +542,8 @@ typedef struct {   /* per-thread work arrays */
     int *flist, nf, *clist, nc;
     double *V, *vlo, *vhi, *tb, *tdiv, *P, tlo, thi;   /* volumes now and over the window; cell-cycle starts; parameters */
     double *sl, *sh, *rec, *ev;                        /* program stacks; this trajectory's grid record; event values */
+    double *cvl, *cvh;                                 /* volumes for the crossing search */
+    double *tmu, *tsg, *txn, *tgs; char *tcrit;        /* tau-leaping (MODE 2) */
     char *evp;                                         /* state-event triggers' last values */
     Tree tr;
 } Work;
@@ -452,6 +556,9 @@ static void work_init(Work *w) {
     w->nfast = calloc(M, 1); w->ncont = calloc(N, 1); w->rb = calloc(M, 1); w->clist = malloc(sizeof(int) * N); w->nc = 0;
     w->V = malloc(sizeof(double) * NC); w->vlo = malloc(sizeof(double) * NC); w->vhi = malloc(sizeof(double) * NC);
     w->tb = malloc(sizeof(double) * NC); w->tdiv = malloc(sizeof(double) * NC);
+    w->cvl = malloc(sizeof(double) * NC); w->cvh = malloc(sizeof(double) * NC);
+    w->tmu = malloc(sizeof(double) * N); w->tsg = malloc(sizeof(double) * N); w->txn = malloc(sizeof(double) * N);
+    w->tgs = malloc(sizeof(double) * N); w->tcrit = calloc(M + 1, 1);
     w->P = malloc(sizeof(double) * (NP + 1));
     w->sl = malloc(sizeof(double) * (MAXOPS + 2)); w->sh = malloc(sizeof(double) * (MAXOPS + 2));
     w->rec = malloc(sizeof(double) * G * K); w->ev = malloc(sizeof(double) * (N + NP + 1)); w->evp = calloc(NE + 1, 1);
@@ -547,7 +654,7 @@ static void partition(Work *w, double t, double tw, Cnt *c, int full) {
     for (int i = 0; i < N; ++i) {
         int redo = full || ncont[i] != w->cont[i];
         w->cont[i] = ncont[i];
-        if (!ncont[i]) { double r = floor(w->x[i] + 0.5); if (r != w->x[i]) { w->x[i] = r; redo = 1; } }   /* back to integers */
+        if (!ncont[i] && !FREE[i]) { double r = floor(w->x[i] + 0.5); if (r != w->x[i]) { w->x[i] = r; redo = 1; } }   /* back to integers */
         if (!redo) continue;
         interval(w, i);
         for (int q = dep_off[i]; q < dep_off[i + 1]; ++q) rb[dep[q]] = 1;
@@ -625,20 +732,73 @@ static void fire(Work *w, int e, double t, Cnt *c) {
     set_vol(w, t);
     for (int a = 0; a < v->na; ++a) w->ev[a] = peval(&v->av[a], w->x, w->V, w->P, t, w->sl);
     for (int a = 0; a < v->na; ++a) {
-        if (v->at[a] == 0) { double q = floor(w->ev[a] + 0.5); w->x[v->ai[a]] = q > 0 ? q : 0; }
+        if (v->at[a] == 0) {
+            int i = v->ai[a];
+            if (FREE[i]) w->x[i] = w->ev[a];
+            else { double q = floor(w->ev[a] + 0.5); w->x[i] = q > 0 ? q : 0; }
+        }
         else w->P[v->ai[a]] = w->ev[a];
     }
 }
-static int check_state(Work *w, double t, Cnt *c) {   /* fires state events whose trigger turned true; 1 if any did */
+static int check_state(Work *w, double t, Cnt *c) {   /* fires state events whose trigger turned true, in cascade; 1 if any did */
     int any = 0;
-    set_vol(w, t);
-    for (int q = 0; q < NSE; ++q) {
-        int e = SEV[q];
-        char cur = peval(&EV[e].trig, w->x, w->V, w->P, t, w->sl) != 0;
-        if (cur && !w->evp[e]) { fire(w, e, t, c); any = 1; set_vol(w, t); }
-        w->evp[e] = cur;
+    for (int round = 0; round < 1000; ++round) {
+        int fired = 0;
+        set_vol(w, t);
+        for (int q = 0; q < NSE; ++q) {
+            int e = SEV[q];
+            char cur = peval(&EV[e].trig, w->x, w->V, w->P, t, w->sl) != 0;
+            if (cur && !w->evp[e]) {
+                fire(w, e, t, c); fired = any = 1; set_vol(w, t);
+                cur = peval(&EV[e].trig, w->x, w->V, w->P, t, w->sl) != 0;   /* re-armed at once if now false */
+            }
+            w->evp[e] = cur;
+        }
+        if (!fired) break;
     }
     return any;
+}
+
+/* Earliest time in (a, b] where the trigger's truth differs from cur, the state fixed (INFINITY if none):
+   interval subdivision, earliest half first, to 1e-13 relative. */
+static void cross_vols(Work *w, double lo, double hi) {
+    for (int k = 0; k < NC; ++k) {
+        if (!CP[k].kind) { w->cvl[k] = w->cvh[k] = CP[k].size; continue; }
+        double v1 = vol_c(w, k, lo), v2 = vol_c(w, k, hi);
+        w->cvl[k] = fmin(v1, v2); w->cvh[k] = fmax(v1, v2);
+    }
+}
+static double first_change(Work *w, const Prog *p, int cur, double a, double b) {
+    double sa[512], sb[512];
+    int top = 1, budget = 4000;
+    sa[0] = a; sb[0] = b;
+    while (top && budget-- > 0) {
+        --top;
+        double lo = sa[top], hi = sb[top], l, h;
+        cross_vols(w, lo, hi);
+        ieval(p, w->x, w->x, w->cvl, w->cvh, w->P, lo, hi, w->sl, w->sh, &l, &h);
+        if (cur ? itrue(l, h) : ifalse(l, h)) continue;
+        if (hi - lo <= 1e-13 * fmax(1.0, fabs(hi)) || top > 508) {
+            cross_vols(w, hi, hi);
+            if ((peval(p, w->x, w->cvl, w->P, hi, w->sl) != 0) != cur) return hi;
+            continue;
+        }
+        double mid = 0.5 * (lo + hi);
+        sa[top] = mid; sb[top++] = hi;
+        sa[top] = lo; sb[top++] = mid;
+    }
+    if (budget <= 0) { cross_vols(w, b, b); if ((peval(p, w->x, w->cvl, w->P, b, w->sl) != 0) != cur) return b; }
+    return INFINITY;
+}
+static double crossing(Work *w, double a, double b) {
+    double best = INFINITY;
+    for (int q = 0; q < NSE; ++q) {
+        int e = SEV[q];
+        if (!EV[e].cont) continue;
+        double tx = first_change(w, &EV[e].trig, w->evp[e], a, fmin(b, best));
+        if (tx < best) best = tx;
+    }
+    return best;
 }
 static void record(Work *w, int gi, double t) {
     double *r = w->rec + (size_t)gi * K;
@@ -667,6 +827,7 @@ static void run_traj(double T, Rng *g, Work *w, Cnt *c) {
         w->tdiv[k] = CP[k].at > 0 ? tau_c(k, CP[k].at) : INFINITY;
     }
     w->tlo = w->thi = 0;
+    DRNG = g;
     double t = 0, dp = T / NPART, next_part = 0, warm = T * 1e-5;   /* geometric warm-up: T*1e-5, doubling to T/NPART */
     double wend = 0;
     int full = 1, gi = 0, ti = 0;
@@ -705,8 +866,17 @@ static void run_traj(double T, Rng *g, Work *w, Cnt *c) {
         if (tnext < T) nb = fmin(nb, tnext);
         double A = w->tr.t[1];
         double tc = A > 0 ? t - log(unif(g)) / A : INFINITY;
-        double tstop = fmin(fmin(tc, nb), T);
-        if (integrate(w, &t, tstop, g, c) >= 0) continue;   /* an exit rebuilt the bounds: new candidate */
+        double tstop = fmin(fmin(tc, nb), T), t0 = t;
+        int ex = integrate(w, &t, tstop, g, c);
+        if (NCT) {   /* a trigger reading t or a varying volume may change within the step */
+            double t1 = ex >= 0 ? t : tstop, tx = crossing(w, t0, t1);
+            if (tx < INFINITY) {
+                t = w->nf > 0 ? t1 : tx;   /* hybrid: the fast part has moved x over the step; fire at its end */
+                if (check_state(w, t, c)) { full = 1; next_part = t; wend = t; }
+                continue;
+            }
+        }
+        if (ex >= 0) continue;   /* an exit rebuilt the bounds: new candidate */
         t = tstop;
         if (tstop >= T && tc >= T) break;
         if (tc > nb) continue;                                /* window, repartition, grid time, event or division first */
@@ -725,6 +895,160 @@ static void run_traj(double T, Rng *g, Work *w, Cnt *c) {
             if (w->x[s] < w->lo[s] || w->x[s] > w->hi[s]) exit_species(w, s, c);
         }
         if (NSE && check_state(w, t, c)) { full = 1; next_part = t; }
+    }
+    while (ti < NTE && EV[TEV[ti]].t <= T) fire(w, TEV[ti++], T, c);
+    while (gi < G) record(w, gi++, T);
+}
+
+/* ---- MODE 2: tau-leaping on the IR model layer (see the header) ---- */
+#define NCRIT 10
+static void traj_init(Work *w, Rng *g) {
+    for (int i = 0; i < N; ++i) w->x[i] = x0[i];
+    for (int k = 0; k < NP; ++k) w->P[k] = P0[k];
+    for (int k = 0; k < NC; ++k) {
+        w->tb[k] = 0; w->V[k] = w->vlo[k] = w->vhi[k] = CP[k].size;
+        w->tdiv[k] = CP[k].at > 0 ? tau_c(k, CP[k].at) : INFINITY;
+    }
+    DRNG = g;
+    for (int q = 0; q < NSE; ++q) w->evp[SEV[q]] = (char)EV[SEV[q]].init;
+}
+static void apply(Work *w, int j, double k) {
+    for (int m = 0; m < R[j].nnet; ++m) { int s = R[j].ns[m]; w->x[s] += k * R[j].nd[m]; if (w->x[s] < 0) w->x[s] = 0; }
+}
+/* upper bound of reaction j's propensity over [t1, t2] with the state fixed (its value if it reads neither t nor
+   a varying volume) */
+static double ubound(Work *w, int j, double t1, double t2) {
+    Rx *r = &R[j];
+    if (!r->vt) return prop(r, w->x, w, t1);
+    cross_vols(w, t1, t2);
+    if (r->isprog) {
+        double l, h;
+        ieval(&r->pr, w->x, w->x, w->cvl, w->cvh, w->P, t1, t2, w->sl, w->sh, &l, &h);
+        if (!isfinite(h)) die("a propensity is unbounded over a step");
+        return h > 0 ? h : 0;
+    }
+    double a = r->c * cnt_prod(r, w->x);
+    for (int k = 0; k < r->nsc; ++k)
+        a *= r->sk[k] ? pow(w->P[r->si[k]], r->se[k]) : fmax(pow(w->cvl[r->si[k]], r->se[k]), pow(w->cvh[r->si[k]], r->se[k]));
+    return a;
+}
+
+static void run_traj_tau(double T, Rng *g, Work *w, Cnt *c) {
+    const double EPS = EPSC;
+    double *a = w->a, *mu = w->tmu, *sg = w->tsg, *xn = w->txn, *gs = w->tgs;
+    char *crit = w->tcrit;
+    traj_init(w, g);
+    double t = 0;
+    int gi = 0, ti = 0;
+    if (NSE) check_state(w, 0, c);
+    while (gi < G && grid[gi] <= 0) record(w, gi++, 0);
+    for (;;) {
+        int hard = 0;
+        for (int k = 0; k < NC; ++k) if (t >= w->tdiv[k] && t < T) { divide(w, k, t, g, c); hard = 1; }
+        while (ti < NTE && EV[TEV[ti]].t <= t && t < T) { fire(w, TEV[ti++], t, c); hard = 1; }
+        if (hard && NSE) check_state(w, t, c);
+        while (gi < G - 1 && grid[gi] <= t) record(w, gi++, t);
+        if (t >= T) break;
+        double tnext = T;
+        if (gi < G - 1) tnext = fmin(tnext, grid[gi]);
+        if (ti < NTE) tnext = fmin(tnext, EV[TEV[ti]].t);
+        for (int k = 0; k < NC; ++k) tnext = fmin(tnext, w->tdiv[k]);
+        double cap = tnext - t;
+        if (TDEP) cap = fmin(cap, TWIN * T);
+        set_vol(w, t);
+        for (int k = 0; k < NC; ++k)
+            if (CP[k].kind) cap = fmin(cap, CP[k].kind == 1 ? log1p(EPS) / fabs(CP[k].rate) : EPS * w->V[k] / fabs(CP[k].rate));
+        if (NCT) { double tx = crossing(w, t, t + cap); if (tx < INFINITY) cap = tx - t; }
+        double a0 = 0;
+        for (int j = 0; j < M; ++j) { a[j] = prop(&R[j], w->x, w, t); a0 += a[j]; }
+        if (a0 <= 0) { t += cap; if (NSE) check_state(w, t, c); continue; }
+        double tau1 = INFINITY, lam = 0;
+        if (EPS > 0) {
+            for (int i = 0; i < N; ++i) { mu[i] = sg[i] = 0; gs[i] = 1; }
+            for (int j = 0; j < M; ++j) {
+                Rx *r = &R[j];
+                crit[j] = 0;
+                if (a[j] <= 0) continue;
+                double L = INFINITY;
+                for (int m = 0; m < r->nnet; ++m) if (r->nd[m] < 0) L = fmin(L, floor(w->x[r->ns[m]] / -r->nd[m]));
+                if (L < NCRIT) { crit[j] = 1; continue; }
+                for (int m = 0; m < r->nnet; ++m) { double d = r->nd[m]; mu[r->ns[m]] += d * a[j]; sg[r->ns[m]] += d * d * a[j]; }
+                for (int m = 0; m < r->nre; ++m) {
+                    int sp = r->rs[m];
+                    double xv = w->x[sp], gv;
+                    if (xv <= 0) continue;
+                    if (!r->isprog) { int k = r->rn[m]; gv = r->ord * (1 + (k - 1) / fmax(xv - k + 1, 1.0)); lam = fmax(lam, a[j] * k / xv); }
+                    else {   /* elasticity of the program in this species, by finite differences */
+                        double h = fmax(EPS * xv, 1.0), ap, am;
+                        w->x[sp] = xv + h; ap = prop(r, w->x, w, t);
+                        w->x[sp] = fmax(xv - h, 0); am = prop(r, w->x, w, t);
+                        w->x[sp] = xv;
+                        gv = fmax(fabs(ap - a[j]), fabs(am - a[j])) / a[j] * xv / h;
+                        lam = fmax(lam, a[j] / xv);
+                    }
+                    if (gv > gs[sp]) gs[sp] = gv;
+                }
+            }
+            for (int i = 0; i < N; ++i) {
+                if (mu[i] == 0 && sg[i] == 0) continue;
+                double b = fmax(EPS * w->x[i] / gs[i], 1.0);
+                if (mu[i] != 0) tau1 = fmin(tau1, b / fabs(mu[i]));
+                if (sg[i] != 0) tau1 = fmin(tau1, b * b / sg[i]);
+            }
+            if (STAB > 0 && lam > 0 && tau1 > STAB / lam) tau1 = STAB / lam;
+        }
+        if (EPS <= 0 || tau1 < 10 / a0) {   /* exact steps: thinning against bounds over [t, t + cap] (exact for rates
+                                               that read t or a varying volume too) */
+            double tend = t + cap;
+            for (int st = 0; st < (EPS <= 0 ? 1 : 100); ++st) {
+                double B = 0;
+                for (int q = 0; q < M; ++q) B += ubound(w, q, t, tend);
+                if (B <= 0) { t = tend; break; }
+                double dt = -log(unif(g)) / B;
+                if (t + dt >= tend) { t = tend; break; }
+                t += dt;
+                set_vol(w, t);
+                a0 = 0; for (int q = 0; q < M; ++q) { a[q] = prop(&R[q], w->x, w, t); a0 += a[q]; }
+                double r = unif(g) * B;
+                if (r >= a0) { --st; continue; }               /* thinned: no reaction (not counted as a step) */
+                double acc = 0; int j = M - 1;
+                for (int q = 0; q < M; ++q) { acc += a[q]; if (acc > r) { j = q; break; } }
+                apply(w, j, 1); c->slow_events++;
+                if (NSE && check_state(w, t, c)) break;
+            }
+            if (NSE) check_state(w, t, c);
+            continue;
+        }
+        double a0c = 0;
+        for (int j = 0; j < M; ++j) if (crit[j]) a0c += a[j];
+        for (;;) {                                         /* leap, halving tau' until no count goes negative */
+            double tau2 = a0c > 0 ? -log(unif(g)) / a0c : INFINITY, tau;
+            int jc = -1;
+            if (tau1 < tau2) tau = tau1;
+            else {
+                tau = tau2;
+                double r = unif(g) * a0c, acc = 0;
+                for (int j = 0; j < M; ++j) if (crit[j]) { acc += a[j]; if (acc > r) { jc = j; break; } }
+            }
+            if (tau >= cap) { tau = cap; jc = -1; }
+            memcpy(xn, w->x, sizeof(double) * N);
+            if (WIN) set_vol(w, t + 0.5 * tau);
+            for (int j = 0; j < M; ++j) {
+                double k = 0;
+                /* a rate that reads t or a varying volume: its value at the leap's midpoint (second order in time) */
+                double aj = R[j].vt && !crit[j] && a[j] > 0 ? prop(&R[j], w->x, w, t + 0.5 * tau) : a[j];
+                if (!crit[j] && aj > 0) { k = pois_d(g, aj * tau); c->cand++; }
+                else if (j == jc) k = 1;
+                if (k) for (int q = 0; q < R[j].nnet; ++q) xn[R[j].ns[q]] += k * R[j].nd[q];
+            }
+            int neg = 0;
+            for (int i = 0; i < N; ++i) if (xn[i] < 0) { neg = 1; break; }
+            if (neg) { c->negclamp++; tau1 *= 0.5; continue; }
+            memcpy(w->x, xn, sizeof(double) * N);
+            t += tau; c->steps++;
+            break;
+        }
+        if (NSE) check_state(w, t, c);
     }
     while (ti < NTE && EV[TEV[ti]].t <= T) fire(w, TEV[ti++], T, c);
     while (gi < G) record(w, gi++, T);
@@ -763,7 +1087,7 @@ int main(int argc, char **argv) {
         #pragma omp for schedule(dynamic, 1)
         for (int k = 0; k < NT; ++k) {
             Rng g; seed_rng(&g, seed * 1000003ull + (uint64_t)k);
-            run_traj(T, &g, &w, &c);
+            if (MODE == 2) run_traj_tau(T, &g, &w, &c); else run_traj(T, &g, &w, &c);
             const double *last = w.rec + (size_t)(G - 1) * K;
             for (int i = 0; i < N; ++i) { ls[i] += last[i]; lq[i] += last[i] * last[i]; }
             for (int i = 0; i < GK; ++i) mom_add(&lm[(size_t)(k % MB) * GK + i], w.rec[i]);
@@ -784,11 +1108,12 @@ int main(int argc, char **argv) {
     printf("{\"M\":%d,\"N\":%d,\"T\":%g,\"trajectories\":%d,\"theta\":%g,\"fmin\":%g,\"npart\":%d,\"mode\":\"%s\",\"delta\":%g,\"epsc\":%g,\"stab\":%g,\"wall_s\":%.3f,"
            "\"slow_events_per_traj\":%.6g,\"candidates_per_traj\":%.6g,\"steps_per_traj\":%.6g,\"fast_evals_per_traj\":%.6g,\"gauss_per_traj\":%.6g,"
            "\"exits_per_traj\":%.6g,\"avg_fast_reactions\":%.4g,\"negative_clamps\":%lld,\"partitions_per_traj\":%.4g,\"bound_rebuilds_per_traj\":%.6g,\"growth\":%g,\"divide\":%d,\"divisions_per_traj\":%.4g,\"windows_per_traj\":%.6g,"
-           "\"model_events_per_traj\":%.6g,\"grid\":%d,\"values\":%d,\"mean\":[",
-           M, N, T, NT, THETA, FMIN, NPART, MODE ? "cle" : "ode", DELTA, EPSC, STAB, wall, (double)tot.slow_events / NT, (double)tot.cand / NT,
+           "\"model_events_per_traj\":%.6g,\"leaps\":%lld,\"ssa_steps\":%lld,\"retries\":%lld,\"grid\":%d,\"values\":%d,\"mean\":[",
+           M, N, T, NT, THETA, FMIN, NPART, MODE == 2 ? "tau" : MODE ? "cle" : "ode", DELTA, EPSC, STAB, wall, (double)tot.slow_events / NT, (double)tot.cand / NT,
            (double)tot.steps / NT, (double)tot.fast_evals / NT, (double)tot.gauss / NT, (double)tot.exits / NT,
            tot.parts ? (double)tot.nfast_sum / tot.parts : 0, tot.negclamp, (double)tot.parts / NT, (double)tot.rebuilds / NT,
-           GROW, DIVIDE, (double)tot.divisions / NT, (double)tot.windows / NT, (double)tot.events / NT, G, K);
+           GROW, DIVIDE, (double)tot.divisions / NT, (double)tot.windows / NT, (double)tot.events / NT,
+           MODE == 2 ? tot.steps : 0LL, MODE == 2 ? tot.slow_events : 0LL, MODE == 2 ? tot.negclamp : 0LL, G, K);
     for (int i = 0; i < N; ++i) printf("%s%.8g", i ? "," : "", sum[i] / NT);
     printf("],\"var\":[");
     for (int i = 0; i < N; ++i) { double m = sum[i] / NT; printf("%s%.8g", i ? "," : "", sq[i] / NT - m * m); }

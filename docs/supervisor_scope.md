@@ -333,11 +333,11 @@ real user.
   | lane_c | lane C copy | |
   | rssa_cpu | RSSA (hybrid.c with θ = 0, not the instrumented netstat.c) | |
   | hybrid_cpu | HRSSA-style hybrid, θ 100 | approximate |
-  | tauleap_cpu | tau-leap, ε 0.03 | approximate |
+  | tauleap_cpu | tau-leap, ε 0.03: tauleap.c for plain models, hybrid.c mode 2 on the model IR otherwise (W3) | approximate |
   | split_cpu | operator splitting, k·dt 0.05 | approximate; lattices only |
   | dm_gpu | CUDA direct method, float32 | |
   | board | Design A via `run_board.py --no-check` | |
-  | jump_cpu | JumpProcesses.jl: SortingDirect up to 100 reactions, RSSACR above (added 2026-12-16) | a persistent Julia worker ([ssafpga/jump_server.jl](../ssafpga/jump_server.jl)) started once per session; loading and compiling (25–80 s) happen in `prepare`, outside the pilot |
+  | jump_cpu | JumpProcesses.jl: SortingDirect up to 100 reactions, RSSACR above (added 2026-12-16); on the model IR (W3): Coevolve with bounded variable-rate jumps ([ssafpga/jump_ir.jl](../ssafpga/jump_ir.jl)) | a persistent Julia worker ([ssafpga/jump_server.jl](../ssafpga/jump_server.jl)) started once per session; loading and compiling (25–80 s) happen in `prepare`, outside the pilot |
   | ir_ref | direct method + exact thinning on the model IR v2 (added 2026-12-18, W2) | the reference and last resort: runs growth, division, rational laws, events and output grids; used only when no faster exact engine covers the model ([work_plan.md](work_plan.md) W2) |
 
   Since W2 (2026-12-18) every engine declares the model features it runs and whether it records an

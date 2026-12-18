@@ -138,13 +138,28 @@ _REL = {libsbml.AST_RELATIONAL_EQ: sp.Eq, libsbml.AST_RELATIONAL_NEQ: sp.Ne, lib
         libsbml.AST_RELATIONAL_LEQ: sp.Le, libsbml.AST_RELATIONAL_GT: sp.Gt, libsbml.AST_RELATIONAL_GEQ: sp.Ge}
 
 
-def ast_to_sympy(node: libsbml.ASTNode, names: dict[str, sp.Expr]) -> sp.Expr:
+_DRAW = {getattr(libsbml, f"AST_DISTRIB_FUNCTION_{d.upper()}"): d for d in
+         ("normal", "uniform", "exponential", "gamma", "poisson", "cauchy", "chisquare", "rayleigh", "bernoulli",
+          "laplace", "lognormal", "binomial") if hasattr(libsbml, f"AST_DISTRIB_FUNCTION_{d.upper()}")}
+
+
+def ast_to_sympy(node: libsbml.ASTNode, names: dict[str, sp.Expr], draws: bool = False) -> sp.Expr:
+    """MathML -> sympy. With draws, SBML distrib calls become undefined functions draw_<family>(args)
+    (compiler/ir.py DISTS); elsewhere they are refused."""
     t = node.getType()
-    kids = [ast_to_sympy(node.getChild(i), names) for i in range(node.getNumChildren())]
+    kids = [ast_to_sympy(node.getChild(i), names, draws) for i in range(node.getNumChildren())]
+    if t in _DRAW:
+        if not draws:
+            raise NotImplementedError(f"random draw {_DRAW[t]}() outside an event assignment")
+        return sp.Function("draw_" + _DRAW[t])(*kids)
     if t in (libsbml.AST_INTEGER,):
         return sp.Integer(node.getInteger())
     if t in (libsbml.AST_REAL, libsbml.AST_REAL_E):
         v = node.getReal()
+        if math.isinf(v):
+            return sp.oo if v > 0 else -sp.oo
+        if math.isnan(v):
+            return sp.nan
         return sp.Rational(v).limit_denominator(10**12) if float(v).is_integer() else sp.Float(v, 17)
     if t == libsbml.AST_RATIONAL:
         return sp.Rational(node.getNumerator(), node.getDenominator())

@@ -17,8 +17,62 @@
 #      -> {"ok": true, "n": k, "mom_b": [{n, mean, M2, M3, M4} per batch], "sim_wall_s": ...}
 #         trajectory i (1-based) goes to batch (i - 1) mod B; at most h tasks run (h <= julia's threads);
 #         past the deadline no new trajectory starts and the reply is {"ok": false, "timeout": true}.
+#   {"op": "prepare_ir", "ir": PATH, "T": t} and {"op": "run_ir", "ir": PATH, ...as run...}: the same for a model
+#      given as the model IR v2's JSON (compiler/ir.py ModelIR.to_json; growth, division, rate laws, events,
+#      draws, observables: jump_ir.jl); values per grid time are the species, then the observables
 #   {"op": "quit"}
 using Catalyst, JumpProcesses, ReactionNetworkImporters, JSON3, Random
+const add_tstop! = JumpProcesses.DiffEqBase.add_tstop!
+const DiscreteCallback = JumpProcesses.DiffEqBase.DiscreteCallback
+include(joinpath(@__DIR__, "jump_ir.jl"))
+const IRMODELS = Dict{String, Any}()
+const IRCOPIES = Dict{Tuple{String, Float64}, Vector{Any}}()
+
+irmodel(path) = get!(IRMODELS, path) do
+    load_ir(JSON3.read(read(path, String); allow_inf = true))   # Python writes Infinity, NaN
+end
+# one problem per thread, each built afresh: Coevolve wraps the rate closures in FunctionWrappers (raw
+# pointers), which deepcopy does not follow (an access violation, 2026-12-18)
+ircopies(path, T) = get!(IRCOPIES, (path, T)) do
+    m = irmodel(path)
+    fetch.([Threads.@spawn ir_jump_problem(m, T) for _ in 1:Threads.nthreads()])
+end
+
+function run_ir(req)
+    path = String(req.ir)
+    m = irmodel(path)
+    T = Float64(req.T)
+    ps = ircopies(path, T)
+    n, seed, B = Int(req.n), Int(req.seed), Int(req.batches)
+    h = clamp(Int(req.threads), 1, Threads.nthreads())
+    stop = req.deadline_s === nothing ? Inf : time() + Float64(req.deadline_s)
+    grid = hasproperty(req, :times) && req.times !== nothing ? Float64.(collect(req.times)) : [T]
+    K = m.N + length(m.obs)
+    X = zeros(Float64, K * length(grid), n)
+    next = Threads.Atomic{Int}(1)
+    late = Threads.Atomic{Bool}(false)
+    evs = Threads.Atomic{Int}(0)
+    t = @elapsed begin
+        tasks = map(1:h) do k
+            Threads.@spawn begin
+                jp = ps[k]
+                while (i = Threads.atomic_add!(next, 1)) <= n
+                    if time() > stop
+                        late[] = true
+                        break
+                    end
+                    rec, ne = ir_trajectory!(m, jp, grid, hash((seed, i)))
+                    X[:, i] .= rec
+                    Threads.atomic_add!(evs, ne)
+                end
+            end
+        end
+        foreach(wait, tasks)
+    end
+    late[] && return Dict("ok" => false, "timeout" => true)
+    mom_b = [moments(X[:, b:B:n]) for b in 1:min(B, n)]
+    Dict("ok" => true, "n" => n, "mom_b" => mom_b, "sim_wall_s" => t, "tasks" => h, "model_events" => evs[])
+end
 
 const AGGS = Dict("Direct" => Direct, "SortingDirect" => SortingDirect, "RSSA" => RSSA, "RSSACR" => RSSACR,
                   "NRM" => NRM, "DirectCR" => DirectCR)
@@ -119,6 +173,20 @@ for line in eachline(stdin)
             reply(Dict("ok" => true, "prepare_s" => t))
         elseif req.op == "run"
             reply(run(req))
+        elseif req.op == "prepare_ir"
+            t = @elapsed begin
+                path = String(req.ir)
+                delete!(IRMODELS, path)                      # the file may have been rewritten
+                for k in [k for k in keys(IRCOPIES) if k[1] == path]
+                    delete!(IRCOPIES, k)
+                end
+                T = Float64(req.T)
+                JSON3.write(run_ir((ir = req.ir, T = T, n = 2 * Threads.nthreads(), seed = 0, batches = 2,
+                                    threads = Threads.nthreads(), deadline_s = nothing, times = nothing)))
+            end
+            reply(Dict("ok" => true, "prepare_s" => t))
+        elseif req.op == "run_ir"
+            reply(run_ir(req))
         else
             reply(Dict("ok" => false, "error" => "unknown op $(req.op)"))
         end

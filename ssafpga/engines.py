@@ -248,16 +248,20 @@ class _StudyEngine(Engine):
     def _work(self, d, n) -> float:
         return float(d.get("events", 0))
 
+    def _exe(self, p) -> str:
+        return self.exe
+
     def run(self, p, n, seed, first=None, threads=20, timeout=None):
         path = _tmp(self._text(p))
+        exe = self._exe(p)
         t0 = time.perf_counter()
         try:
-            r = subprocess.run([str(STUDY / self.exe), path, *self._args(p, n, seed, threads)],
+            r = subprocess.run([str(STUDY / exe), path, *self._args(p, n, seed, threads)],
                                capture_output=True, text=True, env=_env(), timeout=timeout)
         finally:
             Path(path).unlink()
         if r.returncode != 0:
-            raise RuntimeError(f"{self.exe} failed: {r.stderr[-2000:]}")
+            raise RuntimeError(f"{exe} failed: {r.stderr[-2000:]}")
         d = _last_json(r.stdout)
         info = {k: v for k, v in d.items() if not isinstance(v, (list, dict))}
         return Chunk(self.name, n, seed, None, _parts(d), self._work(d, n),
@@ -267,7 +271,7 @@ class _StudyEngine(Engine):
 # Model IR v2 features study/hybrid.c runs (its `ssair 1` input, compiler/ir.py to_text; W3)
 HYBRID_SUPPORTS = frozenset({"mass_action", "order3", "parameter_scales", "rational", "general_law", "time_dependent",
                              "volume_exponential", "volume_linear", "division", "time_event", "state_event",
-                             "observables"})
+                             "observables", "continuous_trigger", "draws"})
 
 
 class _IrStudyEngine(_StudyEngine):
@@ -286,8 +290,13 @@ class _IrStudyEngine(_StudyEngine):
             return "an event assigns a compartment"
         return None
 
+    @staticmethod
+    def _old(p) -> bool:
+        """the plain format (the study tools' original input) suffices"""
+        return p.ir is None or (p.plain and len(p.times) == 1 and p.ir.max_order() <= 2 and not p.ir.observables)
+
     def _text(self, p):
-        if p.plain and len(p.times) == 1 and p.ir is not None and p.ir.max_order() <= 2 and not p.ir.observables:
+        if self._old(p):
             return super()._text(p)
         if p.ir is None:
             return super()._text(p)
@@ -312,9 +321,13 @@ class JumpCpu(Engine):
     """Exact SSA with JumpProcesses.jl (Catalyst's benchmark setup; stage0/julia), the strongest
     published CPU code on these models: SortingDirect up to 100 reactions, RSSACR above (stage 0's
     best methods). A persistent Julia worker (jump_server.jl) is started once per session; prepare()
-    loads the model and compiles it, outside any timing."""
+    loads the model and compiles it, outside any timing.
+
+    Models that are not plain (growth, division, rate laws, events, draws, observables) go to the worker
+    as the model IR's JSON (jump_ir.jl: ConstantRateJumps, bounded VariableRateJumps under Coevolve,
+    callbacks; W3); plain .net models keep the Catalyst path, so earlier results reproduce."""
     name, device, method, exact, uses_streams = "jump_cpu", "cpu", "JumpProcesses (exact)", True, False
-    supports = frozenset({"mass_action", "order3"})
+    supports = HYBRID_SUPPORTS
     grid = True                    # saveat (W3)
     fixed_s = 0.02
     _proc = None
@@ -324,18 +337,47 @@ class JumpCpu(Engine):
     PROJECT = config.ROOT / "stage0" / "julia"
     SERVER = Path(__file__).with_name("jump_server.jl")
 
+    @staticmethod
+    def _use_ir(p) -> bool:
+        path = getattr(p.model, "path", None)
+        return p.ir is not None and (not p.plain or path is None or Path(path).suffix != ".net")
+
+    def capable(self, p):
+        why = super().capable(p)
+        if why or p.ir is None or p.plain:
+            return why
+        if any(c.law.kind not in ("constant", "exponential", "linear") for c in p.ir.compartments):
+            return "volume laws given as programs"
+        if any(a.target == "compartment" for e in p.ir.events for a in e.assignments):
+            return "an event assigns a compartment"
+        return None
+
     def eligible(self, p):
         if p.lattice is not None:
-            return "lattices are expanded in memory; this engine reads a .net file"
-        path = getattr(p.model, "path", None)
-        if path is None or Path(path).suffix != ".net":
-            return "needs the model as a BioNetGen .net file"
+            return "lattices are expanded in memory; this engine reads a .net file or the model IR"
+        if not self._use_ir(p):
+            path = getattr(p.model, "path", None)
+            if path is None or Path(path).suffix != ".net":
+                return "needs the model as a BioNetGen .net file or the model IR"
         if not self.JULIA.exists():
             return "julia not found"
         return None
 
     def aggregator(self, p) -> str:
+        if self._use_ir(p):
+            return "Coevolve"
         return "SortingDirect" if p.M <= 100 else "RSSACR"
+
+    @staticmethod
+    def _ir_file(p) -> str:
+        """The IR's JSON in a file named by its hash (the worker caches compiled problems by path)."""
+        import hashlib
+        import tempfile
+        txt = p.ir.dumps()
+        f = Path(tempfile.gettempdir()) / f"ssafpga_ir_{hashlib.sha1(txt.encode()).hexdigest()[:16]}.json"
+        if not f.exists():
+            f.write_text(txt)
+        return str(f)
 
     @classmethod
     def _start(cls, threads: int):
@@ -414,9 +456,14 @@ class JumpCpu(Engine):
 
     def prepare(self, p, threads: int = 20):
         self._start(threads)
-        key = (str(p.model.path), self.aggregator(p), p.T)
+        if self._use_ir(p):
+            key = (self._ir_file(p), "ir", p.T)
+            req = dict(op="prepare_ir", ir=key[0], T=p.T)
+        else:
+            key = (str(p.model.path), self.aggregator(p), p.T)
+            req = dict(op="prepare", net=key[0], method=key[1], T=p.T)
         if key not in JumpCpu._prepared:
-            d = self._ask(dict(op="prepare", net=key[0], method=key[1], T=p.T), 900.0)
+            d = self._ask(req, 900.0)
             if not d.get("ok"):
                 raise RuntimeError("jump_server.jl: " + str(d.get("error"))[:500])
             JumpCpu._prepared.add(key)
@@ -424,10 +471,11 @@ class JumpCpu(Engine):
     def run(self, p, n, seed, first=None, threads=20, timeout=None):
         self.prepare(p, threads)
         t0 = time.perf_counter()
-        d = self._ask(dict(op="run", net=str(p.model.path), method=self.aggregator(p), T=p.T, n=n, seed=seed,
-                           batches=BATCHES, threads=threads, deadline_s=timeout,
-                           times=list(p.times) if len(p.times) > 1 else None),
-                      (timeout or 86400.0) + 120.0)
+        common = dict(T=p.T, n=n, seed=seed, batches=BATCHES, threads=threads, deadline_s=timeout,
+                      times=list(p.times) if len(p.times) > 1 else None)
+        req = dict(op="run_ir", ir=self._ir_file(p), **common) if self._use_ir(p) else \
+            dict(op="run", net=str(p.model.path), method=self.aggregator(p), **common)
+        d = self._ask(req, (timeout or 86400.0) + 120.0)
         if d.get("timeout"):
             raise subprocess.TimeoutExpired("jump_server.jl", timeout)
         if not d.get("ok"):
@@ -449,12 +497,20 @@ class HybridCpu(_IrStudyEngine):
         return float(d.get("slow_events_per_traj", 0) + d.get("steps_per_traj", 0)) * n
 
 
-class TauLeapCpu(_StudyEngine):
+class TauLeapCpu(_IrStudyEngine):
+    """Adaptive explicit tau-leaping (Cao 2006): study/tauleap.c for plain models at one time (its results
+    reproduce), study/hybrid.c MODE 2 (the same leap on the IR model layer: growth, division, rate laws,
+    events, draws, observables, any order, output grid) otherwise (W3)."""
     name, device, method, exact, exe = "tauleap_cpu", "cpu", "tau-leaping (eps 0.03)", False, "tauleap.exe"
     eps = 0.03
 
+    def _exe(self, p) -> str:
+        return "tauleap.exe" if self._old(p) else "hybrid.exe"
+
     def _args(self, p, n, seed, threads):
-        return [f"{p.T:g}", str(n), str(seed), f"{self.eps:g}", str(threads), "0"]
+        if self._old(p):
+            return [f"{p.T:g}", str(n), str(seed), f"{self.eps:g}", str(threads), "0"]
+        return [f"{p.T:g}", str(n), str(seed), "0", "0", "1", "2", "0.1", f"{self.eps:g}", "0", str(threads)]
 
     def _work(self, d, n):
         return float(d.get("leaps", 0) + d.get("ssa_steps", 0))

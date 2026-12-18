@@ -97,8 +97,22 @@ old format, and their runs are unchanged: same events, moments equal to 1e-15, a
   evaluator is in Python (compiler/ir.py `run_interval`) for ir_ref.
 - Time events (window boundaries), state events (after every slow event and window end), observables, and an
   output grid: moments at every grid time from one ensemble.
-- Checks ([w3_check.py](w3_check.py)): every feature against an exact reference (CME, Poisson closed forms) or
-  ir_ref; the SBML Test Suite's stochastic cases on their full grids ([w3_suite.py](w3_suite.py)).
+- Events: triggers that read t or a growing V are located by an exact crossing search (interval subdivision,
+  earliest half first, to 1e-13 relative); cascades up to 1000 rounds. Event assignments may draw random
+  numbers (`draw`: 12 SBML distrib families, optional truncation). Species no reaction touches keep real values.
+- **Mode 2: tau-leaping on the IR** (the supervisor's tauleap_cpu for non-plain models; args
+  `T n seed 0 0 1 2 0.1 eps 0 threads`). Cao, Gillespie & Petzold 2006: critical reactions (fewer than 10
+  firings to exhaustion), exact steps when τ < 10/a0, halving on negative counts. g_i from mass-action orders,
+  finite-difference elasticities for programs. τ is also capped by the volume change (eps), by the time window
+  for laws that read t, and by the next trigger crossing. Exact steps are thinned against interval bounds over
+  the step (holding propensities fixed biased them 0.03–0.05 SD with growth and forcing); leaps evaluate
+  time-dependent laws at the midpoint. Output adds `leaps`, `ssa_steps`, `retries`. Known: explicit leaps lag a
+  target that grows with V (large-count growing Hill model: 0.70 SD at eps 0.03, 0.25 at 0.01), and carry the
+  usual eps bias at 10⁴ molecules (SBML suite 5, 23: up to 0.93 SD at eps 0.03, 0.04 at 0.003); the
+  supervisor's bias check measures it on every run.
+- Checks ([w3_check.py](w3_check.py)): every feature on rssa_cpu, hybrid_cpu, jump_cpu and tauleap_cpu against
+  an exact reference (CME, Poisson closed forms) or ir_ref; the SBML Test Suite's stochastic cases 1–100 on
+  their full grids ([w3_suite.py](w3_suite.py)); COPASI on the same SBML files ([w3_copasi.py](w3_copasi.py)).
 
 ## For the hardware
 

@@ -164,8 +164,15 @@ class ModelIR:
                 f.add("volume_" + c.law.kind)
             if c.division:
                 f.add("division")
+        vary = {c.id for c in self.compartments if c.varies}
         for e in self.events:
             f.add("time_event" if "time" in e.trigger else "state_event")
+            if "state" in e.trigger:
+                rd = reads(e.trigger["state"])
+                if rd["t"] or rd["V"] & vary:
+                    f.add("continuous_trigger")          # crossing time between reactions must be located
+            if any(reads(a.code)["draw"] for a in e.assignments):
+                f.add("draws")
         if self.observables:
             f.add("observables")
         if self.unsupported:
@@ -176,6 +183,14 @@ class ModelIR:
     def plain(self) -> bool:
         """Constant volumes, mass action only, no events: what every engine has always run."""
         return self.features <= {"mass_action", "order3"}
+
+    def free_species(self) -> set[int]:
+        """Species no reaction reads or changes: an event may set them to any real value."""
+        used = set()
+        for r in self.reactions:
+            used |= {i for i, d in r.net.items() if d}
+            used |= set(r.prop.pattern) if isinstance(r.prop, MassAction) else reads(r.prop.code)["n"]
+        return set(range(len(self.species))) - used
 
     def max_order(self) -> int:
         return max((r.prop.order() for r in self.reactions if isinstance(r.prop, MassAction)), default=0)
@@ -307,7 +322,59 @@ _BIN = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a * 
         "!=": lambda a, b: float(a != b)}
 
 
-def run(code: list, x, t: float, vol: dict, par: dict) -> float:
+# random draws (SBML distrib): ["draw", family, nargs]; event assignments only
+DISTS = ["normal", "uniform", "exponential", "gamma", "poisson", "cauchy", "chisquare", "rayleigh", "bernoulli",
+         "laplace", "lognormal", "binomial"]
+_DIST_ARITY = {"normal": 2, "uniform": 2, "exponential": 1, "gamma": 2, "poisson": 1, "cauchy": 2, "chisquare": 1,
+               "rayleigh": 1, "bernoulli": 1, "laplace": 2, "lognormal": 2, "binomial": 2}
+
+
+def dist_args(name: str, a: list) -> tuple[list, float, float]:
+    """(parameters, lower, upper) of a distrib call. cauchy(scale) and laplace(scale) have location 0;
+    two more arguments truncate the distribution to [lower, upper] (both inclusive; rejection sampling)."""
+    k = _DIST_ARITY[name]
+    if len(a) == 1 and k == 2 and name in ("cauchy", "laplace"):
+        return [0.0, a[0]], -math.inf, math.inf
+    if len(a) == k:
+        return list(a), -math.inf, math.inf
+    if len(a) == k + 2 and name not in ("uniform", "bernoulli"):
+        return list(a[:k]), a[k], a[k + 1]
+    raise ValueError(f"{name} takes {k} or {k + 2} arguments, got {len(a)}")
+
+
+def draw(rng, name: str, a: list) -> float:
+    q, lo, hi = dist_args(name, a)
+    for _ in range(10_000_000):
+        if name == "normal":
+            v = rng.normal(q[0], q[1])
+        elif name == "uniform":
+            v = rng.uniform(q[0], q[1])
+        elif name == "exponential":
+            v = rng.exponential(1.0 / q[0])
+        elif name == "gamma":
+            v = rng.gamma(q[0], q[1])
+        elif name == "poisson":
+            v = float(rng.poisson(q[0]))
+        elif name == "cauchy":
+            v = q[0] + q[1] * rng.standard_cauchy()
+        elif name == "chisquare":
+            v = rng.chisquare(q[0])
+        elif name == "rayleigh":
+            v = rng.rayleigh(q[0])
+        elif name == "bernoulli":
+            v = float(rng.random() < q[0])
+        elif name == "laplace":
+            v = rng.laplace(q[0], q[1])
+        elif name == "lognormal":
+            v = rng.lognormal(q[0], q[1])
+        else:
+            v = float(rng.binomial(int(q[0]), q[1]))
+        if lo <= v <= hi:
+            return float(v)
+    return math.nan
+
+
+def run(code: list, x, t: float, vol: dict, par: dict, rng=None) -> float:
     st: list[float] = []
     for op in code:
         o = op[0]
@@ -341,6 +408,13 @@ def run(code: list, x, t: float, vol: dict, par: dict) -> float:
                     out = vals[2 * i]
                     break
             st.append(out)
+        elif o == "draw":
+            k = op[2]
+            vals = st[-k:]
+            del st[-k:]
+            if rng is None:
+                raise ValueError("a random draw outside an event assignment")
+            st.append(draw(rng, op[1], vals))
         else:
             raise ValueError(f"unknown op {op}")
     if len(st) != 1:
@@ -426,6 +500,10 @@ def compile_expr(e, counts: dict, params: dict, vols: dict, tsym) -> list:
             emit(x.lhs)
             emit(x.rhs)
             code.append([x.rel_op])
+        elif isinstance(x, sp.core.function.AppliedUndef) and str(x.func).startswith("draw_"):
+            for a in x.args:
+                emit(a)
+            code.append(["draw", str(x.func)[5:], len(x.args)])
         else:
             fn = {sp.log: "log", sp.sin: "sin", sp.cos: "cos", sp.tan: "tan", sp.tanh: "tanh", sp.Abs: "abs",
                   sp.floor: "floor", sp.ceiling: "ceil"}.get(type(x))
@@ -496,6 +574,8 @@ def run_interval(code: list, xlo, xhi, tlo: float, thi: float, vlo: dict, vhi: d
             st.append((v, v))
         elif o == "p":
             st.append((par[op[1]], par[op[1]]))
+        elif o == "draw":
+            raise ValueError("no interval bound for a random draw")
         elif o == "V":
             st.append((vlo[op[1]], vhi[op[1]]))
         elif o == "t":
@@ -594,18 +674,20 @@ def run_interval(code: list, xlo, xhi, tlo: float, thi: float, vlo: dict, vhi: d
 
 def reads(code: list) -> dict:
     """What a program reads: {'n': species indices, 'p': parameters, 'V': compartments, 't': bool}."""
-    out = dict(n=set(), p=set(), V=set(), t=False)
+    out = dict(n=set(), p=set(), V=set(), t=False, draw=False)
     for op in code:
         if op[0] in ("n", "p", "V"):
             out[op[0]].add(op[1])
         elif op[0] == "t":
             out["t"] = True
+        elif op[0] == "draw":
+            out["draw"] = True
     return out
 
 
 # ---- text format for the C engines (study/hybrid.c) -------------------------------------------
 OPS = ["n", "c", "p", "V", "t", "+", "-", "*", "/", "^", "neg", "exp", "log", "sin", "cos", "tan", "tanh",
-       "abs", "floor", "ceil", "not", "<", "<=", ">", ">=", "==", "!=", "and", "or", "pw"]
+       "abs", "floor", "ceil", "not", "<", "<=", ">", ">=", "==", "!=", "and", "or", "pw", "draw"]
 LAWS = {"constant": 0, "exponential": 1, "linear": 2}
 
 
@@ -622,7 +704,8 @@ def to_text(m: ModelIR, times) -> str:
                      form 1 = program: nops (opcode arg)*;  then nnet (species change)*
         E events: kind 0 time t | kind 1 state program; initial_value; nasg (target(0 species, 1 parameter) index program)*
         O observables: program
-    Programs: nops, then opcode (index in OPS) and one argument (index, constant or k; 0 if none)."""
+    Programs: nops, then opcode (index in OPS) and one argument (index, constant or k; 0 if none; for draw
+    8 * family (index in DISTS) + number of arguments)."""
     if any(c.law.kind not in LAWS for c in m.compartments):
         raise ValueError("volume laws given as programs have no C engine yet")
     cid = {c.id: i for i, c in enumerate(m.compartments)}
@@ -648,6 +731,8 @@ def to_text(m: ModelIR, times) -> str:
                 arg = cid[op[1]]
             elif o in ("and", "or", "pw"):
                 arg = int(op[1])
+            elif o == "draw":
+                arg = DISTS.index(op[1]) * 8 + int(op[2])
             out += [str(OPS.index(o)), str(arg)]
         return " ".join(out)
 

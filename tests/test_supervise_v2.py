@@ -113,11 +113,8 @@ def test_capabilities():
     grid = E.Problem(m, 4.0, times=[1, 2, 4])
     for cls in E.ALL:
         e = cls() if cls is not E.Board else cls(False)
-        if e.name in ("ir_ref", "rssa_cpu", "hybrid_cpu"):            # W3: hybrid.c reads the IR
+        if e.name in ("ir_ref", "rssa_cpu", "hybrid_cpu", "jump_cpu", "tauleap_cpu"):   # W3: they read the IR
             assert e.capable(plain) is None and e.capable(grown) is None and e.capable(grid) is None
-            continue
-        if e.name == "jump_cpu":                                        # grid via saveat, no growth
-            assert e.capable(grid) is None and "division" in e.capable(grown)
             continue
         assert e.capable(plain) is None
         assert "division" in e.capable(grown)
@@ -125,12 +122,13 @@ def test_capabilities():
 
 
 def test_order3_capability():
-    """tauleap.c computes C(x, k) only for k <= 2: order 3 is routed away (hybrid.c reads any order since W3)."""
+    """tauleap.c computes C(x, k) only for k <= 2: tauleap_cpu sends order 3 to hybrid.c's tau-leaping mode."""
     net = I.ModelIR("tri", ["A", "B"], [30, 0], [I.Reaction("r", {0: -3, 1: 1}, I.MassAction(1e-3, {0: 3}), "c"),
                                                   I.Reaction("b", {1: -1, 0: 3}, I.MassAction(1.0, {1: 1}), "c")],
                     ["c", "c"], [I.Compartment("c", 1.0)])
     p = E.Problem(Model(None, ROOT / "tri.net", net), 1.0)
-    assert "order3" in E.TauLeapCpu().capable(p) and E.RssaCpu().capable(p) is None
+    assert E.TauLeapCpu().capable(p) is None and E.TauLeapCpu()._exe(p) == "hybrid.exe"
+    assert E.RssaCpu().capable(p) is None
     assert E.JumpCpu().capable(p) is None and E.DmGpu().capable(p) is None
 
 
@@ -145,13 +143,14 @@ def test_key_unchanged_for_plain_single_time():
 
 
 def test_routed_not_failed():
-    """Growth + division: only the engines that run it are used (W3: rssa_cpu, hybrid.c; W2: ir_ref);
+    """Growth + division: only the engines that run it are used (W3: rssa_cpu, jump_cpu, hybrid.c; W2: ir_ref);
     the others are listed with the reason; moments at every grid time, with provenance."""
     m = Model.load(BD).with_growth(0.3)
     r = S.run(m, 3.0, S.Preferences(n=400, threads=4, devices=("cpu",)), times=[1.0, 2.0, 3.0], verbose=False)
     eng = r.plan.engines[0]
-    assert r.plan.engines in (["rssa_cpu"], ["ir_ref"])
-    assert all("division" in r.profile["excluded"][x] for x in ("lane_c", "jump_cpu"))
+    assert r.plan.engines in (["rssa_cpu"], ["jump_cpu"], ["ir_ref"])
+    assert "division" in r.profile["excluded"]["lane_c"]
+    assert "jump_cpu" not in r.profile["excluded"]          # runs division on the IR since W3
     assert r.n == 400 and r.times == [1.0, 2.0, 3.0] and len(r.stats["mean"]) == 3 * len(r.species)
     assert r.provenance["engines"][eng]["share"] == 1.0
     assert "division" in r.provenance["engines"][eng]["features"]

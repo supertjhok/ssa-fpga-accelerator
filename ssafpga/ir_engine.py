@@ -16,7 +16,13 @@ propensities change between reactions (a varying volume, explicit time dependenc
 Division: at the time V reaches `at`, every species of the compartment goes to Binomial(n, 1/2)
 except the kept (replicated) ones, and V to `reset` (one daughter followed). Time events fire at
 their time; state events on a false -> true change of the trigger, checked after every reaction
-and at every window end (exact for triggers on counts and parameters).
+and at every window end (exact for triggers on counts and parameters). Triggers that read t or a
+varying volume (clocks, forcing) change between reactions: their first crossing in each step is
+located by interval subdivision (run_interval over the step, then halves) down to 1e-13 relative,
+and the pending candidate is dropped (memoryless). After an event fires its trigger is re-read with
+the new values (re-armed at once if now false), and events its assignments trigger fire in cascade.
+Random draws (SBML distrib) in assignments use the trajectory's generator; species no reaction
+touches keep real values, the others are rounded.
 
 Not covered (the engine is not eligible): volume laws given as programs, events that assign a
 compartment, unsupported parts.
@@ -39,7 +45,8 @@ DV_MAX = 0.01
 TWIN = 0.01             # window length for laws that read t, as a fraction of T
 SUPPORTS = frozenset({"mass_action", "order3", "parameter_scales", "rational", "general_law", "time_dependent",
                       "volume_exponential", "volume_linear", "division", "time_event", "state_event",
-                      "observables"})
+                      "observables", "continuous_trigger", "draws"})
+TOL = 1e-13             # crossing times, relative
 
 
 def why_not(m: "_ir.ModelIR") -> str | None:
@@ -76,6 +83,9 @@ class _Sim:
             keep = set(c.division.keep) if c.division else set()
             self.comp_species[c.id] = [i for i, s in enumerate(m.species_compartment) if s == c.id and i not in keep]
         self.obs = [o.code for o in m.observables]
+        self.free = m.free_species()
+        self.cont = {k for k, e in enumerate(m.events) if "state" in e.trigger
+                     and (_ir.reads(e.trigger["state"])["t"] or _ir.reads(e.trigger["state"])["V"] & vary)}
 
     def props(self, x, t, vol, par, out):
         for j, c, pat, sc in self.ma:
@@ -128,6 +138,29 @@ class _Sim:
             return math.log(v / c.size) / L.rate if L.rate > 0 and v > c.size else math.inf
         return (v - c.size) / L.rate if L.rate > 0 and v > c.size else math.inf
 
+    def first_change(self, code, cur, a, b, x, par, vols):
+        """Earliest time in (a, b] where bool(trigger) != cur, the state fixed; None if none.
+        vols(t) gives the volumes (monotone in t)."""
+        stack, budget = [(a, b)], 4000
+        while stack and budget:
+            budget -= 1
+            lo, hi = stack.pop()
+            v1, v2 = vols(lo), vols(hi)
+            ilo, ihi = _ir.run_interval(code, x, x, lo, hi, {k: min(v1[k], v2[k]) for k in v1},
+                                        {k: max(v1[k], v2[k]) for k in v1}, par)
+            if (ilo > 0 or ihi < 0) if cur else (ilo == 0 and ihi == 0):
+                continue
+            if hi - lo <= TOL * max(1.0, abs(hi)):
+                if bool(_ir.run(code, x, hi, v2, par)) != cur:
+                    return hi
+                continue
+            mid = 0.5 * (lo + hi)
+            stack.append((mid, hi))
+            stack.append((lo, mid))
+        if not budget and bool(_ir.run(code, x, b, vols(b), par)) != cur:
+            return b
+        return None
+
     def trajectory(self, rng, times):
         m = self.m
         x = list(m.x0)
@@ -149,20 +182,49 @@ class _Sim:
             for q, code in enumerate(self.obs):
                 out[k, self.N + q] = _ir.run(code, x, t, vol, par)
 
+        free = self.free
+
         def fire(e):
-            vals = [(asg, _ir.run(asg.code, x, t, vol, par)) for asg in e.assignments]
+            vals = [(asg, _ir.run(asg.code, x, t, vol, par, rng)) for asg in e.assignments]
             for asg, v in vals:
                 if asg.target == "species":
-                    x[int(asg.id)] = max(0, int(round(v)))
+                    i = int(asg.id)
+                    x[i] = v if i in free else max(0, int(round(v)))
                 else:
                     par[asg.id] = v
 
         def check_state():
-            for k, e in sev:
-                cur = bool(_ir.run(e.trigger["state"], x, t, vol, par))
-                if cur and not sev_prev[k]:
-                    fire(e)
-                sev_prev[k] = cur
+            """fires events whose trigger went false -> true, in cascade; True if any fired"""
+            any_ = False
+            for _ in range(1000):
+                fired = False
+                for k, e in sev:
+                    cur = bool(_ir.run(e.trigger["state"], x, t, vol, par))
+                    if cur and not sev_prev[k]:
+                        fire(e)
+                        fired = any_ = True
+                        cur = bool(_ir.run(e.trigger["state"], x, t, vol, par))
+                    sev_prev[k] = cur
+                if not fired:
+                    break
+            return any_
+
+        cont = [(k, m.events[k].trigger["state"]) for k in sorted(self.cont)]
+
+        def vols_at(tt):
+            v = dict(vol)
+            for c in self.varying:
+                v[c.id] = self.vol_at(c, tt - birth[c.id])
+            return v
+
+        def crossing(t1):
+            """first change of a continuous trigger in (t, t1], or None"""
+            best = None
+            for k, code in cont:
+                tx = self.first_change(code, sev_prev[k], t, min(t1, best) if best is not None else t1, x, par, vols_at)
+                if tx is not None and (best is None or tx < best):
+                    best = tx
+            return best
 
         check_state()
         while ki < len(times) and times[ki] <= 0.0:
@@ -190,10 +252,15 @@ class _Sim:
             else:
                 B = sum(a)
             while True:
-                if B <= 0.0:
-                    t = wend
-                    break
-                tc = t + rng.exponential(1.0 / B)
+                tc = t + rng.exponential(1.0 / B) if B > 0.0 else math.inf
+                if cont:
+                    tx = crossing(min(tc, wend))
+                    if tx is not None:                 # a trigger changes before the candidate
+                        t = tx
+                        for c in self.varying:
+                            vol[c.id] = self.vol_at(c, t - birth[c.id])
+                        check_state()
+                        break
                 if tc >= wend:
                     t = wend
                     break
