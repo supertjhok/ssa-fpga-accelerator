@@ -25,21 +25,21 @@ Fixed by the user. Nothing in this list is optional, and every status review lis
 | R8 | Approximate methods chosen automatically under an accuracy limit, checked against exact runs | 2026-12-15 |
 | R9 | Mass action of order 3 and up | model_interface §4 |
 
-## 2. Status by layer (2026-12-18)
+## 2. Status by layer (updated 2026-12-18, after W1)
 
 ✔ built; ◐ prototype or partial; ✘ not built; – not applicable.
 
 | # | Importer (SBML/.net → IR) | Supervisor | CPU engines | GPU (dm_gpu) | Board lanes / ARM |
 |---|---|---|---|---|---|
 | R1 | ✔ | ✔ | ✔ all | ✔ | ✔ |
-| R2 growth, division | ✘ (no volume law in the IR) | ✘ (Problem has no volume law) | ◐ hybrid.c has both (exact and hybrid modes, validated); not wired | ✘ | ✘ |
-| R3 rational laws | ✘ (refused with an error) | ✘ | ✘ | ✘ | ✘ (propensity programs) |
-| R4 time events, forcing | ✘ | ✘ | ✘ | ✘ | ✘ (pause/resume) |
-| R5 state events, rules | ✘ | ✘ | ✘ | ✘ | ✘ |
+| R2 growth, division | ✔ IR v2: volume laws, division events (binomial), V scales | ✘ (Problem has no volume law) | ◐ hybrid.c has both (exact and hybrid modes, validated); not wired | ✘ | ✘ |
+| R3 rational laws | ✔ stack programs | ✘ | ✘ | ✘ | ✘ (propensity programs) |
+| R4 time events, forcing | ✔ time events, parameter scales, time-dependent programs | ✘ | ✘ | ✘ | ✘ (pause/resume) |
+| R5 state events, rules | ◐ state events, assignment rules (observables); rate rules on species listed unsupported | ✘ | ✘ | ✘ | ✘ |
 | R6 space | ◐ compartments | ◐ lattices (split_cpu) | ◐ operator splitting | ✘ | ✘ |
-| R7 output grid | ✘ | ✘ (moments at one T) | ✘ | ✘ | ✘ (one record per trajectory) |
+| R7 output grid | ✔ observables (the grid itself is W2) | ✘ (moments at one T) | ✘ | ✘ | ✘ (one record per trajectory) |
 | R8 approximations | – | ✔ plan + bias check | ✔ hybrid, tau-leap | ✘ (exact only) | ✘ (exact only) |
-| R9 order ≥ 3 | ✘ | ✘ | ✘ | ✘ | ✘ |
+| R9 order ≥ 3 | ✔ | ✘ | ✘ | ✘ | ✘ |
 
 Also built: one ensemble across devices with merged moments; learned rates and power; 10G board
 path; MFK pre-run; bias check; three board images (lanes ≤ 32 reactions × 16 species).
@@ -77,5 +77,10 @@ through the supervisor).
 
 ## 5. Log
 
+- 2026-12-18: **W1 done** (compiler/ir.py, compiler/sbml_ir.py, compiler/tests/test_ir.py; compiler/README.md
+  "Model IR v2"). `ssafpga.Model` carries the IR; `.network` raises `NotPlainModel` for any model
+  with growth, division, programs or events, so no engine can run one while ignoring them.
+  `Model.with_growth` adds growth and division to a `.net` model. COPASI comparisons of growth and
+  rational models move to W3, where they compare simulations.
 - 2026-12-18: plan consolidated. R2 found unwired since 2026-12-16 (the study prototype was recorded
   as done); R3 and R4 never started.

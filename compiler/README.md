@@ -7,8 +7,11 @@ now accepts an `.xml` or `.sbml` file wherever it took a BioNetGen `.net`.
 | File | What it is |
 |---|---|
 | [sbml_import.py](sbml_import.py) | SBML (Level 2 or 3, via python-libsbml) → `ImportedModel`: species, initial counts, lane channels, slow-path reactions, model features (rules, events), a per-reaction report and warnings. `python compiler/sbml_import.py MODEL.xml` prints the report |
+| [ir.py](ir.py) | **Model IR v2** (docs/work_plan.md W1): compartments with volume laws and division, mass-action propensities with volume and parameter scales, stack programs for every other law, events, observables, and an explicit `unsupported` list. Reference evaluator `run`; `from_network` and `with_growth` for `.net` models |
+| [sbml_ir.py](sbml_ir.py) | SBML → IR v2. `python compiler/sbml_ir.py MODEL.xml` prints the summary. `ssafpga.Model.load` uses it for every SBML file |
 | [sbml_export.py](sbml_export.py) | Writes a `.net` model as SBML, in the stochastic style (items, falling-factorial laws, as in DSMTS) or the deterministic style (moles, concentrations, mass-action laws, as BioNetGen and COPASI export) |
 | [copasi_check.py](copasi_check.py) | Checks against COPASI (below); needs `pip install python-copasi copasi-basico` |
+| [tests/test_ir.py](tests/test_ir.py) | IR v2: identical channels for constant models, law fidelity at random states, growth, division, events, the SBML Test Suite stochastic cases 1–39 |
 | [tests/test_sbml.py](tests/test_sbml.py) | `python -m pytest compiler/tests` (set `SSA_SLOW=1` for the four large networks, about 20 min) |
 
 Requires `pip install python-libsbml` (5.22 used) and sympy.
@@ -36,6 +39,37 @@ Requires `pip install python-libsbml` (5.22 used) and sympy.
   Hill), general expressions, explicit time dependence, rules, events and variable compartments
   are all imported, classified and listed as slow-path work. Only the lanes cannot run them yet;
   the ARM slow path does not exist. `lane_network()` raises with the report in that case.
+
+## Model IR v2 (2026-12-18)
+
+[sbml_import.py](sbml_import.py) still builds the lane channels. [sbml_ir.py](sbml_ir.py) reads the
+same SBML into the IR v2 of [ir.py](ir.py), which no longer stops at "slow path":
+
+| SBML construct | IR v2 |
+|---|---|
+| Mass action (any order), constant volumes | `MassAction(c, pattern)`; c identical to the lane importer's |
+| Compartment size set by a rate rule dV/dt = gV or = r, or an assignment rule V = f(t) | volume law: exponential, linear, or a program in t |
+| Laws that depend on a varying volume, or on a parameter an event changes | `MassAction.scales`, e.g. `{"V:cell": -1}` for a bimolecular law: the factor is applied at run time, never frozen at the initial value |
+| An event that resets a growing compartment at a threshold and halves its species | **division**, with exact binomial partitioning (warned: SBML's own halving is deterministic) |
+| Rational laws (Michaelis–Menten, Hill), explicit time dependence, general expressions, irreversible laws with negative terms | `Program`: a stack program, evaluated by `ir.run` (and by the engines, W3–W5) |
+| Time- and state-triggered events | events with assignments converted to molecule counts |
+| Assignment rules on species | observables |
+| Rate rules on species, algebraic rules, delayed events, variable stoichiometry | `unsupported`, with the reason |
+
+Checks ([tests/test_ir.py](tests/test_ir.py), 85 tests):
+- Constant models: identical channels and initial counts to the lane importer for every DSMTS
+  file, the eight small benchmark networks in both SBML styles, and the four large ones (scratch
+  check, 2026-12-18).
+- Law fidelity: at random counts, volumes (0.7–2.5 × V0), parameter values and times, the IR's
+  propensities equal the SBML law to 10⁻⁹ relative, for growth models (amount and concentration
+  species), rational, Hill, time-dependent, piecewise, order-3 and negative-term laws, and every
+  suite case.
+- Growth: rate rules and assignment rules give the right law; bimolecular, first- and zero-order
+  reactions get V⁻¹, V⁰ and V¹; a division event is recognised for amount and concentration species,
+  and an event that halves only some species, or quarters concentrations, is not.
+- SBML Test Suite stochastic cases 00001–00039 (the DSMTS): all import with nothing unsupported;
+  events, rules and the observable of 00019 are found.
+- Not yet: COPASI on growth and rational models. That compares simulations, so it moves to W3.
 
 ## Checks (2026-12-15)
 

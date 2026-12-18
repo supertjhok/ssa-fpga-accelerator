@@ -1,4 +1,12 @@
-"""Reaction-network models: load a BioNetGen .net or SBML file, inspect it, export it."""
+"""Reaction-network models: load a BioNetGen .net or SBML file, inspect it, export it.
+
+Every model carries the model IR v2 (compiler/ir.py): compartments with volume laws and division,
+mass-action and program propensities, events, observables, and what is not supported yet. The
+mass-action network of stage 0 (`.network`), which today's engines take, exists only for *plain*
+models: constant volumes, mass action, no events. For any other model `.network` raises, so an
+engine that does not understand growth, rate laws or events can never run it silently wrong
+(docs/work_plan.md: the supervisor routes such models to the engines that cover them, W2-W5).
+"""
 from __future__ import annotations
 
 import sys
@@ -12,9 +20,15 @@ for _d in ("stage0", "stage1", "stage2", "compiler"):
         sys.path.insert(0, str(ROOT / _d))
 
 import bngnet  # noqa: E402
+import ir as _ir  # noqa: E402
 
 # Lane sizes of the board images (reactions, species) and lanes per image: stage3/README.md.
 IMAGES = {(16, 16): 10, (24, 16): 7, (32, 16): 5}
+
+
+class NotPlainModel(ValueError):
+    """The model needs features (growth, division, rate laws, events, ...) that the mass-action
+    network form cannot express."""
 
 
 @dataclass(frozen=True)
@@ -37,63 +51,109 @@ class Reaction:
 
 
 class Model:
-    """A reaction network as the hardware lane sees it: species with initial counts, and reactions
-    of order <= 2 in the canonical stochastic form.
+    """A reaction network: species with initial counts, reactions, and (optionally) compartments
+    whose volume changes, division, non-mass-action laws, events and observables.
 
     >>> m = Model.load("stage0/models/vilar_oscillator.net")
     >>> m.n_reactions, m.n_species, m.lane_size
     (16, 9, (16, 16))
+    >>> g = m.with_growth(0.01)          # exponential growth, binomial division at 2 V0
+    >>> sorted(g.features)
+    ['division', 'mass_action', 'volume_exponential']
     """
 
-    def __init__(self, network: "bngnet.Network", path: Path):
-        self.network = network
+    def __init__(self, network: "bngnet.Network | None", path: Path, ir: "_ir.ModelIR | None" = None):
+        if network is None and ir is None:
+            raise ValueError("a Model needs a network or an IR")
+        self._network = network
         self.path = path
+        self.ir = ir if ir is not None else _ir.from_network(network)
 
     @classmethod
     def load(cls, path: str | Path, **sbml_options) -> "Model":
         """Load a BioNetGen .net, or an SBML file (.xml or .sbml). SBML options are those of
-        compiler/sbml_import.py: substance_units, literal, convention. SBML reactions the lane cannot
-        take (order 3 and up, rational laws, rules, events) raise an error naming them."""
+        compiler/sbml_ir.py: substance_units, convention (or literal=True). Nothing is refused:
+        what no engine runs yet is in `.ir.unsupported` and `.unsupported`."""
         path = Path(path).resolve()
         if path.suffix.lower() in (".xml", ".sbml"):
-            from sbml_import import load_lane_network
-            return cls(load_lane_network(path, **sbml_options), path)
+            from sbml_ir import import_ir
+            if sbml_options.pop("literal", False):
+                sbml_options["convention"] = "literal"
+            m_ir = import_ir(path, **sbml_options)
+            for w in m_ir.warnings:
+                print(f"[sbml] warning: {w}", file=sys.stderr)
+            net = None
+            if m_ir.plain:
+                from sbml_import import import_sbml
+                net = import_sbml(path, **sbml_options).lane_network() if m_ir.max_order() <= 2 \
+                    else _network_of(m_ir)
+            return cls(net, path, m_ir)
         return cls(bngnet.read_net(path), path)
+
+    # ---- the IR's view ----
+    @property
+    def features(self) -> set[str]:
+        return self.ir.features
+
+    @property
+    def plain(self) -> bool:
+        return self.ir.plain
+
+    @property
+    def unsupported(self) -> list[str]:
+        return [f"{u.what}: {u.why}" for u in self.ir.unsupported]
+
+    @property
+    def network(self) -> "bngnet.Network":
+        """The mass-action network of today's engines. Raises NotPlainModel for any other model."""
+        if self._network is None:
+            if not self.ir.plain:
+                raise NotPlainModel(f"{self.name} needs {sorted(self.ir.features - {'mass_action', 'order3'})}: "
+                                    "not expressible as a mass-action network (docs/work_plan.md W2-W5)")
+            self._network = _network_of(self.ir)
+        return self._network
+
+    def with_growth(self, g: float, divide_at: float | None = 2.0, compartment: str | None = None) -> "Model":
+        """Exponential growth V0 e^(g tau) with binomial division at divide_at x V0 (None: none);
+        mass-action reactions get V^(1 - order). See compiler/ir.py with_growth."""
+        return Model(None, self.path, _ir.with_growth(self.ir, g, divide_at, compartment))
 
     @property
     def name(self) -> str:
-        return self.network.name
+        return self.ir.name
 
     @property
     def species(self) -> list[str]:
-        return list(self.network.species)
+        return list(self.ir.species)
 
     @property
     def x0(self) -> dict[str, int]:
-        return dict(zip(self.network.species, self.network.x0))
+        return dict(zip(self.ir.species, self.ir.x0))
 
     @property
     def reactions(self) -> list[Reaction]:
+        """Mass-action reactions of a plain model (raises otherwise)."""
         sp = self.network.species
         return [Reaction({sp[i]: n for i, n in sorted(r.reactants.items())},
                          {sp[i]: n for i, n in sorted(r.products.items())}, r.c) for r in self.network.reactions]
 
     @property
     def n_species(self) -> int:
-        return len(self.network.species)
+        return len(self.ir.species)
 
     @property
     def n_reactions(self) -> int:
-        return len(self.network.reactions)
+        return len(self.ir.reactions)
 
     @property
     def max_order(self) -> int:
-        return max((r.order() for r in self.network.reactions), default=0)
+        return self.ir.max_order()
 
     @property
     def lane_size(self) -> tuple[int, int] | None:
-        """The smallest board lane size (reactions, species) that holds the model, or None."""
-        if self.max_order > 2:
+        """The smallest board lane size (reactions, species) that holds the model, or None. Only
+        plain models of order <= 2 fit today's lanes (growth, events and rate laws: W5)."""
+        if not self.plain or self.max_order > 2:
             return None
         for (m, n) in IMAGES:
             if self.n_reactions <= m and self.n_species <= n:
@@ -116,15 +176,32 @@ class Model:
         size = self.lane_size
         return {"name": self.name, "path": str(self.path), "species": self.n_species,
                 "reactions": self.n_reactions, "max_order": self.max_order,
+                "features": sorted(self.features), "unsupported": self.unsupported,
                 "lane_size": list(size) if size else None, "image": self.image,
                 "lanes_per_image": IMAGES[size] if size else None, "x0": self.x0}
 
     def to_sbml(self, out: str | Path, style: str = "stochastic", volume: float = 1e-15) -> Path:
-        """Write the model as SBML Level 3 (compiler/sbml_export.py)."""
+        """Write a plain model as SBML Level 3 (compiler/sbml_export.py)."""
         from sbml_export import export
         out = Path(out)
         out.write_text(export(self.network, style=style, volume=volume), encoding="utf-8")
         return out
 
     def __repr__(self) -> str:
-        return f"Model({self.name!r}: {self.n_species} species, {self.n_reactions} reactions)"
+        extra = "" if self.plain else f", {sorted(self.features - {'mass_action'})}"
+        return f"Model({self.name!r}: {self.n_species} species, {self.n_reactions} reactions{extra})"
+
+
+def _network_of(m: "_ir.ModelIR") -> "bngnet.Network":
+    """A plain IR as a stage-0 Network (canonical c)."""
+    rx = []
+    for r in m.reactions:
+        p = r.prop
+        prod = dict(p.pattern)
+        for s, d in r.net.items():
+            prod[s] = prod.get(s, 0) + d
+        prod = {s: n for s, n in prod.items() if n}
+        if any(n < 0 for n in prod.values()):
+            raise ValueError(f"{r.id}: consumes a species its propensity does not depend on")
+        rx.append(bngnet.Reaction(dict(p.pattern), prod, p.c, p.c, "ir", r.id))
+    return bngnet.Network(m.name, list(m.species), list(m.x0), rx, {})
