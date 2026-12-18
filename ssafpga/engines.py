@@ -264,7 +264,39 @@ class _StudyEngine(Engine):
                      time.perf_counter() - t0, info)
 
 
-class RssaCpu(_StudyEngine):
+# Model IR v2 features study/hybrid.c runs (its `ssair 1` input, compiler/ir.py to_text; W3)
+HYBRID_SUPPORTS = frozenset({"mass_action", "order3", "parameter_scales", "rational", "general_law", "time_dependent",
+                             "volume_exponential", "volume_linear", "division", "time_event", "state_event",
+                             "observables"})
+
+
+class _IrStudyEngine(_StudyEngine):
+    """A study/ tool that also reads the model IR v2 (`ssair 1`): the plain format for plain models at one
+    time (unchanged, so earlier results reproduce), the IR text with the grid otherwise."""
+    supports = HYBRID_SUPPORTS
+    grid = True
+
+    def capable(self, p):
+        why = super().capable(p)
+        if why or p.plain:
+            return why
+        if any(c.law.kind not in ("constant", "exponential", "linear") for c in p.ir.compartments):
+            return "volume laws given as programs"
+        if any(a.target == "compartment" for e in p.ir.events for a in e.assignments):
+            return "an event assigns a compartment"
+        return None
+
+    def _text(self, p):
+        if p.plain and len(p.times) == 1 and p.ir is not None and p.ir.max_order() <= 2 and not p.ir.observables:
+            return super()._text(p)
+        if p.ir is None:
+            return super()._text(p)
+        sys.path.insert(0, str(config.ROOT / "compiler")) if str(config.ROOT / "compiler") not in sys.path else None
+        import ir as _ir
+        return _ir.to_text(p.ir, p.times)
+
+
+class RssaCpu(_IrStudyEngine):
     """Exact RSSA: study/hybrid.c with theta = 0 (no fast set). Not study/netstat.c: its per-event
     instrumentation made BCR trajectories several hundred times slower (measured 2026-12-16)."""
     name, device, method, exact, exe = "rssa_cpu", "cpu", "RSSA (exact)", True, "hybrid.exe"
@@ -283,6 +315,7 @@ class JumpCpu(Engine):
     loads the model and compiles it, outside any timing."""
     name, device, method, exact, uses_streams = "jump_cpu", "cpu", "JumpProcesses (exact)", True, False
     supports = frozenset({"mass_action", "order3"})
+    grid = True                    # saveat (W3)
     fixed_s = 0.02
     _proc = None
     _lines = None
@@ -392,7 +425,8 @@ class JumpCpu(Engine):
         self.prepare(p, threads)
         t0 = time.perf_counter()
         d = self._ask(dict(op="run", net=str(p.model.path), method=self.aggregator(p), T=p.T, n=n, seed=seed,
-                           batches=BATCHES, threads=threads, deadline_s=timeout),
+                           batches=BATCHES, threads=threads, deadline_s=timeout,
+                           times=list(p.times) if len(p.times) > 1 else None),
                       (timeout or 86400.0) + 120.0)
         if d.get("timeout"):
             raise subprocess.TimeoutExpired("jump_server.jl", timeout)
@@ -403,7 +437,7 @@ class JumpCpu(Engine):
                      dict(sim_wall_s=d.get("sim_wall_s"), aggregator=self.aggregator(p)))
 
 
-class HybridCpu(_StudyEngine):
+class HybridCpu(_IrStudyEngine):
     name, device, method, exact, exe = "hybrid_cpu", "cpu", "hybrid RSSA + CLE (theta 100)", False, "hybrid.exe"
     theta, fmin, npart, epsc, stab = 100.0, 100.0, 100, 0.005, 0.01
 

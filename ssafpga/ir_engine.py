@@ -1,24 +1,25 @@
-"""Reference engine for the model IR v2 (docs/work_plan.md W2): exact SSA of everything the IR can
-express that has an exact algorithm here, in plain Python. Slow (about 1e5 events/s per process);
-its job is to be right, so the faster engines (W3-W5) can be checked against it, and to run models
-no other engine covers yet.
+"""Reference engine for the model IR v2 (docs/work_plan.md W2, W3): exact SSA of everything the IR
+can express, in plain Python. Slow (about 1e6 events/s per process at constant volume, 2-3e5 with
+growth); its job is to be right, so the faster engines can be checked against it, and to run
+models no other engine covers yet.
 
-Algorithm: the direct method, with exact thinning (Lewis-Shedler, as tRSSA/Extrande use it) while a
-compartment's volume changes:
-- the run is cut into windows that end at the next output time, time event, division, the end, or
-  when a varying volume has changed by DV_MAX (1 %);
-- within a window each mass-action propensity with volume exponent e is bounded by its value at the
-  window start times max(1, (V_end / V_start)^e) (volumes are monotone within a window);
+Algorithm: the direct method, with exact thinning (Lewis-Shedler, as tRSSA/Extrande use it) where
+propensities change between reactions (a varying volume, explicit time dependence):
+- the run is cut into windows that end at the next output time, time event, division, the end,
+  when a varying volume has changed by DV_MAX (1 %), or after TWIN (T/100) if a law reads t;
+- within a window each propensity is bounded over the window: mass action by its value times the
+  largest volume factor (volumes are monotone within a window), programs by interval arithmetic
+  over the window's time and volume ranges (compiler/ir.py run_interval);
 - candidates come at the bound's rate and are accepted with probability a(t) / bound, the reaction
-  chosen in proportion to the propensities at the candidate time. Constant-volume models take
-  every candidate (the bound is the propensity): the plain direct method.
+  chosen in proportion to the propensities at the candidate time. Models without such dependence
+  take every candidate (the bound is the propensity): the plain direct method.
 Division: at the time V reaches `at`, every species of the compartment goes to Binomial(n, 1/2)
-and V to `reset` (one daughter followed). Time events fire at their time; state events on a
-false -> true change of the trigger, checked after every reaction and at every window end
-(exact for triggers on counts and parameters).
+except the kept (replicated) ones, and V to `reset` (one daughter followed). Time events fire at
+their time; state events on a false -> true change of the trigger, checked after every reaction
+and at every window end (exact for triggers on counts and parameters).
 
-Not covered (the engine is not eligible): laws with explicit time dependence, programs that read a
-varying volume, volume laws given as programs, events that assign a compartment, unsupported parts.
+Not covered (the engine is not eligible): volume laws given as programs, events that assign a
+compartment, unsupported parts.
 """
 from __future__ import annotations
 
@@ -35,7 +36,8 @@ if str(ROOT / "compiler") not in sys.path:
 import ir as _ir  # noqa: E402
 
 DV_MAX = 0.01
-SUPPORTS = frozenset({"mass_action", "order3", "parameter_scales", "rational", "general_law",
+TWIN = 0.01             # window length for laws that read t, as a fraction of T
+SUPPORTS = frozenset({"mass_action", "order3", "parameter_scales", "rational", "general_law", "time_dependent",
                       "volume_exponential", "volume_linear", "division", "time_event", "state_event",
                       "observables"})
 
@@ -45,10 +47,6 @@ def why_not(m: "_ir.ModelIR") -> str | None:
     extra = m.features - SUPPORTS
     if extra:
         return "not covered: " + ", ".join(sorted(extra))
-    varying = {c.id for c in m.compartments if c.varies}
-    for r in m.reactions:
-        if isinstance(r.prop, _ir.Program) and any(op[0] == "V" and op[1] in varying for op in r.prop.code):
-            return f"reaction {r.id}: a program that reads a varying volume (no exact bound)"
     for e in m.events:
         if any(a.target == "compartment" for a in e.assignments):
             return f"event {e.id} assigns a compartment"
@@ -59,19 +57,24 @@ class _Sim:
     def __init__(self, m: "_ir.ModelIR"):
         self.m = m
         self.M, self.N = len(m.reactions), len(m.species)
-        self.cidx = {c.id: c for c in m.compartments}
         self.varying = [c for c in m.compartments if c.varies]
+        vary = {c.id for c in self.varying}
         self.net = [list(r.net.items()) for r in m.reactions]
-        self.ma = []          # (j, c, [(i, k)], [(scale key kind, id, e)])
-        self.prog = []        # (j, code)
+        self.ma = []          # (j, c, [(i, k)], [(scale kind, id, e)])
+        self.prog = []        # (j, code, needs a window bound)
         for j, r in enumerate(m.reactions):
             if isinstance(r.prop, _ir.MassAction):
                 sc = [(s.split(":", 1)[0], s.split(":", 1)[1], e) for s, e in r.prop.scales.items()]
                 self.ma.append((j, r.prop.c, list(r.prop.pattern.items()), sc))
             else:
-                self.prog.append((j, r.prop.code))
-        self.comp_species = {c.id: [i for i, s in enumerate(m.species_compartment) if s == c.id]
-                             for c in m.compartments}
+                rd = _ir.reads(r.prop.code)
+                self.prog.append((j, r.prop.code, rd["t"] or bool(rd["V"] & vary)))
+        self.tdep = any(w and _ir.reads(code)["t"] for _, code, w in self.prog)
+        self.thin = bool(self.varying) or any(w for _, _, w in self.prog)
+        self.comp_species = {}
+        for c in m.compartments:
+            keep = set(c.division.keep) if c.division else set()
+            self.comp_species[c.id] = [i for i, s in enumerate(m.species_compartment) if s == c.id and i not in keep]
         self.obs = [o.code for o in m.observables]
 
     def props(self, x, t, vol, par, out):
@@ -90,16 +93,35 @@ class _Sim:
                 for kind, sid, e in sc:
                     a *= (vol[sid] if kind == "V" else par[sid]) ** e
             out[j] = a
-        for j, code in self.prog:
+        for j, code, _ in self.prog:
             a = _ir.run(code, x, t, vol, par)
-            out[j] = a if a > 0.0 else 0.0           # a negative propensity (a law with negative terms) is 0
+            out[j] = a if a > 0.0 else 0.0           # a negative or NaN propensity is 0
         return out
 
-    def vol_at(self, c, tau):
+    def bounds(self, a, x, t, wend, vol, vlo, vhi, par):
+        """Upper bounds over [t, wend] with the state x fixed (a: the propensities at t, volumes vol;
+        each volume is monotone over the window, between vlo and vhi)."""
+        b = list(a)
+        for j, c, pat, sc in self.ma:
+            if a[j] > 0:
+                for kind, sid, e in sc:
+                    if kind == "V":
+                        b[j] *= max((vlo[sid] / vol[sid]) ** e, (vhi[sid] / vol[sid]) ** e)
+        for j, code, w in self.prog:
+            if w:
+                hi = _ir.run_interval(code, x, x, t, wend, vlo, vhi, par)[1]
+                if not math.isfinite(hi):
+                    raise ValueError(f"reaction {self.m.reactions[j].id}: propensity unbounded over a window")
+                b[j] = max(hi, 0.0)
+        return b
+
+    @staticmethod
+    def vol_at(c, tau):
         L = c.law
         return c.size * math.exp(L.rate * tau) if L.kind == "exponential" else c.size + L.rate * tau
 
-    def tau_for(self, c, v):
+    @staticmethod
+    def tau_for(c, v):
         """time since birth at which V reaches v (inf if never)"""
         L = c.law
         if L.kind == "exponential":
@@ -113,6 +135,7 @@ class _Sim:
         vol = {c.id: c.size for c in m.compartments}
         birth = {c.id: 0.0 for c in self.varying}
         t, T = 0.0, times[-1]
+        twin = TWIN * T if self.tdep else math.inf
         tev = sorted((e.trigger["time"], k) for k, e in enumerate(m.events) if "time" in e.trigger)
         sev = [(k, e) for k, e in enumerate(m.events) if "state" in e.trigger]
         sev_prev = {k: e.initial_value for k, e in sev}
@@ -135,46 +158,37 @@ class _Sim:
                     par[asg.id] = v
 
         def check_state():
-            fired = False
             for k, e in sev:
                 cur = bool(_ir.run(e.trigger["state"], x, t, vol, par))
                 if cur and not sev_prev[k]:
                     fire(e)
-                    fired = True
                 sev_prev[k] = cur
-            return fired
 
         check_state()
         while ki < len(times) and times[ki] <= 0.0:
             record(ki)
             ki += 1
         while t < T:
-            # window end: next output, time event, division, end, or a 1 % volume change
-            wend = times[ki] if ki < len(times) else T
+            # window end: next output, time event, division, end, a 1 % volume change, TWIN
+            wend = min(times[ki] if ki < len(times) else T, t + twin)
             if ti < len(tev):
                 wend = min(wend, tev[ti][0])
-            ratio = {}
             for c in self.varying:
-                tau = t - birth[c.id]
                 if c.division:
                     wend = min(wend, birth[c.id] + self.tau_for(c, c.division.at))
                 wend = min(wend, birth[c.id] + self.tau_for(c, vol[c.id] * (1 + DV_MAX)))
-                wend = max(wend, t)
-            for c in self.varying:
-                ratio[c.id] = self.vol_at(c, wend - birth[c.id]) / vol[c.id]
+            wend = max(wend, t)
             self.props(x, t, vol, par, a)
-            if self.varying:
-                bound = list(a)
-                for j, c0, pat, sc in self.ma:
-                    f = 1.0
-                    for kind, sid, e in sc:
-                        if kind == "V" and sid in ratio:
-                            f *= max(1.0, ratio[sid] ** e)
-                    bound[j] *= f
-                B = sum(bound)
+            if self.thin:
+                vend = {c.id: self.vol_at(c, wend - birth[c.id]) for c in self.varying}
+                vlo = {k: min(vol[k], v) for k, v in vend.items()}
+                vhi = {k: max(vol[k], v) for k, v in vend.items()}
+                for c in m.compartments:
+                    vlo.setdefault(c.id, vol[c.id])
+                    vhi.setdefault(c.id, vol[c.id])
+                B = sum(self.bounds(a, x, t, wend, vol, vlo, vhi, par))
             else:
                 B = sum(a)
-            # candidates within the window
             while True:
                 if B <= 0.0:
                     t = wend
@@ -184,7 +198,7 @@ class _Sim:
                     t = wend
                     break
                 t = tc
-                if self.varying:
+                if self.thin:
                     for c in self.varying:
                         vol[c.id] = self.vol_at(c, t - birth[c.id])
                     self.props(x, t, vol, par, a)
@@ -203,11 +217,11 @@ class _Sim:
                 for i, d in self.net[j]:
                     x[i] += d
                 events += 1
-                if sev and check_state():
-                    pass
-                self.props(x, t, vol, par, a)
-                if self.varying:
+                if sev:
+                    check_state()
+                if self.thin:
                     break                              # new window: bounds from the new state
+                self.props(x, t, vol, par, a)
                 B = sum(a)
             # at the window end
             for c in self.varying:

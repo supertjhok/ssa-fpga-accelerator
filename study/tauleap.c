@@ -43,7 +43,7 @@ static void load(const char *path) {
         Rx *r = &R[j];
         if (fscanf(f, "%lf %d", &r->c, &r->nre) != 2 || r->nre > 2) die("bad reaction");
         int ord = 0;
-        for (int k = 0; k < r->nre; ++k) { if (fscanf(f, "%d %d", &r->rs[k], &r->rn[k]) != 2) die("bad reactant"); ord += r->rn[k]; }
+        for (int k = 0; k < r->nre; ++k) { if (fscanf(f, "%d %d", &r->rs[k], &r->rn[k]) != 2) die("bad reactant"); if (r->rn[k] > 2) die("stoichiometry > 2: C(x, k) is computed for k <= 2 only"); ord += r->rn[k]; }
         for (int k = 0; k < r->nre; ++k) { int o = r->rn[k] == 2 ? 3 : ord; if (o > hor[r->rs[k]]) hor[r->rs[k]] = o; }
         if (fscanf(f, "%d", &r->nnet) != 1) die("bad net");
         r->ns = malloc(sizeof(int) * (r->nnet + 1)); r->nd = malloc(sizeof(int) * (r->nnet + 1));

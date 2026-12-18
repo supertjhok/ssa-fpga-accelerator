@@ -27,7 +27,13 @@ evaluator; the C and CUDA engines (W3, W4) and the lane's propensity programs (W
 Volume laws give V(tau) for the time tau since the compartment's last division (or since t = 0):
 constant; exponential V0 e^(g tau); linear V0 + r tau; or a program in ["t"] (absolute time, no
 division). Division: when V reaches `at`, every species in the compartment is partitioned
-binomially (one daughter followed) and V is set to `reset`.
+binomially (one daughter followed), except those listed in `keep` (replicated before division:
+a gene copy stays with each daughter), and V is set to `reset`.
+
+Bounds (W3): `run_interval` evaluates a program over boxes of counts, volumes and time, giving
+bounds that hold for every point in them (interval arithmetic). Rejection-based engines use it to
+bound any propensity over a window (rational laws, time forcing, laws that read a growing volume),
+which keeps them exact. `to_text` writes the model for the C engines (study/hybrid.c).
 """
 from __future__ import annotations
 
@@ -79,6 +85,7 @@ class Division:
     reset: float                                # volume after division
     partition: str = "binomial"
     follow: str = "lineage"                     # one daughter per trajectory
+    keep: list = field(default_factory=list)    # species indices replicated, not partitioned
     note: str = ""
 
 
@@ -265,16 +272,19 @@ def from_network(net, compartment: str = "cell", size: float = 1.0) -> ModelIR:
                    [Compartment(compartment, size)])
 
 
-def with_growth(ir: ModelIR, g: float, divide_at: float | None = 2.0, compartment: str | None = None) -> ModelIR:
+def with_growth(ir: ModelIR, g: float, divide_at: float | None = 2.0, compartment: str | None = None,
+                keep: list | None = None) -> ModelIR:
     """Exponential growth V0 e^(g tau) of one compartment (the only one by default), with binomial
     division when V reaches divide_at x V0 (None: no division). Mass-action reactions in it get the
     physical volume factor V^(1 - order) relative to V0: production grows with V, first order is
-    unchanged, bimolecular is diluted. Returns a new IR; c stays the value at V0."""
+    unchanged, bimolecular is diluted. keep: species (names or indices) replicated at division, not
+    partitioned (genes). Returns a new IR; c stays the value at V0."""
     d = ModelIR.from_json(ir.to_json())
     cid = compartment or d.compartments[0].id
     comp = d.compartment(cid)
     comp.law = VolumeLaw("exponential", g)
-    comp.division = Division(divide_at * comp.size, comp.size) if divide_at else None
+    kept = [d.species.index(k) if isinstance(k, str) else int(k) for k in (keep or [])]
+    comp.division = Division(divide_at * comp.size, comp.size, keep=kept) if divide_at else None
     for r in d.reactions:
         if r.compartment != cid:
             continue
@@ -426,3 +436,253 @@ def compile_expr(e, counts: dict, params: dict, vols: dict, tsym) -> list:
 
     emit(e)
     return code
+
+
+# ---- interval bounds (W3) ---------------------------------------------------------------------
+_INF = math.inf
+
+
+def _imul(a, b, c, d):
+    ps = [0.0 if (x == 0 or y == 0) else x * y for x, y in ((a, c), (a, d), (b, c), (b, d))]
+    return min(ps), max(ps)
+
+
+def _ipow(al, ah, p):
+    """[al, ah] ** p for a constant p."""
+    if al >= 0:
+        if p >= 0:
+            return (al ** p if not (al == 0 and p == 0) else 1.0), ah ** p
+        return (ah ** p if ah > 0 else _INF), (al ** p if al > 0 else _INF)
+    if float(p).is_integer():
+        if p < 0 and al <= 0 <= ah:
+            return -_INF, _INF
+        vals = [al ** p, ah ** p] + ([0.0] if al <= 0 <= ah else [])
+        return min(vals), max(vals)
+    return -_INF, _INF
+
+
+def _isin(l, h):
+    if not (math.isfinite(l) and math.isfinite(h)) or h - l >= 2 * math.pi:
+        return -1.0, 1.0
+    lo, hi = min(math.sin(l), math.sin(h)), max(math.sin(l), math.sin(h))
+    k = math.ceil((l - math.pi / 2) / (2 * math.pi))
+    if math.pi / 2 + 2 * math.pi * k <= h:
+        hi = 1.0
+    k = math.ceil((l + math.pi / 2) / (2 * math.pi))
+    if -math.pi / 2 + 2 * math.pi * k <= h:
+        lo = -1.0
+    return lo, hi
+
+
+def _true(l, h):
+    return l > 0 or h < 0
+
+
+def _false(l, h):
+    return l == 0 and h == 0
+
+
+def run_interval(code: list, xlo, xhi, tlo: float, thi: float, vlo: dict, vhi: dict, par: dict) -> tuple:
+    """Bounds (lo, hi) of the program over counts in [xlo, xhi], time in [tlo, thi], volumes in
+    [vlo, vhi]; parameters are fixed. Valid (never too narrow); may be (-inf, inf). A NaN constant
+    (a piecewise with no true branch) counts as 0, as the engines read a NaN propensity as 0."""
+    st: list = []
+    for op in code:
+        o = op[0]
+        if o == "n":
+            st.append((float(xlo[op[1]]), float(xhi[op[1]])))
+        elif o == "c":
+            v = 0.0 if op[1] != op[1] else float(op[1])
+            st.append((v, v))
+        elif o == "p":
+            st.append((par[op[1]], par[op[1]]))
+        elif o == "V":
+            st.append((vlo[op[1]], vhi[op[1]]))
+        elif o == "t":
+            st.append((tlo, thi))
+        elif o in _BIN:
+            (cl, ch), (al, ah) = st.pop(), st.pop()
+            if o == "+":
+                r = (al + cl, ah + ch)
+            elif o == "-":
+                r = (al - ch, ah - cl)
+            elif o == "*":
+                r = _imul(al, ah, cl, ch)
+            elif o == "/":
+                r = (-_INF, _INF) if cl <= 0 <= ch else _imul(al, ah, 1 / ch, 1 / cl)
+            elif o == "^":
+                if cl == ch:
+                    r = _ipow(al, ah, cl)
+                elif al > 0:
+                    ll, lh = _imul(math.log(al), math.log(ah), cl, ch)
+                    r = (math.exp(ll), math.exp(lh) if lh < 700 else _INF)
+                else:
+                    r = (-_INF, _INF)
+            elif o in ("<", "<=", ">", ">="):
+                if o in (">", ">="):
+                    al, ah, cl, ch = cl, ch, al, ah              # a > c  <=>  c < a
+                strict = o in ("<", ">")
+                yes = ah < cl if strict else ah <= cl
+                no = al >= ch if strict else al > ch
+                r = (1.0, 1.0) if yes else (0.0, 0.0) if no else (0.0, 1.0)
+            else:                                                # == / !=
+                eq = al == ah == cl == ch
+                apart = ah < cl or ch < al
+                r = (1.0, 1.0) if eq else (0.0, 0.0) if apart else (0.0, 1.0)
+                if o == "!=":
+                    r = (1.0 - r[1], 1.0 - r[0])
+            st.append(r)
+        elif o in _UN:
+            l, h = st.pop()
+            if o == "neg":
+                r = (-h, -l)
+            elif o == "exp":
+                r = (math.exp(min(l, 700)), math.exp(h) if h < 700 else _INF)
+            elif o == "log":
+                r = (math.log(l) if l > 0 else -_INF, math.log(h) if h > 0 else -_INF)
+            elif o in ("tanh", "floor", "ceil"):
+                f = _UN[o]
+                r = (f(l) if math.isfinite(l) else l, f(h) if math.isfinite(h) else h)
+            elif o == "abs":
+                r = (l, h) if l >= 0 else (-h, -l) if h <= 0 else (0.0, max(-l, h))
+            elif o == "sin":
+                r = _isin(l, h)
+            elif o == "cos":
+                r = _isin(l + math.pi / 2, h + math.pi / 2)
+            elif o == "tan":
+                k = math.ceil((l - math.pi / 2) / math.pi) if math.isfinite(l) else None
+                if k is None or not math.isfinite(h) or math.pi / 2 + math.pi * k <= h:
+                    r = (-_INF, _INF)
+                else:
+                    r = (math.tan(l), math.tan(h))
+            else:                                                # not
+                r = (0.0, 0.0) if _true(l, h) else (1.0, 1.0) if _false(l, h) else (0.0, 1.0)
+            st.append(r)
+        elif o in ("and", "or"):
+            k = op[1]
+            vals = st[-k:]
+            del st[-k:]
+            if o == "and":
+                r = (1.0, 1.0) if all(_true(*v) for v in vals) else (0.0, 0.0) if any(_false(*v) for v in vals) \
+                    else (0.0, 1.0)
+            else:
+                r = (1.0, 1.0) if any(_true(*v) for v in vals) else (0.0, 0.0) if all(_false(*v) for v in vals) \
+                    else (0.0, 1.0)
+            st.append(r)
+        elif o == "pw":
+            k = op[1]
+            vals = st[-(2 * k + 1):]
+            del st[-(2 * k + 1):]
+            lo, hi, done = _INF, -_INF, False
+            for i in range(k):
+                v, c = vals[2 * i], vals[2 * i + 1]
+                if _false(*c):
+                    continue
+                lo, hi = min(lo, v[0]), max(hi, v[1])
+                if _true(*c):
+                    done = True
+                    break
+            if not done:
+                lo, hi = min(lo, vals[-1][0]), max(hi, vals[-1][1])
+            st.append((lo, hi))
+        else:
+            raise ValueError(f"unknown op {op}")
+    if len(st) != 1:
+        raise ValueError(f"program left {len(st)} values")
+    return st[0]
+
+
+def reads(code: list) -> dict:
+    """What a program reads: {'n': species indices, 'p': parameters, 'V': compartments, 't': bool}."""
+    out = dict(n=set(), p=set(), V=set(), t=False)
+    for op in code:
+        if op[0] in ("n", "p", "V"):
+            out[op[0]].add(op[1])
+        elif op[0] == "t":
+            out["t"] = True
+    return out
+
+
+# ---- text format for the C engines (study/hybrid.c) -------------------------------------------
+OPS = ["n", "c", "p", "V", "t", "+", "-", "*", "/", "^", "neg", "exp", "log", "sin", "cos", "tan", "tanh",
+       "abs", "floor", "ceil", "not", "<", "<=", ">", ">=", "==", "!=", "and", "or", "pw"]
+LAWS = {"constant": 0, "exponential": 1, "linear": 2}
+
+
+def to_text(m: ModelIR, times) -> str:
+    """The model and an output grid in the `ssair 1` text format read by study/hybrid.c:
+
+        ssair 1
+        N M C P E O G
+        x0 (N) | species compartment (N) | species partition at division, 0 binomial 1 kept (N)
+        grid times (G)
+        C lines: size law(0 constant, 1 exponential, 2 linear) rate divide_at(0: none) reset
+        P parameter values
+        M reactions: form 0 = mass action: c nre (species k)* nscale (kind(0 V, 1 P) index exponent)*
+                     form 1 = program: nops (opcode arg)*;  then nnet (species change)*
+        E events: kind 0 time t | kind 1 state program; initial_value; nasg (target(0 species, 1 parameter) index program)*
+        O observables: program
+    Programs: nops, then opcode (index in OPS) and one argument (index, constant or k; 0 if none)."""
+    if any(c.law.kind not in LAWS for c in m.compartments):
+        raise ValueError("volume laws given as programs have no C engine yet")
+    cid = {c.id: i for i, c in enumerate(m.compartments)}
+    pid = {k: i for i, k in enumerate(m.parameters)}
+    sc = [cid.get(s, 0) for s in (m.species_compartment or [m.compartments[0].id] * len(m.species))]
+    keep = set()
+    for c in m.compartments:
+        if c.division:
+            keep |= set(c.division.keep)
+
+    def prog(code):
+        out = [str(len(code))]
+        for op in code:
+            o = op[0]
+            arg = 0
+            if o == "n":
+                arg = int(op[1])
+            elif o == "c":
+                arg = repr(float(op[1])) if op[1] == op[1] else "nan"
+            elif o == "p":
+                arg = pid[op[1]]
+            elif o == "V":
+                arg = cid[op[1]]
+            elif o in ("and", "or", "pw"):
+                arg = int(op[1])
+            out += [str(OPS.index(o)), str(arg)]
+        return " ".join(out)
+
+    L = ["ssair 1", " ".join(map(str, [len(m.species), len(m.reactions), len(m.compartments), len(m.parameters),
+                                       len(m.events), len(m.observables), len(times)])),
+         " ".join(map(str, m.x0)), " ".join(map(str, sc)),
+         " ".join("1" if i in keep else "0" for i in range(len(m.species))),
+         " ".join(repr(float(t)) for t in times)]
+    for c in m.compartments:
+        d = c.division
+        L.append(" ".join(map(str, [repr(float(c.size)), LAWS[c.law.kind], repr(float(c.law.rate)),
+                                    repr(float(d.at)) if d else 0, repr(float(d.reset)) if d else 0])))
+    L.append(" ".join(repr(float(v)) for v in m.parameters.values()) or "")
+    for r in m.reactions:
+        p = r.prop
+        if isinstance(p, MassAction):
+            pat = sorted(p.pattern.items())
+            scl = []
+            for key, e in p.scales.items():
+                kind, sid = key.split(":", 1)
+                scl += [0 if kind == "V" else 1, cid[sid] if kind == "V" else pid[sid], repr(float(e))]
+            head = " ".join(map(str, [0, repr(float(p.c)), len(pat), *[v for q in pat for v in q], len(p.scales), *scl]))
+        else:
+            head = "1 " + prog(p.code)
+        net = sorted((i, d) for i, d in r.net.items() if d)
+        L.append(head + " " + " ".join(map(str, [len(net), *[v for q in net for v in q]])))
+    for e in m.events:
+        if any(a.target == "compartment" for a in e.assignments):
+            raise ValueError(f"event {e.id} assigns a compartment: no C engine yet")
+        trig = f"0 {float(e.trigger['time'])!r}" if "time" in e.trigger else "1 " + prog(e.trigger["state"])
+        asg = []
+        for a in e.assignments:
+            asg.append(f"{0 if a.target == 'species' else 1} {int(a.id) if a.target == 'species' else pid[a.id]} "
+                       + prog(a.code))
+        L.append(f"{trig} {int(bool(e.initial_value))} {len(asg)} " + " ".join(asg))
+    for o in m.observables:
+        L.append(prog(o.code))
+    return "\n".join(L) + "\n"

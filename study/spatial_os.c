@@ -49,7 +49,7 @@ static void load(const char *path) {
     for (int j = 0; j < M; ++j) {
         Rx *r = &R[j]; int nw;
         if (fscanf(f, "%lf %d", &r->c, &r->nre) != 2 || r->nre > 2) die("bad reaction");
-        for (int k = 0; k < r->nre; ++k) if (fscanf(f, "%d %d", &r->rs[k], &r->rn[k]) != 2) die("bad reactant");
+        for (int k = 0; k < r->nre; ++k) if (fscanf(f, "%d %d", &r->rs[k], &r->rn[k]) != 2) { die("bad reactant"); } else if (r->rn[k] > 2) die("stoichiometry > 2: C(x, k) is computed for k <= 2 only");
         if (fscanf(f, "%d", &r->nnet) != 1 || r->nnet > 4) die("bad net");
         for (int k = 0; k < r->nnet; ++k) if (fscanf(f, "%d %d", &r->ns[k], &r->nd[k]) != 2) die("bad change");
         if (fscanf(f, "%d", &nw) != 1) die("bad where");

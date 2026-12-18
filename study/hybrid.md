@@ -84,6 +84,22 @@ Implemented in the same code (env HYBRID_GROWTH, HYBRID_DIVIDE; `run_hybrid.run(
     division. Variance errors are within 2.4 standard errors.
 - **Cost on BCR:** +10% wall time. The 70 bound windows per trajectory rebuild every non-first-order bound.
 
+## The model IR v2 (W3, 2026-12-18)
+
+hybrid.c also reads the `ssair 1` text of compiler/ir.py (`to_text`); the supervisor's rssa_cpu (θ = 0) and
+hybrid_cpu (θ = 100) use it for every model that is not plain mass action at one time (plain models keep the
+old format, and their runs are unchanged: same events, moments equal to 1e-15, as from run to run).
+- Compartments: constant, exponential or linear volume; division at a volume with binomial partition, or
+  kept (replicated) species. Mass action of any order with volume and parameter scales.
+- Rate laws as stack programs (rational, general, time-dependent). Their RSSA bounds come from **interval
+  arithmetic** over the species' fluctuation intervals, the window's volume range and, for laws that read t,
+  the window's time range (windows ≤ T/100), so thinning stays exact without any closed-form bound. The same
+  evaluator is in Python (compiler/ir.py `run_interval`) for ir_ref.
+- Time events (window boundaries), state events (after every slow event and window end), observables, and an
+  output grid: moments at every grid time from one ensemble.
+- Checks ([w3_check.py](w3_check.py)): every feature against an exact reference (CME, Poisson closed forms) or
+  ir_ref; the SBML Test Suite's stochastic cases on their full grids ([w3_suite.py](w3_suite.py)).
+
 ## For the hardware
 
 A Design B lane plus a hybrid needs a **CLE unit** next to the lane: about 11 fast reactions with a Gaussian source for

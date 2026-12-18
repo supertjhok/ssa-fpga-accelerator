@@ -15,11 +15,11 @@ OpenMP and read the same model files as the rest of the repository.
 | Tool | What it does |
 |---|---|
 | [netstat.c](netstat.c), [run_netstat.py](run_netstat.py) | Exact RSSA, with fluctuation intervals optionally **shared by K trajectories** that advance round-robin, one candidate each, as lane slots would (K = 1 is plain RSSA). It counts acceptance, quick acceptance, interval exits, bound recomputations, the propensity updates a direct method would make, per-reaction firings, and, at sample times, the CGP tau-leap step (expected events per leap) and the copy-number profile. |
-| [hybrid.c](hybrid.c), [run_hybrid.py](run_hybrid.py) | HRSSA-style hybrid: exact RSSA for slow reactions and the CLE (or ODE) for fast ones, adaptive partition; also growing and dividing volumes. With θ = 0 it is exact RSSA. See [hybrid.md](hybrid.md). |
+| [hybrid.c](hybrid.c), [run_hybrid.py](run_hybrid.py) | HRSSA-style hybrid: exact RSSA for slow reactions and the CLE (or ODE) for fast ones, adaptive partition. With θ = 0 it is exact RSSA. Since W3 (2026-12-18) it also reads the model IR v2 (`ssair 1`, compiler/ir.py `to_text`): volume laws and division, laws of any order, rational and time-dependent laws (RSSA bounds by interval arithmetic), time and state events, observables and an output grid; the supervisor's rssa_cpu and hybrid_cpu. See [hybrid.md](hybrid.md); checks: [w3_check.py](w3_check.py), [w3_suite.py](w3_suite.py). |
 | [spatial.py](spatial.py), [spatial_os.c](spatial_os.c) | Compartment and voxel networks from any model; an operator-splitting RDME simulator. See [spatial.md](spatial.md). |
 | [tauleap.c](tauleap.c), [run_tauleap.py](run_tauleap.py) | Adaptive explicit tau-leaping (Cao, Gillespie, Petzold 2006): critical reactions, exact-step fallback, retry on negative counts. Adds an optional stiffness cap `τ ≤ STAB/λ`, where λ is the largest per-molecule consumption rate. Reports means and variances at T, steps, firings per step and Poisson draws. |
 
-Build: `gcc -O2 -fopenmp -o study/netstat.exe study/netstat.c -lm` (and the same for `tauleap`).
+Build: `gcc -O2 -fopenmp -o study/netstat.exe study/netstat.c -lm` (and the same for `tauleap`, `hybrid`, `spatial_os`; gcc from MSYS2 mingw64, `ssafpga config`).
 Run: `python study/run_netstat.py MODEL T [--K 16] [--E 20] [--delta 0.1] [--wmin 4]` and
 `python study/run_tauleap.py MODEL T EPS [--stab 0.02] [--n 20000]`. Results go to `study/results/`.
 

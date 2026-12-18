@@ -12,6 +12,8 @@
 #      makes one copy of it per thread for end time T (T may be null)
 #   {"op": "run", "net": PATH, "method": M, "T": t, "n": k, "seed": s, "batches": B, "threads": h,
 #    "deadline_s": d (or null)}
+#    optional "times": [t1, ..., T] (an output grid): the moments are then of the state at every grid
+#    time, grid-time major (values g * species + i), from saveat
 #      -> {"ok": true, "n": k, "mom_b": [{n, mean, M2, M3, M4} per batch], "sim_wall_s": ...}
 #         trajectory i (1-based) goes to batch (i - 1) mod B; at most h tasks run (h <= julia's threads);
 #         past the deadline no new trajectory starts and the reply is {"ok": false, "timeout": true}.
@@ -58,7 +60,9 @@ function run(req)
     h = clamp(Int(req.threads), 1, Threads.nthreads())
     stop = req.deadline_s === nothing ? Inf : time() + Float64(req.deadline_s)
     ns = length(ps[1].prob.u0)
-    X = zeros(Float64, ns, n)
+    grid = hasproperty(req, :times) && req.times !== nothing ? Float64.(collect(req.times)) : Float64[]
+    G = max(length(grid), 1)
+    X = zeros(Float64, ns * G, n)
     next = Threads.Atomic{Int}(1)
     late = Threads.Atomic{Bool}(false)
     t = @elapsed begin
@@ -70,8 +74,17 @@ function run(req)
                         late[] = true
                         break
                     end
-                    sol = solve(p, SSAStepper(); rng = Xoshiro(hash((seed, i))))
-                    X[:, i] .= sol.u[end]
+                    if isempty(grid)
+                        sol = solve(p, SSAStepper(); rng = Xoshiro(hash((seed, i))))
+                        X[:, i] .= sol.u[end]
+                    else
+                        sol = solve(p, SSAStepper(); rng = Xoshiro(hash((seed, i))), saveat = grid)
+                        for (g, tg) in enumerate(grid)
+                            q = findfirst(tt -> abs(tt - tg) <= 1e-12 * max(1.0, abs(tg)), sol.t)
+                            q === nothing && error("no saved state at t = $tg")
+                            X[(g - 1) * ns + 1:g * ns, i] .= sol.u[q]
+                        end
+                    end
                 end
             end
         end

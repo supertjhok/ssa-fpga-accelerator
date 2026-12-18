@@ -25,25 +25,25 @@ Fixed by the user. Nothing in this list is optional, and every status review lis
 | R8 | Approximate methods chosen automatically under an accuracy limit, checked against exact runs | 2026-12-15 |
 | R9 | Mass action of order 3 and up | model_interface §4 |
 
-## 2. Status by layer (updated 2026-12-18, after W2)
+## 2. Status by layer (updated 2026-12-18, after W3 core)
 
 ✔ built; ◐ prototype or partial; ✘ not built; – not applicable.
 
-The CPU column has two parts. **ref**: ir_ref, the exact IR reference engine (ssafpga/ir_engine.py,
-Python, about 1e6 events/s per process at constant volume, 2–3e5 with growth), which makes every
-feature it covers run through the supervisor. **fast**: the C/Julia engines (W3).
+CPU engines: **rssa/hybrid** = study/hybrid.c (rssa_cpu exact, hybrid_cpu approximate), which reads the
+model IR since W3; **jump** = jump_cpu (JumpProcesses); **tau** = tauleap_cpu; **ref** = ir_ref (Python, the
+reference and last resort).
 
 | # | Importer (SBML/.net → IR) | Supervisor | CPU engines | GPU (dm_gpu) | Board lanes / ARM |
 |---|---|---|---|---|---|
 | R1 | ✔ | ✔ | ✔ all | ✔ | ✔ |
-| R2 growth, division | ✔ IR v2: volume laws, division events (binomial), V scales | ✔ routed by capability | ref ✔ exponential and linear volume, binomial division (exact thinning); fast ◐ hybrid.c has both, not wired | ✘ | ✘ |
-| R3 rational laws | ✔ stack programs | ✔ routed | ref ✔ (programs that read a *varying* volume ✘: no exact bound yet); fast ✘ | ✘ | ✘ (propensity programs) |
-| R4 time events, forcing | ✔ time events, parameter scales, time-dependent programs | ✔ routed | ref ✔ time events; continuous forcing (time-dependent laws) ✘ in every engine; fast ✘ | ✘ | ✘ (pause/resume) |
-| R5 state events, rules | ◐ state events, assignment rules (observables); rate rules on species listed unsupported | ✔ routed | ref ✔ state events on counts and parameters, observables; fast ✘ | ✘ | ✘ |
+| R2 growth, division | ✔ IR v2: volume laws, division events (binomial or kept species), V scales | ✔ routed by capability | rssa/hybrid ✔ exponential and linear volume, division with kept (replicated) species; ref ✔; jump ✘; tau ✘ | ✘ | ✘ |
+| R3 rational laws | ✔ stack programs | ✔ routed | rssa/hybrid ✔ (exact bounds by interval arithmetic, also for laws that read a growing volume); ref ✔; jump ✘; tau ✘ | ✘ | ✘ (propensity programs) |
+| R4 time events, forcing | ✔ time events, parameter scales, time-dependent programs | ✔ routed | rssa/hybrid ✔ time events and continuous forcing (time windows ≤ T/100); ref ✔; jump ✘; tau ✘ | ✘ | ✘ (pause/resume) |
+| R5 state events, rules | ◐ state events, assignment rules (observables); rate rules ✘ (species, and parameters used as clocks: SBML suite cases 40–100); random draws in event assignments (SBML distrib) ✘ | ✔ routed | rssa/hybrid ✔ state events (checked after every event and window end), observables; ref ✔; jump ✘; tau ✘ | ✘ | ✘ |
 | R6 space | ◐ compartments | ◐ lattices (split_cpu) | ◐ operator splitting | ✘ | ✘ |
-| R7 output grid | ✔ observables | ✔ moments per grid time, bias check per grid time | ref ✔; fast ✘ (moments at T only) | ✘ | ✘ (one record per trajectory) |
-| R8 approximations | – | ✔ plan + bias check | ✔ hybrid, tau-leap | ✘ (exact only) | ✘ (exact only) |
-| R9 order ≥ 3 | ✔ | ✔ routed | ref ✔, jump_cpu ✔; rssa/hybrid/tauleap ✘ (C(x,k) for k ≤ 2 only: routed away) | ✔ (≤ 2 distinct reactants) | ✘ |
+| R7 output grid | ✔ observables | ✔ moments per grid time, bias check per grid time | rssa/hybrid ✔, jump ✔ (saveat), ref ✔; tau ✘; lane_c ✘ (moves with W5) | ✘ | ✘ (one record per trajectory) |
+| R8 approximations | – | ✔ plan + bias check | ✔ hybrid (now with every IR feature), tau-leap (plain models only) | ✘ (exact only) | ✘ (exact only) |
+| R9 order ≥ 3 | ✔ | ✔ routed | rssa/hybrid ✔ any order; jump ✔; ref ✔; tau refuses (C(x, k) for k ≤ 2) | ✔ (≤ 2 distinct reactants) | ✘ |
 
 Also built: one ensemble across devices with merged moments; learned rates and power; 10G board
 path; MFK pre-run; bias check; three board images (lanes ≤ 32 reactions × 16 species).
@@ -56,7 +56,7 @@ Each phase ends with a check. Effort figures are estimates.
 |---|---|---|---|---|---|
 | **W1. Model IR v2 and importer** | IR gains: compartments with volume law V(t) (constant, exponential, linear, piecewise), division (period or V threshold, binomial); rational propensities as polynomial ratios in counts; time events and piecewise-constant parameters; observables. Importer maps SBML compartments, rate laws, time events and rules onto it; anything still unsupported is named, not dropped. | R2–R5, R7 inputs | – | SBML Test Suite stochastic cases for the covered features; COPASI on the same files; existing models compile to identical tables. | 3–4 days |
 | **W2. Supervisor v2** | Problem carries the IR v2 fields and an output grid. Results are moments per grid time (and optional histograms). Engines declare capabilities; the planner only uses engines that cover the model. Bias check per grid time. Provenance records which features ran where. | R7, R2–R5 routing | W1 | Existing E-results reproduce at one grid point; a model with an unsupported feature on one engine is routed around it, not failed. | 2–3 days |
-| **W3. CPU engines** | hybrid.c (rssa_cpu, hybrid_cpu): wire growth and division, add the output grid, rational propensities, time events. jump_cpu: the same through JumpProcesses (variable-rate jumps, callbacks). tauleap_cpu: grid and rational laws. lane_c stays the board's bit-exact copy (moves with W5). Found in W2: C(x, k) for k ≥ 3 in hybrid.c, tauleap.c, spatial_os.c; per-species partition rules at division (replicated genes); continuous forcing (time-dependent laws) and programs that read a varying volume, in ir_ref first (bounds over a window), then here. Each fast engine is checked against ir_ref. | R2–R5, R7 on CPU | W1, W2 | Growth: Poisson birth–death and the thinning reference (as in study/hybrid.md); division: binomial partition theory; rational laws: SBML Test Suite and closed-form telegraph/Hill cases; grid: time courses match exact references. | 4–5 days |
+| **W3. CPU engines** | hybrid.c (rssa_cpu, hybrid_cpu): wire growth and division, add the output grid, rational propensities, time events. jump_cpu: the same through JumpProcesses (variable-rate jumps, callbacks). tauleap_cpu: grid and rational laws. lane_c stays the board's bit-exact copy (moves with W5). Found in W2: C(x, k) for k ≥ 3 in hybrid.c, tauleap.c, spatial_os.c; per-species partition rules at division (replicated genes); continuous forcing (time-dependent laws) and programs that read a varying volume, in ir_ref first (bounds over a window), then here. Each fast engine is checked against ir_ref. **Done 2026-12-18 for hybrid.c and ir_ref (see log); open: jump_cpu on the IR, tauleap_cpu, SBML distrib and parameter rate rules.** | R2–R5, R7 on CPU | W1, W2 | Growth: Poisson birth–death and the thinning reference (as in study/hybrid.md); division: binomial partition theory; rational laws: SBML Test Suite and closed-form telegraph/Hill cases; grid: time courses match exact references. | 4–5 days |
 | **W4. GPU engine** | dm_gpu: output grid, rational propensities, growth (exact thinning or windowed), division, time events. | R2–R4, R7 on GPU | W3 (its checks are the reference) | Same checks as W3 against rssa_cpu; rate within 2× of today's on mass-action models. | 4–6 days |
 | **W5. Board tier 1** (supervisor_scope §5 tier 1) | Output-grid records; per-slot pause/resume for breakpoints; per-(compartment, order) volume scale registers; division and events on the ARM; propensity programs for rational laws (cost measured first, model_interface §8). lane_c and XSIM kept bit-exact. Rebuild the three images. | R2–R4, R7 on the board | W3 | Time courses and growth-with-division match hybrid.c's exact mode; bit-exact against lane_c; lane count per image reported. | 2–3 weeks |
 | **W6. Approximations on GPU/board** | Tau-leap and splitting on the GPU (supervisor_scope S4); binomial/Poisson sampler and voxel-slot image on the board (S3). | R6, R8 off the CPU | W4, W5 | Beats the CPU on the same harness at the same accuracy. | later |
@@ -80,6 +80,30 @@ above) or waits for W5. The showcase example in either case needs W1–W3 (growt
 through the supervisor).
 
 ## 5. Log
+
+- 2026-12-18: **W3 core done; W3 not finished** (open items below). study/hybrid.c reads the model IR
+  (`ssair 1`, compiler/ir.py `to_text`): compartments with constant, exponential or linear volume, division
+  with binomial or kept (replicated) species, mass action of any order with volume and parameter scales,
+  rate laws as stack programs whose RSSA bounds come from interval arithmetic over the species' intervals
+  and the window's volume and time ranges (exact for rational laws, continuous forcing and laws that read a
+  growing volume), time and state events, observables and an output grid. rssa_cpu and hybrid_cpu use it
+  for every model that is not plain at one time; plain models keep the old format and are unchanged (same
+  event counts; moments equal to 1e-15, as from run to run). ir_ref gained the same interval bounds
+  (time-dependent laws, laws reading a growing volume) and kept species. jump_cpu records an output grid
+  (saveat). tauleap.c and spatial_os.c refuse stoichiometry > 2 instead of computing it wrongly.
+  Checks: study/w3_check.py (each feature on rssa_cpu and hybrid_cpu against the CME, Poisson closed
+  forms or ir_ref; 28/28 pass, 14 cases x 2 engines, incl. Vilar with growth, division and kept genes against ir_ref, and a large-count case that runs the hybrid's CLE part; results in study/w3_check.jsonl); through the supervisor, a growing, dividing Hill model is routed to rssa_cpu (exact) or hybrid_cpu with an exact check, whose per-time bias check measured 0.047/0.070/0.062 SD on the mean at t = 2/6/10 (PASS at 0.1); study/w3_suite.py: the SBML Test Suite stochastic
+  cases 1–39 on rssa_cpu on their whole published grids (50 times, one ensemble each, n = 10,000): 39/39
+  pass, incl. time events (28, 29, 32), a state event (33), negative-terms laws (34–36) and an observable
+  (19). The suite's own variance test (normal theory) fails case 3 near extinction (as the stored E6b run
+  did on the old path); the decision uses the fourth-moment standard error, reported beside it. jump_cpu's
+  grid matches the CME (DSMTS 001, 003: max |Z| 1.3, |Y| 2.3). Found: the hybrid's Euler–Maruyama error
+  with growth is about 0.06 SD on the mean at its default steps (0.01–0.04 at constant volume), shrinking
+  with the step; the supervisor's bias prior for hybrid_cpu (0.03) is optimistic for growing models (the
+  bias check measures it on every run). **Open in W3:** jump_cpu on the IR (VariableRateJumps with bounds,
+  callbacks for division and events); tauleap_cpu grid and programs; SBML suite cases 40–100 need
+  parameter rate rules (clocks) and random draws in event assignments (SBML distrib), both new IR features;
+  COPASI comparisons not run (COPASI is not installed: the suite's published results served instead).
 
 - 2026-12-18: **W2 done.** `engines.Problem` carries the IR (`ir`, `features`, `plain`, `values`) and
   an output grid `times` (default (T,)); every engine declares `supports` (IR feature names) and
