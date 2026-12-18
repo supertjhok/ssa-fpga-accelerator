@@ -1,6 +1,6 @@
 # Project plan (2026-12-14): stochastic chemical kinetics on the ZC706
 
-The original planning note, kept as written when the project started; status lines are out of date (see the stage READMEs).
+The original planning note, kept as written when the project started; status lines are out of date. The current plan is [work_plan.md](work_plan.md).
 
 Goal: accelerate stochastic simulation of chemical reaction networks (Gillespie's SSA and its
 exact and approximate variants) on the same Xilinx ZC706 board that runs the FDFD_PE vector EM

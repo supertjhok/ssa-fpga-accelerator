@@ -257,6 +257,9 @@ it is not needed to start.
 
 ## 6. Plan
 
+> **Superseded (2026-12-18):** the order of work and its status are now in [work_plan.md](work_plan.md); this section keeps the design reasoning only.
+
+
 | Phase | Work | Pass condition |
 |---|---|---|
 | **S0. Supervisor on existing engines** (no RTL) | `ssafpga.supervise`: analysis (§2.2), cost tables seeded from stage 0/3 and the study, plan scoring, trajectory splitting with disjoint streams and merge, provenance. Engines: lane C copy (CPU), netstat RSSA, hybrid, tau-leap, spatial_os, MFK (CPU/ARM), CUDA direct method (GPU), board Design A via `run_board`. Energy: RAPL, NVML, UCD (plus a 12 V meter, §7). | On the benchmark set, the chosen plan is never worse than the best single engine for the user's weighting by more than the cost model's error; merged ensembles match single-engine ensembles statistically. |

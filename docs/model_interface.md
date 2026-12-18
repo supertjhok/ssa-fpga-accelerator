@@ -243,6 +243,9 @@ See stage2/README.md "Size set".
 
 ## 9. Suggested order of work
 
+> **Superseded (2026-12-18):** the order of work and its status are now in [work_plan.md](work_plan.md); this section keeps the design reasoning only.
+
+
 1. **SBML importer to today's model IR** (done 2026-12-15, [compiler/](../compiler)) (mass-action only at first, everything else classified
    and reported). Check: export the existing benchmark models to SBML via BioNetGen or COPASI,
    import them, and require identical compiled tables; run COPASI on the same files for the

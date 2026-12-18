@@ -104,6 +104,7 @@ print(ens.table())
 | [docs/command_reference.md](docs/command_reference.md) | Every command, script and build flow, with options; environment variables |
 | [docs/python_api.md](docs/python_api.md) | The `ssafpga` Python API |
 | [docs/examples.md](docs/examples.md) | Worked runs with their output, from model inspection to the board |
+| [docs/work_plan.md](docs/work_plan.md) | **The work plan**: required model scope, status by layer, phases W1–W8 and their checks |
 | [docs/supervisor_scope.md](docs/supervisor_scope.md) | Scope of a CPU-side supervisor that plans method and engine (FPGA, CPU, GPU) per model and preference, and the FPGA changes the new methods need |
 
 ## Requirements
