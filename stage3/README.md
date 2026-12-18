@@ -213,12 +213,48 @@ only to load the image and start the ARM program once per board session.
 Build (each in its own directory; see the command reference for `SSA_VETH` and `SSA_FDFD_ZC706`):
 
     vivado -mode batch -source ../../synth/build_image.tcl -tclargs L 2 1 M
-    sh stage3/synth/run_net_builds.sh img_10x16x16_net:10:16 img_9x16x16_net:9:16 img_5x32x16_net:5:32 img_7x24x16_net:7:24
+    sh stage3/synth/run_net_builds.sh img_9x16x16_net:9:16 img_7x24x16_net:7:24 img_5x32x16_net:5:32
 
 Run:
 
-    python stage3/net_check.py --image stage3/build/img_10x16x16_net --size 16 16 --lanes 10 \
+    python stage3/net_check.py --image stage3/build/img_9x16x16_net --size 16 16 --lanes 9 \
         --refill 2000 stage0/models/vilar_oscillator.net:50 ...
+
+## Timeline mode on the board (W5, 2026-12-18)
+
+The lanes now run output grids, growth (volume windows), division and time events
+([../docs/board_tier1.md](../docs/board_tier1.md), [../stage2/README.md](../stage2/README.md)). The
+ARM job server ([arm/ssajob.c](arm/ssajob.c), version 2) gains op 10, the timeline drain: GRID and
+FINAL records go into moments per grid time and species (a trajectory's records share a jackknife
+batch); each PAUSE record gets the window's actions (binomial halving by popcounts, event
+assignments; [../include/ssa_w5.h](../include/ssa_w5.h), the same code as the C copy's) on its
+counts, with the slot's own division stream, and then RESUME with the new counts. Moments larger than
+the mailbox's 20 KB moment area go to its program area (192 KB), free once the program is in DDR.
+The supervisor's board engine runs timeline problems over 10G only.
+
+**Images** (rebuilt with the W5 lanes; the pre-W5 bitstreams are kept in each `pre_w5/`):
+
+| Image | Lanes | WNS | LUT | Slices | BRAM | DSP | Vectorless power |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `img_9x16x16_net` | 9 (was 10) | +0.086 ns | 193.2 k (88 %) | 54.3 k (99.4 %) | 377 | 477 | 13.8 W |
+| `img_7x24x16_net` | 7 | +0.079 ns | 201.7 k (92 %) | 54.5 k (99.8 %) | 339 | 483 | 14.4 W |
+| `img_5x32x16_net` | 5 | +0.038 ns | 180.2 k (82 %) | 52.0 k (95 %) | 285 | 425 | 12.9 W |
+
+The 10 × 16×16 build failed in placement (236 k LUT before optimisation, 108 %). The JTAG-only
+images (`img_10x16x16` etc.) are pre-W5 (ID 0x55A0_0003) and do not match the new register map.
+
+**Checks on the board** ([net_tl_check.py](net_tl_check.py), all three images, the four timeline
+cases of stage1/tests/test_tl_bitexact.py): **4/4 on each image**.
+- Copy jobs, 2 lanes, one trajectory per slot: every record (grid, pause, final) equals the C copy's,
+  with 512 division pauses and 256 dose pauses answered by the ARM.
+- Moment jobs, every lane, refill 200: moments per grid time equal the C copy's to 2 × 10⁻¹³ relative,
+  with equal event counts (9 × 16×16: 2,376 trajectories, 9,504 division pauses, 1.25 M events).
+- The ARM drains 1.6–2.2 M timeline records/s (pauses included).
+- Old mode on the new 5 × 32×16 image (net_check.py, Vilar T=10 × 5, refill 2,000): exact,
+  9.8 × 10⁸ events/s, as before.
+- Through the supervisor (study/w3_check.py `--engines board --ref rssa_cpu`, 20,000 trajectories
+  per case): 6/6 statistically equal to hybrid.c's exact mode (max|Z| ≤ 2.31), e.g. Vilar with growth,
+  division and kept genes in 1.3 s.
 
 ## Traps found on the board
 

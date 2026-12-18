@@ -30,7 +30,7 @@ raises an error that names them.
 | `reactions` | `list[Reaction]` | lane channels |
 | `n_species`, `n_reactions`, `max_order` | `int` | |
 | `lane_size` | `(M, N)` or `None` | smallest board lane that holds the model |
-| `image` | `str` or `None` | its image, e.g. `"img_10x16x16"` |
+| `image` | `str` or `None` | its image, e.g. `"img_9x16x16_net"` |
 | `network` | `bngnet.Network` | the underlying network (stage 0) |
 | `path` | `Path` | the file it came from |
 
@@ -185,7 +185,7 @@ The supervisor's board engine uses this path whenever a 10G image exists for the
 from ssafpga import Model, simulate, trajectories, check_rtl
 
 m = Model.load("stage0/models/vilar_oscillator.net")
-print(m, m.image)                               # Model('vilar_oscillator': 9 species, 16 reactions) img_10x16x16
+print(m, m.image)                               # Model('vilar_oscillator': 9 species, 16 reactions) img_9x16x16_net
 
 ens = simulate(m, T=50, n=10000, threads=8)
 print(ens.table())

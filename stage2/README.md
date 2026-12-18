@@ -14,6 +14,8 @@ BRAM and clock figures.
 | [tb/tb_lane_a.sv](tb/tb_lane_a.sv) | Loads the slots, runs until all reach T, dumps each slot in the C copy's `traj` format |
 | [sim.py](sim.py) | XSIM run + `stage1/c/lane_a.exe` on the same trajectories; every field of every slot must match |
 | [synth_ooc.tcl](synth_ooc.tcl) | Out-of-context synthesis, placement and routing; utilisation, timing and power reports |
+| [sim_tl.py](sim_tl.py) | Timeline mode (W5) through the top: every record of every slot against the C copy, pauses answered as the ARM does |
+| [rtl/rat_unit.sv](rtl/rat_unit.sv), [synth_rat.tcl](synth_rat.tcl) | R3 cost study: one rational propensity unit (Hill n ≤ 4, Michaelis–Menten), out of context |
 
 Run: `python stage2/sim.py MODEL.net T`. Synthesis: generate the package into a build directory, then
 `vivado -mode batch -source ../../synth_ooc.tcl -tclargs 5.0 impl` from there.
@@ -271,6 +273,44 @@ The register-bus drain and batch mode were rerun with the DMA in the RTL (DMA di
 initialising the simulation (`XSIM 43-3915`, empty crash log). The testbench now prints `FATAL:`
 and calls `$finish`. Variables declared inside the case item for op D also made the loop misbehave
 (it never saw the ring advance); they are now declared at the top of the process.
+
+## Timeline mode (W5, 2026-12-18)
+
+Growth, division, time events, parameter steps and an output grid run on the lanes; the design is
+[../docs/board_tier1.md](../docs/board_tier1.md). What a slot does: besides its event clock, it keeps
+a grid clock (next grid time g, index k), a window (index w, its end nb) and a paused bit. A step
+that would cross the earliest of nb, g and T instead stops there (ties: window, then grid, then T),
+discards the attempt's two random draws (as the specification does) and:
+- at a grid time, writes a GRID record (counts, t, statistics so far) and steps g;
+- at a window end, moves to the next window (or wraps), whose constants the reactions read from a
+  per-reaction block RAM of 512 windows; a window marked `pause` first writes a PAUSE record and
+  stops the slot until the ARM sends RESUME (with new counts: the division or event it ran);
+- at T, writes the FINAL record and refills or finishes, as before.
+
+Window constants come from the compiler ([../ssafpga/lane_w5.py](../ssafpga/lane_w5.py)): volume
+windows of at most ε = 1 % volume change with the window-average factor per reaction order, time
+events and parameter steps as window boundaries, the grid's times snapped to them.
+
+Registers: STG_W, STG_DL/DH, STG_WF, STG_GL/GH, STG_DGL/DGH, STG_GN, STG_WRAP (0x033–0x03C); ops
+RESUME 8 (allowed while running), SET_WIN 9, SET_GRID 10; SET_MODE bit 1; RSP 0x03F; record word 0
+gains the kind (10:9) and k (31:16); `ID` is now 0x55A0_0004. host.py: `load_timeline`,
+`decode_tl_record`, `tl_drain` (tb op E), `arm_tl_drain` (the job server's op 10).
+
+| Check (XSIM, against the C copy) | Result |
+|---|---|
+| sim_tl.py, 16 × 16, 4 lanes (grid; 6 windows of a stepped birth rate; growth with division every 4 windows, wrap; two doses), refill 32, DMA | PASS: 6,960 records bit-exact (864 + 1,440 + 1,536 + 960 grid, 576 pauses), 92,598 events |
+| sim.py dimerisation, per-model lane (old mode) | PASS 64/64 |
+| sim.py Vilar, configurable 16 × 16 (old mode, constants from the window table) | PASS 64/64, 2.0 M events |
+| sim_top.py Vilar + dimerisation, refill 40, DMA (old mode) | PASS |
+
+Cost (out of context, 16 × 16 configurable lane, 200 MHz): 19.6 k LUT (+1.6 k, +9 %), 25.5 BRAM
+tiles (+6: the window tables), 53 DSP (unchanged), WNS +0.36 ns (was +0.42).
+
+**R3 cost study** (docs/board_tier1.md §6): [rtl/rat_unit.sv](rtl/rat_unit.sv) computes
+c·xⁿ/(Kⁿ + xⁿ), n = 1..4 (n = 1: Michaelis–Menten), one result per clock in the lane's formats
+(24-bit significands, the segmented-polynomial reciprocal), 34 cycles. XSIM against double
+precision over 400 cases: max relative error 2.0 × 10⁻⁷. Out of context: 951 LUT, 970 FF, 14 DSP,
+2 BRAM tiles, 272 MHz. It is not yet in the lane: it has no stage-1 specification or C copy.
 
 ## Next
 

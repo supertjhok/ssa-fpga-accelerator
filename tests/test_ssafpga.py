@@ -21,7 +21,7 @@ need_tests = pytest.mark.skipif(not (TESTS / "exact.json").exists(), reason="run
 def test_model_info():
     m = Model.load(VILAR)
     assert (m.n_species, m.n_reactions, m.max_order) == (9, 16, 2)
-    assert m.lane_size == (16, 16) and m.image == "img_10x16x16"
+    assert m.lane_size == (16, 16) and m.image == "img_9x16x16_net"
     assert Model.load(CHAIN).lane_size == (32, 16)
     assert set(IMAGES) == {(16, 16), (24, 16), (32, 16)}
     r = m.reactions[0]
@@ -61,7 +61,7 @@ def test_trajectories_agree_with_moments():
 @need_exe
 def test_cli(capsys, tmp_path):
     assert main(["info", str(VILAR)]) == 0
-    assert "img_10x16x16" in capsys.readouterr().out
+    assert "img_9x16x16_net" in capsys.readouterr().out
     assert main(["simulate", str(VILAR), "5", "-n", "64", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["trajectories"] == 64
     assert main(["simulate", str(VILAR), "5", "-n", "8", "--traj", str(tmp_path / "t.csv")]) == 0

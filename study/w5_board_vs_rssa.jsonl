@@ -1,0 +1,14 @@
+{"case": "growth (exponential), Poisson", "engine": "board", "ref": "rssa_cpu", "n": 20000, "times": [1.0, 2.0, 3.0], "zmax": 0.2921855556986377, "ymax": 1.3750319443840915, "bias_sd": 0.0029074015028495545, "pass_": true, "known": null, "wall_s": 0.12955089984461665}
+{"case": "growth + division (binomial), Poisson", "engine": "board", "ref": "rssa_cpu", "n": 20000, "times": [1.0, 2.0, 3.0, 4.0], "zmax": 1.2922713196016513, "ymax": 0.4990296241679573, "bias_sd": 0.012915358117300385, "pass_": true, "known": null, "wall_s": 0.11389790009707212}
+{"case": "linear volume law, Poisson", "engine": "board", "ref": "rssa_cpu", "n": 20000, "times": [1.0, 2.0, 4.0], "zmax": 0.7481450300631616, "ymax": 1.7777046208197191, "bias_sd": 0.007495550986707641, "pass_": true, "known": null, "wall_s": 0.06249649985693395}
+{"case": "rational law (Hill repression), CME", "engine": "board", "skipped": "does not run rational"}
+{"case": "Michaelis-Menten degradation, CME", "engine": "board", "skipped": "does not run rational"}
+{"case": "mass action of order 3, CME", "engine": "board", "skipped": "does not run order3"}
+{"case": "time-dependent law (sinusoidal forcing), Poisson", "engine": "board", "skipped": "does not run time_dependent"}
+{"case": "time event on a parameter, Poisson", "engine": "board", "ref": "rssa_cpu", "n": 20000, "times": [1.0, 2.0, 3.0, 6.0], "zmax": 1.6662769287111474, "ymax": 2.1455225917453955, "bias_sd": 0.01669331382829042, "pass_": true, "known": null, "wall_s": 0.05844920012168586}
+{"case": "time event on a species (bolus)", "engine": "board", "ref": "rssa_cpu", "n": 20000, "times": [2.0, 3.0, 4.0, 8.0], "zmax": 0.9624877235112294, "ymax": 0.745232360844838, "bias_sd": 0.00960246819905083, "pass_": true, "known": null, "wall_s": 0.08656190009787679}
+{"case": "state event (threshold)", "engine": "board", "skipped": "does not run state_event"}
+{"case": "rational law reading a growing volume, division", "engine": "board", "skipped": "does not run rational"}
+{"case": "Vilar oscillator, growth + division, genes kept", "engine": "board", "ref": "rssa_cpu", "n": 20000, "times": [5.0, 15.0, 30.0], "zmax": 2.309895606797073, "ymax": 2.2734767606817963, "bias_sd": 0.02289686823783569, "pass_": true, "known": null, "wall_s": 1.3300093000289053}
+{"case": "large counts: Hill, growth + division (hybrid's CLE part)", "engine": "board", "skipped": "does not run rational"}
+{"case": "observable on a grid (dimerisation), ir_ref", "engine": "board", "skipped": "does not run observables"}

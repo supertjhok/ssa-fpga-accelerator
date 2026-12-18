@@ -25,7 +25,7 @@ Fixed by the user. Nothing in this list is optional, and every status review lis
 | R8 | Approximate methods chosen automatically under an accuracy limit, checked against exact runs | 2026-12-15 |
 | R9 | Mass action of order 3 and up | model_interface §4 |
 
-## 2. Status by layer (updated 2026-12-18, W4 done)
+## 2. Status by layer (updated 2026-12-18, W5 done)
 
 ✔ built; ◐ prototype or partial; ✘ not built; – not applicable.
 
@@ -36,17 +36,19 @@ model IR since W3; **jump** = jump_cpu (JumpProcesses, ssafpga/jump_ir.jl on the
 | # | Importer (SBML/.net → IR) | Supervisor | CPU engines | GPU (dm_gpu) | Board lanes / ARM |
 |---|---|---|---|---|---|
 | R1 | ✔ | ✔ | ✔ all | ✔ | ✔ |
-| R2 growth, division | ✔ IR v2: volume laws, division events (binomial or kept species), V scales | ✔ routed by capability | rssa/hybrid ✔ exponential and linear volume, division with kept (replicated) species; tau ✔ (leaps lag a target that grows with V: ~0.7 SD at eps 0.03, 0.25 at 0.01, measured by the bias check); jump ✔ (not: volume laws given as programs, events that assign a compartment); ref ✔ | ✔ exponential and linear volume, division with kept species (W4: ssa_ir.cu, exact thinning) | ✘ |
-| R3 rational laws | ✔ stack programs | ✔ routed | rssa/hybrid ✔ (exact bounds by interval arithmetic, also for laws that read a growing volume); jump ✔ (bounded variable-rate jumps from the same intervals); tau ✔ (finite-difference elasticities for Cao's step); ref ✔ | ✔ (exact bounds by interval arithmetic) | ✘ (propensity programs) |
-| R4 time events, forcing | ✔ time events, parameter scales, time-dependent programs | ✔ routed | rssa/hybrid ✔ time events and continuous forcing (time windows ≤ T/100); jump ✔; tau ✔ (exact steps thinned over the step, leaps at the midpoint); ref ✔ | ✔ | ✘ (pause/resume) |
+| R2 growth, division | ✔ IR v2: volume laws, division events (binomial or kept species), V scales | ✔ routed by capability | rssa/hybrid ✔ exponential and linear volume, division with kept (replicated) species; lane_c ✔ (W5, the board's bit-exact copy); tau ✔ (leaps lag a target that grows with V: ~0.7 SD at eps 0.03, 0.25 at 0.01, measured by the bias check); jump ✔ (not: volume laws given as programs, events that assign a compartment); ref ✔ | ✔ exponential and linear volume, division with kept species (W4: ssa_ir.cu, exact thinning) | ✔ exponential and linear volume as windows of ≤ 1 % volume change (window-average constants per reaction order, error ~10⁻⁴), division with kept species (binomial on the ARM); bit-exact with lane_c; not: volume laws given as programs (W5) |
+| R3 rational laws | ✔ stack programs | ✔ routed | rssa/hybrid ✔ (exact bounds by interval arithmetic, also for laws that read a growing volume); jump ✔ (bounded variable-rate jumps from the same intervals); tau ✔ (finite-difference elasticities for Cao's step); ref ✔ | ✔ (exact bounds by interval arithmetic) | ✘ — cost measured (W5): one Hill/Michaelis–Menten unit (n ≤ 4) is 951 LUT, 14 DSP, 2 BRAM at 272 MHz, about one reaction slot's LUTs; not in the lane (decision below) |
+| R4 time events, forcing | ✔ time events, parameter scales, time-dependent programs | ✔ routed | rssa/hybrid ✔ time events and continuous forcing (time windows ≤ T/100); jump ✔; tau ✔ (exact steps thinned over the step, leaps at the midpoint); ref ✔ | ✔ | ◐ time events (species assignments run on the ARM: arithmetic, comparisons, piecewise; parameter changes as windows), parameter steps (W5); continuous forcing ✘ |
 | R5 state events, rules | ◐ state events (incl. triggers on t or a varying V, found by exact crossing search), cascades, assignment rules (observables), parameters with a constant rate rule (clocks), random draws in event assignments (SBML distrib, 12 families, truncation); rate rules on species or with non-constant rates ✘ | ✔ routed | rssa/hybrid ✔; jump ✔; tau ✔; ref ✔ (SBML suite 1–100: 100/100 on rssa_cpu and jump_cpu) | ✔ (SBML suite 1–100: 100/100) | ✘ |
 | R6 space | ◐ compartments (no transport between them in the IR; no lattice in the IR) | ◐ lattices (split_cpu, outside the IR) | ◐ operator splitting (study/spatial_os.c, plain models only); unchanged by W3 | ✘ | ✘ |
-| R7 output grid | ✔ observables | ✔ moments per grid time, bias check per grid time | rssa/hybrid ✔, jump ✔, tau ✔, ref ✔; lane_c ✘ (moves with W5) | ✔ | ✘ (one record per trajectory) |
+| R7 output grid | ✔ observables | ✔ moments per grid time, bias check per grid time | rssa/hybrid ✔, jump ✔, tau ✔, ref ✔; lane_c ✔ (W5) | ✔ | ✔ moments per grid time on the ARM (uniform inner grid, ≤ 65,535 times; W5); observables ✘ |
 | R8 approximations | – | ✔ plan + bias check | ✔ hybrid and tau-leap, both with every IR feature | ✘ (exact only) | ✘ (exact only) |
 | R9 order ≥ 3 | ✔ | ✔ routed | rssa/hybrid ✔ any order; jump ✔; tau ✔ (mode 2; tauleap.c still refuses k > 2); ref ✔ | ✔ (ssa_dm: ≤ 2 distinct reactants; ssa_ir: any order) | ✘ |
 
 Also built: one ensemble across devices with merged moments; learned rates and power; 10G board
-path; MFK pre-run; bias check; three board images (lanes ≤ 32 reactions × 16 species).
+path; MFK pre-run; bias check; three board images (lanes ≤ 32 reactions × 16 species; since W5:
+9 × 16×16, 7 × 24×16, 5 × 32×16 lanes, 10G only — the JTAG-only images are pre-W5 and no longer match
+the register map).
 
 ## 3. Phases
 
@@ -58,7 +60,7 @@ Each phase ends with a check. Effort figures are estimates.
 | **W2. Supervisor v2** | Problem carries the IR v2 fields and an output grid. Results are moments per grid time (and optional histograms). Engines declare capabilities; the planner only uses engines that cover the model. Bias check per grid time. Provenance records which features ran where. | R7, R2–R5 routing | W1 | Existing E-results reproduce at one grid point; a model with an unsupported feature on one engine is routed around it, not failed. | 2–3 days |
 | **W3. CPU engines** | hybrid.c (rssa_cpu, hybrid_cpu): wire growth and division, add the output grid, rational propensities, time events. jump_cpu: the same through JumpProcesses (variable-rate jumps, callbacks). tauleap_cpu: grid and rational laws. lane_c stays the board's bit-exact copy (moves with W5). Found in W2: C(x, k) for k ≥ 3 in hybrid.c, tauleap.c, spatial_os.c; per-species partition rules at division (replicated genes); continuous forcing (time-dependent laws) and programs that read a varying volume, in ir_ref first (bounds over a window), then here. Each fast engine is checked against ir_ref. **Done 2026-12-18 (see log).** | R2–R5, R7 on CPU | W1, W2 | Growth: Poisson birth–death and the thinning reference (as in study/hybrid.md); division: binomial partition theory; rational laws: SBML Test Suite and closed-form telegraph/Hill cases; grid: time courses match exact references. | 4–5 days |
 | **W4. GPU engine** | dm_gpu: output grid, rational propensities, growth (exact thinning or windowed), division, time events. **Done 2026-12-18 (see log).** | R2–R4, R7 on GPU | W3 (its checks are the reference) | Same checks as W3 against rssa_cpu; rate within 2× of today's on mass-action models. | 4–6 days |
-| **W5. Board tier 1** (supervisor_scope §5 tier 1) | Output-grid records; per-slot pause/resume for breakpoints; per-(compartment, order) volume scale registers; division and events on the ARM; propensity programs for rational laws (cost measured first, model_interface §8). lane_c and XSIM kept bit-exact. Rebuild the three images. | R2–R4, R7 on the board | W3 | Time courses and growth-with-division match hybrid.c's exact mode; bit-exact against lane_c; lane count per image reported. | 2–3 weeks |
+| **W5. Board tier 1** (supervisor_scope §5 tier 1) | Output-grid records; per-slot pause/resume for breakpoints; per-(compartment, order) volume scale registers; division and events on the ARM; propensity programs for rational laws (cost measured first, model_interface §8). lane_c and XSIM kept bit-exact. Rebuild the three images. | R2–R4, R7 on the board | W3 | Time courses and growth-with-division match hybrid.c's exact mode; bit-exact against lane_c; lane count per image reported. **Done 2026-12-18 (see log).** | 2–3 weeks |
 | **W6. Approximations on GPU/board** | Tau-leap and splitting on the GPU (supervisor_scope S4); binomial/Poisson sampler and voxel-slot image on the board (S3). | R6, R8 off the CPU | W4, W5 | Beats the CPU on the same harness at the same accuracy. | later |
 | **W7. Larger networks on the board** | Design B (RSSA/SRSSA lanes, supervisor_scope S2); order ≥ 3 count products. | R9; networks > 32 reactions | W5 | egfr_net class at the predicted rate ± 50 %. | later |
 | **W8. User interface** | CLI as in model_interface §7; CSV/HDF5 results; SED-ML/OMEX. | usability | W2 | Round trip with COPASI on the test models. | 3–4 days, any time after W2 |
@@ -75,11 +77,41 @@ W8 alongside. W6 and W7 follow.
 | E3/E4/E7 planner accuracy and regret | rerun after E1 | rerun on the new images |
 | E2 external baselines | done | unchanged (CPU/GPU tools) |
 
-**Decision for the user:** whether the paper reports today's images (and the scope rows marked ✔
-above) or waits for W5. The showcase example in either case needs W1–W3 (growth and division run
+**Decision for the user:** whether the paper reports the pre-W5 images (E1–E8 as measured) or reruns
+E1, E8 and E3/E4/E7 on the W5 images (they changed: 16 × 16 went from 10 lanes to 9). R3 on the
+board: whether to put one or two rational units per lane (§5 log, W5) or keep R3 on the CPU and GPU. The showcase example in either case needs W1–W3 (growth and division run
 through the supervisor).
 
 ## 5. Log
+
+- 2026-12-18: **W5 done** (board tier 1; design [board_tier1.md](board_tier1.md)). Each slot of a lane keeps,
+  besides its event clock, a grid clock, a window (constants of every reaction per window in block RAM, 512
+  windows) and a paused bit; a step that would cross the next grid time, window end or T stops there instead
+  (records GRID / PAUSE / FINAL). The ARM job server answers PAUSE records (division: binomial by popcounts;
+  event assignments: whitelisted programs) and sends RESUME with the new counts, and folds grid and final records
+  into moments per grid time. The compiler [ssafpga/lane_w5.py](../ssafpga/lane_w5.py) turns an IR model into
+  windows (≤ 1 % volume change, constants with the window-average volume factor per reaction order), time
+  events and parameter steps (boundaries), and the grid; lane_c and the board run it. Specification
+  stage1/ssa_model/lane_a.py `simulate_tl`, C copy LANE_A 4, both shared with the ARM through include/ssa_w5.h.
+  Checks:
+  - XSIM (stage2/sim_tl.py, through ssa_top with the DMA): 4 timeline cases bit-exact record by record against the
+    C copy (6,960 records, 576 pauses); the old mode still bit-exact (per-model, configurable, multi-lane refill).
+  - Board (stage3/net_tl_check.py), every rebuilt image: 4/4 cases — every record bit-exact (with up to 512 pauses
+    answered by the ARM) and moments per grid time equal to the C copy's to 2 × 10⁻¹³; old-mode moment drain still exact
+    (Vilar, 9.8 × 10⁸ events/s on 5 × 32×16, as before).
+  - Statistics through the supervisor, two-sample against rssa_cpu (hybrid.c's exact mode), study/w3_check.py
+    `--ref rssa_cpu`: board 6/6 and lane_c 6/6 (growth exponential and linear, growth with division, Vilar with
+    growth and division and kept genes, time events on a parameter and a species); max|Z| ≤ 2.34. The other 8
+    cases are refused by capability (rational, order 3, time-dependent law, state event, observables).
+  - Images (10G, 200 MHz): **9 × 16×16** (was 10: the 10-lane build no longer places; 193 k LUT, 99.4 % slices,
+    WNS +0.086 ns), **7 × 24×16** (202 k LUT, WNS +0.079 ns), **5 × 32×16** (180 k LUT, WNS +0.038 ns). Per lane
+    (16 × 16, out of context): 19.6 k LUT (+9 %), 25.5 BRAM tiles (+6), DSP unchanged.
+  - R3 cost (board_tier1 §6): stage2/rtl/rat_unit.sv, c·xⁿ/(Kⁿ + xⁿ) for n ≤ 4 in the lane's formats, max relative
+    error 2.0 × 10⁻⁷ in XSIM: 951 LUT, 14 DSP, 2 BRAM tiles, 272 MHz. One unit costs about one reaction slot's
+    LUTs and a quarter of a 16 × 16 lane's DSPs; two per lane would cost about one lane per image. Not designed
+    into the lane (no specification or C copy yet): a decision for the user.
+  - Not on the board after W5: R3, R4 continuous forcing, R5, R6 (space), R9, observables, volume laws given as
+    programs, non-uniform grids.
 
 - 2026-12-18: **W4 done.** dm_gpu runs the model IR v2 on the GPU: stage0/cuda/ssa_ir.cu reads the same `ssair 1`
   text as hybrid.c (growth and division incl. kept species, mass action of any order with scales, rate-law

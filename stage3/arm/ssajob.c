@@ -18,7 +18,8 @@
  *                   moments' byte offset (0x1000, or 0x10000 when they do not fit there)
  *   0x1000  moments: doubles [batch][value][5] = n, mean, M2, M3, M4 (central sums); a larger set
  *           goes to 0x10000 (the program's place: copied to DDR before the run)
- *   0x6000  output words (as ssarun's), up to out_cap
+ *   0x6000  output words (as ssarun's), up to out_cap: 10 Ki words, or 58 Ki words through the
+ *           program area (copied to DDR before the run) when the moments fit at 0x1000
  *   0x10000 the program (up to 48 Ki words)
  *
  * Program words: those of ssarun.c (ops 1-8), plus
@@ -72,6 +73,7 @@
 #define MOM_MAX_W   ((0x6000 - 0x1000) / 4)
 #define MOM_BIG_W   ((0x40000 - 0x10000) / 4)
 #define OUT_MAX_W   ((0x10000 - 0x6000) / 4)
+#define OUT_BIG_W   ((0x40000 - 0x6000) / 4)   /* the program area too, when the moments leave it free */
 #define PROG_MAX_W  ((0x40000 - 0x10000) / 4)
 
 #define A_DONE      0x005u
@@ -414,7 +416,8 @@ int main(void)
             || nval < nsp || mom_w > MOM_BIG_W) {
             status = ST_ERROR; err_code = 8;
         } else {
-            if (out_cap == 0 || out_cap > OUT_MAX_W) out_cap = OUT_MAX_W;
+            const uint32_t out_max = mom_at == W_MOM ? OUT_BIG_W : OUT_MAX_W;
+            if (out_cap == 0 || out_cap > out_max) out_cap = out_max;
             for (uint32_t i = 0; i < pw; ++i) prog[i] = MB[W_PROG + i];
             for (uint32_t i = 0; i < 5 * nval * nbatch; ++i) mom[i] = 0.0;
             if (setjmp(job_env) == 0) run_program(prog, pw);

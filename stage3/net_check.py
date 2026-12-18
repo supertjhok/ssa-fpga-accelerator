@@ -1,6 +1,6 @@
 """Check the 10G path end to end: jobs over UDP to the ARM job server, moments reduced on the board.
 
-    python stage3/net_check.py --image stage3/build/img_10x16x16_net [--program] \
+    python stage3/net_check.py --image stage3/build/img_9x16x16_net [--program] \
         --size 16 16 --lanes 10 --refill 2000 MODEL:T[:SEED] ...
 
 Brings the board up over JTAG if it is not already serving (or with --program), then runs the job

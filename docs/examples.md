@@ -10,7 +10,7 @@ in [user_guide.md §2](user_guide.md#2-setting-up). The exact-answer test models
 ```
 $ ssafpga info stage0/models/vilar_oscillator.net
 vilar_oscillator: 9 species, 16 reactions (max order 2)
-lane size 16x16: board image img_10x16x16 (10 lanes)
+lane size 16x16: board image img_9x16x16_net (9 lanes)
 initial counts: DA()=1, DAp()=0, DR()=1, DRp()=0, MA()=0, MR()=0, A()=0, R()=0, C()=0
 reactions:
     0  DA() + A() -> DAp()   c = 1
@@ -82,7 +82,7 @@ $ ssafpga export third_party/converted/tests/dimerisation.net d.xml
 wrote d.xml (stochastic style)
 $ ssafpga info d.xml
 dimerisation: 2 species, 2 reactions (max order 2)
-lane size 16x16: board image img_10x16x16 (10 lanes)
+lane size 16x16: board image img_9x16x16_net (9 lanes)
 initial counts: S0=40, S1=0
 reactions:
     0  2 S0 -> S1   c = 0.02

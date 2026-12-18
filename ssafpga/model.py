@@ -23,7 +23,7 @@ import bngnet  # noqa: E402
 import ir as _ir  # noqa: E402
 
 # Lane sizes of the board images (reactions, species) and lanes per image: stage3/README.md.
-IMAGES = {(16, 16): 10, (24, 16): 7, (32, 16): 5}
+IMAGES = {(16, 16): 9, (24, 16): 7, (32, 16): 5}       # W5 images (16 x 16 was 10 lanes before W5)
 
 
 class NotPlainModel(ValueError):
@@ -162,9 +162,10 @@ class Model:
 
     @property
     def image(self) -> str | None:
-        """Name of the board image for this model's lane size (stage3/build/<name>)."""
+        """Name of the board image for this model's lane size (stage3/build/<name>): the 10G image,
+        which since W5 is the only one matching the register map."""
         s = self.lane_size
-        return None if s is None else f"img_{IMAGES[s]}x{s[0]}x{s[1]}"
+        return None if s is None else f"img_{IMAGES[s]}x{s[0]}x{s[1]}_net"
 
     def compiled(self, count_bits: int = 17):
         """The fixed-point form the lane runs (stage1 CompiledModel) and its LaneConfig."""

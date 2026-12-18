@@ -21,9 +21,14 @@ size:
 
 | Image | Lanes | Lane size (reactions × species) |
 |---|---:|---|
-| `img_10x16x16` | 10 | 16 × 16 |
-| `img_7x24x16` | 7 | 24 × 16 |
-| `img_5x32x16` | 5 | 32 × 16 |
+| `img_9x16x16_net` | 9 | 16 × 16 |
+| `img_7x24x16_net` | 7 | 24 × 16 |
+| `img_5x32x16_net` | 5 | 32 × 16 |
+
+Since W5 (2026-12-18) the images also run output grids, growth with division and time events
+([board_tier1.md](board_tier1.md)); the 16 × 16 image lost a lane to that (10 → 9). They are driven
+over 10G Ethernet. The older JTAG-only images (`img_10x16x16`, …) predate W5 and no longer match the
+register map.
 
 Each lane can run a different model, as long as it fits the lane size.
 
@@ -193,12 +198,14 @@ The bitstreams and ARM executables are build products, not committed. Build them
 **Image (one per lane size):**
 
 ```
-python stage2/gen_model.py stage0/models/vilar_oscillator.net 50 stage3/build/img_10x16x16 --configurable 16 16
-cd stage3/build/img_10x16x16
-vivado -mode batch -source ../../synth/build_image.tcl -tclargs 10 2
+python stage2/gen_model.py stage0/models/vilar_oscillator.net 50 stage3/build/img_9x16x16_net --configurable 16 16
+cd stage3/build/img_9x16x16_net
+vivado -mode batch -source ../../synth/build_image.tcl -tclargs 9 2 1 16
 ```
 
-Use lanes 10, 7 or 5 with sizes 16, 24 or 32. The model given to `gen_model.py` only supplies a
+The arguments are lanes, `BP`, 1 for the 10G network block, and the lane's reactions. The 10G build
+needs `SSA_VETH` and `SSA_FDFD_ZC706` ([command_reference.md](command_reference.md)). Use lanes 9, 7
+or 5 with sizes 16, 24 or 32 (W5 lanes; 10 × 16 no longer places). The model given to `gen_model.py` only supplies a
 package for the build; the image runs any model that fits. The build is a full Vivado implementation
 of a nearly full device, so expect a long run. It writes
 `ssa_zc706.bit` only if timing is met, together with `ssa_zc706_ps7_init.tcl`.

@@ -50,7 +50,7 @@ if str(STAGE0) not in sys.path:
 
 GPU_EXE = config.ROOT / "stage0" / "cuda" / "ssa_dm_f32.exe"
 GPU_IR_EXE = config.ROOT / "stage0" / "cuda" / "ssa_ir.exe"      # the model IR v2 (W4)
-BOARD_IMAGES = {(16, 16): 10, (24, 16): 7, (32, 16): 5}        # lane size -> lanes in the image
+BOARD_IMAGES = {(16, 16): 9, (24, 16): 7, (32, 16): 5}         # lane size -> lanes in the image (W5: 16 x 16 went 10 -> 9)
 
 
 BATCHES = 32                   # jackknife groups per chunk (SSA_MOMENT_BATCHES): >= 20 keeps the

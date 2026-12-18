@@ -17,6 +17,10 @@ monitor; it excludes the 12 V input, the ARM side and the DDR.
 | 7 lanes, 24×16 | multistate × 7 | 1.40 × 10⁹ | 6.0 | 3.5 |
 | 5 lanes, 32×16 | 32-reaction chain × 5 | 1.00 × 10⁹ | 6.4 | 3.3 |
 
+These were measured on the images before W5 (2026-12-16). Since W5 the lanes also run output grids,
+growth with division and time events, and the 16×16 image holds 9 lanes
+([docs/work_plan.md](docs/work_plan.md) §5); power on the new images is still to be measured.
+
 Every lane runs at its peak of one event per cycle. For comparison, the best software baselines
 measured on a workstation for the Vilar oscillator are listed below
 ([stage0/README.md](stage0/README.md)). Software figures are CPU-package or GPU-board energy, so the

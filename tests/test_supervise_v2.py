@@ -113,7 +113,8 @@ def test_capabilities():
     grid = E.Problem(m, 4.0, times=[1, 2, 4])
     for cls in E.ALL:
         e = cls() if cls is not E.Board else cls(False)
-        if e.name in ("ir_ref", "rssa_cpu", "hybrid_cpu", "jump_cpu", "tauleap_cpu", "dm_gpu"):   # W3/W4: they read the IR
+        if e.name in ("ir_ref", "rssa_cpu", "hybrid_cpu", "jump_cpu", "tauleap_cpu", "dm_gpu",    # W3/W4: they read the IR
+                      "lane_c", "board"):                                                        # W5: timeline mode
             assert e.capable(plain) is None and e.capable(grown) is None and e.capable(grid) is None
             continue
         assert e.capable(plain) is None
@@ -143,13 +144,13 @@ def test_key_unchanged_for_plain_single_time():
 
 
 def test_routed_not_failed():
-    """Growth + division: only the engines that run it are used (W3: rssa_cpu, jump_cpu, hybrid.c; W2: ir_ref);
-    the others are listed with the reason; moments at every grid time, with provenance."""
+    """Growth + division: only the engines that run it are used (W3: rssa_cpu, jump_cpu, hybrid.c; W2: ir_ref;
+    W5: lane_c); the others are listed with the reason; moments at every grid time, with provenance."""
     m = Model.load(BD).with_growth(0.3)
     r = S.run(m, 3.0, S.Preferences(n=400, threads=4, devices=("cpu",)), times=[1.0, 2.0, 3.0], verbose=False)
     eng = r.plan.engines[0]
-    assert r.plan.engines in (["rssa_cpu"], ["jump_cpu"], ["ir_ref"])
-    assert "division" in r.profile["excluded"]["lane_c"]
+    assert r.plan.engines in (["rssa_cpu"], ["jump_cpu"], ["ir_ref"], ["lane_c"])
+    assert "lane_c" not in r.profile["excluded"]            # runs growth and division in timeline mode since W5
     assert "jump_cpu" not in r.profile["excluded"]          # runs division on the IR since W3
     assert r.n == 400 and r.times == [1.0, 2.0, 3.0] and len(r.stats["mean"]) == 3 * len(r.species)
     assert r.provenance["engines"][eng]["share"] == 1.0

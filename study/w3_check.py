@@ -238,6 +238,8 @@ def main() -> int:
     ap.add_argument("--engines", default="rssa_cpu")
     ap.add_argument("--only", default="", help="run only cases whose name contains this")
     ap.add_argument("--out", default=str(ROOT / "study" / "w3_check.jsonl"))
+    ap.add_argument("--ref", default="", help="an engine as every case's reference (two-sample test), "
+                    "e.g. rssa_cpu: hybrid.c's exact mode")
     a = ap.parse_args()
     n = 4000 if a.quick else a.n
     # the hybrid is approximate: its CLE steps are refined (EPSC 0.001, STAB 0.002) so the check tests that it
@@ -245,7 +247,7 @@ def main() -> int:
     # a mean bias of about 0.06-0.07 SD (Euler-Maruyama; 0.01-0.04 at constant volume), shrinking with the step
     hyb = E.HybridCpu()
     hyb.epsc, hyb.stab = 0.001, 0.002
-    engs = {e.name: e for e in (E.RssaCpu(), hyb, E.JumpCpu(), E.TauLeapCpu(), E.DmGpu(), E.LaneC())}
+    engs = {e.name: e for e in (E.RssaCpu(), hyb, E.JumpCpu(), E.TauLeapCpu(), E.DmGpu(), E.LaneC(), E.Board())}
     recs, bad = [], 0
     ref_pool = E.IrRef()
     for name, mdl, times, kind, arg in cases():
@@ -260,7 +262,17 @@ def main() -> int:
                 recs.append(dict(case=name, engine=en, skipped=why))
             continue
         ref_mom = None
-        if kind == "cme":
+        if a.ref:
+            why = engs[a.ref].capable(pp) or engs[a.ref].eligible(pp)
+            if why:
+                for en in a.engines.split(","):
+                    print(f"SKIP  {en:11s} {name:52s} (reference {a.ref}: {why})", flush=True)
+                    recs.append(dict(case=name, engine=en, skipped=f"reference {a.ref}: {why}"))
+                continue
+            kind = a.ref
+            ref_mom, _, _ = run_engine(engs[a.ref], mdl, times, a.n_ref if not a.quick else 4000, 777)
+            mu, var = ref_mom.mean, ref_mom.var
+        elif kind == "cme":
             mu, var = cme(mdl.ir, times, arg)
         elif kind == "ode":
             mu, var = poisson_ode(arg, 0, times)
