@@ -1,0 +1,365 @@
+"""Model IR v2 -> a lane in timeline mode (docs/board_tier1.md §2): rate constants per window, the
+window schedule, the grid and the ARM's actions at pauses.
+
+    cm, tl, grid = compile_tl(ir, T, times)       # or refuse(ir, times) -> reason or None
+
+What it covers (anything else is refused, with the reason):
+- mass action of order <= 2 with at most two reactant species, scaled by compartment volumes and
+  by parameters that time events change;
+- volume laws constant, exponential or linear, divisions at a volume threshold (deterministic
+  times, so every slot shares the schedule);
+- time events assigning parameters (values that do not read species: folded into the windows)
+  and species (an ARM action, whitelist codes; parameters, volumes and t folded in as constants).
+
+Windows end at every division and time event and split each growth segment into steps of at most
+`eps` relative volume change. A window's constant for reaction j is c_j times the window average
+of its volume factor (8-point Gauss-Legendre) times its parameter factor. Times follow hybrid.c:
+divisions, then time events, then the grid record at one time; a division exactly at T is not
+applied; time events at T are; the grid point at 0 is the initial state (before events at 0, which
+are applied to the initial counts here).
+"""
+from __future__ import annotations
+
+import math
+import sys
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import config
+
+for _p in (config.ROOT / "stage1", config.ROOT / "compiler"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import ir as I  # noqa: E402
+from ssa_model.arm_w5 import OP, Assign, Divide, evaluate, to_count  # noqa: E402
+from ssa_model.lane_a import NEVER, CompiledModel, LaneConfig, Timeline  # noqa: E402
+
+WMAX = 512                     # windows per lane (the table depth)
+OK_FEATURES = {"mass_action", "parameter_scales", "volume_exponential", "volume_linear", "division", "time_event"}
+_GL_X, _GL_W = np.polynomial.legendre.leggauss(8)
+_WHITE = {"+": OP["+"], "-": OP["-"], "*": OP["*"], "/": OP["/"], "neg": OP["neg"], "abs": OP["abs"],
+          "floor": OP["floor"], "ceil": OP["ceil"], "<": OP["<"], "<=": OP["<="], ">": OP[">"], ">=": OP[">="],
+          "==": OP["=="], "!=": OP["!="], "not": OP["not"]}
+
+
+class Refused(ValueError):
+    pass
+
+
+@dataclass
+class Grid:
+    """How the problem's output grid maps onto the lane: `zero` if it starts at t = 0 (that point is
+    the initial state, filled in on the PC), `inner` grid points strictly inside (0, T) on the lane,
+    then T (the FINAL record)."""
+    zero: bool
+    inner: int
+
+
+def ft_of(T: float, cfg: LaneConfig) -> int:
+    return cfg.Ft if cfg.Ft is not None else 62 - max(1, math.ceil(math.log2(T + 1)))
+
+
+# ---- volumes ------------------------------------------------------------------------------------
+def _tau_c(c: I.Compartment, v: float) -> float:
+    if c.law.kind == "exponential":
+        return math.log(v / c.size) / c.law.rate
+    return (v - c.size) / c.law.rate
+
+
+def _vol(c: I.Compartment, tau: float) -> float:
+    if c.law.kind == "exponential":
+        return c.size * math.exp(c.law.rate * tau)
+    if c.law.kind == "linear":
+        return c.size + c.law.rate * tau
+    return c.size
+
+
+def _cycles(c: I.Compartment, T: float) -> list[tuple[float, float, float]]:
+    """(start, end, time base) of each growth segment of c in [0, T]: V = law(t - base)."""
+    if c.law.kind == "constant" or c.law.rate == 0:
+        return [(0.0, T, 0.0)]
+    if c.division is None or c.division.at <= 0:
+        return [(0.0, T, 0.0)]
+    out, base, start = [], 0.0, 0.0
+    while True:
+        td = base + _tau_c(c, c.division.at)
+        if td <= start:
+            raise Refused(f"compartment {c.id} divides at once (its volume starts at the threshold)")
+        if td >= T:                                   # a division at exactly T is not applied (hybrid.c)
+            out.append((start, T, base))
+            return out
+        out.append((start, td, base))
+        base, start = td - _tau_c(c, c.division.reset), td
+        if len(out) > 100000:
+            raise Refused("too many divisions")
+
+
+def _seg_at(segs, t: float):
+    """The segment holding t (the later one at a boundary: after a division)."""
+    for s in reversed(segs):
+        if t >= s[0]:
+            return s
+    return segs[0]
+
+
+# ---- codes --------------------------------------------------------------------------------------
+def _fold(code: list, t: float, vol: dict, par: dict) -> list[tuple[int, float]]:
+    """An IR stack program -> a whitelist code: parameters, volumes and t become constants, and any
+    part that reads no species (even through exp, log, ^ ...) is evaluated here."""
+    st: list = []                                   # ("k", value) or ("c", ops)
+    for op in code:
+        o = op[0]
+        if o == "n":
+            st.append(("c", [(OP["count"], float(op[1]))]))
+        elif o in ("c", "p", "V", "t"):
+            v = op[1] if o == "c" else par[op[1]] if o == "p" else vol[op[1]] if o == "V" else t
+            st.append(("k", float(v)))
+        elif o in I._BIN:
+            b, a = st.pop(), st.pop()
+            if a[0] == "k" and b[0] == "k":
+                st.append(("k", float(I._BIN[o](a[1], b[1]))))
+            elif o in _WHITE:
+                st.append(("c", _ops(a) + _ops(b) + [(_WHITE[o], 0.0)]))
+            elif o == "^" and b[0] == "k" and b[1] in (2.0, 3.0, 4.0):
+                st.append(("c", _ops(a) * int(b[1]) + [(OP["*"], 0.0)] * (int(b[1]) - 1)))
+            else:
+                raise Refused(f"an event assignment applies {o} to counts (the ARM's evaluator takes basic operations)")
+        elif o in I._UN:
+            a = st.pop()
+            if a[0] == "k":
+                st.append(("k", float(I._UN[o](a[1]))))
+            elif o in _WHITE:
+                st.append(("c", _ops(a) + [(_WHITE[o], 0.0)]))
+            else:
+                raise Refused(f"an event assignment applies {o} to counts")
+        elif o in ("and", "or", "pw"):
+            k = op[1]
+            n = k if o != "pw" else 2 * k + 1
+            args = st[-n:]
+            del st[-n:]
+            if all(a[0] == "k" for a in args):
+                st.append(("k", float(I.run([["c", a[1]] for a in args] + [op], [], t, vol, par))))
+            else:
+                ops = [x for a in args for x in _ops(a)]
+                st.append(("c", ops + [(OP[o], float(k))]))
+        else:
+            raise Refused(f"an event assignment uses {o}")
+    if len(st) != 1:
+        raise Refused("malformed event assignment")
+    return _ops(st[0])
+
+
+def _ops(e) -> list:
+    return [(OP["const"], e[1])] if e[0] == "k" else e[1]
+
+
+# ---- the compiler -------------------------------------------------------------------------------
+def refuse(ir: I.ModelIR, times, max_size=(32, 16)) -> str | None:
+    try:
+        _check(ir, times, max_size)
+    except Refused as e:
+        return str(e)
+    return None
+
+
+def _check(ir: I.ModelIR, times, max_size):
+    miss = set(ir.features) - OK_FEATURES
+    if miss:
+        raise Refused("the lane does not run " + ", ".join(sorted(miss)))
+    if len(ir.reactions) > max_size[0] or len(ir.species) > max_size[1]:
+        raise Refused(f"{len(ir.reactions)} reactions x {len(ir.species)} species: the largest lane is "
+                      f"{max_size[0]} x {max_size[1]}")
+    for r in ir.reactions:
+        if len(r.prop.pattern) > 2 or r.prop.order() > 2:
+            raise Refused(f"reaction {r.id}: the lane takes mass action of order <= 2")
+        for key in r.prop.scales:
+            if key.startswith("P:") and key[2:] not in ir.parameters:
+                raise Refused(f"reaction {r.id} scales by an unknown parameter {key[2:]}")
+    free = ir.free_species()
+    for e in ir.events:
+        for a in e.assignments:
+            if a.target == "compartment":
+                raise Refused("an event assigns a compartment")
+            if a.target == "parameter" and I.reads(a.code)["n"]:
+                raise Refused(f"event {e.id} sets parameter {a.id} from counts (the lane's constants are tables)")
+            if a.target == "species" and int(a.id) in free:
+                raise Refused(f"event {e.id} sets species {ir.species[int(a.id)]}, which no reaction uses "
+                              "(a real value; the lane holds counts)")
+    inner = [t for t in times if 0 < t < times[-1]]
+    if len(inner) > 1:
+        d = np.diff(inner)
+        if np.max(np.abs(d - d[0])) > 1e-9 * max(1.0, times[-1]):
+            raise Refused("the output grid is not uniform (the lane steps one interval)")
+    if len(inner) > 65535:
+        raise Refused("more than 65535 grid times")
+
+
+def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: LaneConfig | None = None,
+               dseed: int = 0, max_size=(32, 16)) -> tuple[CompiledModel, Timeline, Grid]:
+    cfg = cfg or LaneConfig(count_bits=17)
+    times = tuple(times or (T,))
+    _check(ir, times, max_size)
+    Ft = ft_of(T, cfg)
+    one = 1 << Ft
+    T_int = int(round(T * one))
+    comps = {c.id: c for c in ir.compartments}
+    segs = {c.id: _cycles(c, T) for c in ir.compartments}
+
+    # parameters over time (time events with deterministic values) and pause actions
+    tev = sorted([e for e in ir.events if "time" in e.trigger], key=lambda e: e.trigger["time"])   # stable
+    par = dict(ir.parameters)
+    x0 = list(ir.x0)
+    cmax = (1 << cfg.count_bits) - 1
+    par_steps: list[tuple[float, dict]] = [(0.0, dict(par))]
+    ev_at: dict[float, list] = {}
+
+    def vols_at(t):
+        return {cid: _vol(comps[cid], t - _seg_at(segs[cid], t)[2]) for cid in comps}
+
+    for e in tev:
+        te = float(e.trigger["time"])
+        if te > T:
+            continue
+        vol = vols_at(te)
+        vals = []
+        for a in e.assignments:                          # values first, then assigned (hybrid.c fire)
+            if a.target == "parameter":
+                vals.append(("p", a.id, I.run(a.code, [], te, vol, par)))
+            else:
+                vals.append(("s", int(a.id), _fold(a.code, te, vol, par)))
+        sp = [(s, c) for k, s, c in vals if k == "s"]
+        if te <= 0:                                      # at t = 0: applied to the initial counts
+            if sp:
+                new = [to_count(evaluate(c, x0), cmax) for _, c in sp]
+                for (s, _), v in zip(sp, new):
+                    x0[s] = v
+        elif sp:
+            ev_at.setdefault(te, []).append(Assign([s for s, _ in sp], [c for _, c in sp]))
+        for k, pid, v in vals:
+            if k == "p":
+                par[pid] = float(v)
+        if any(k == "p" for k, _, _ in vals):
+            if te <= 0:
+                par_steps[0] = (0.0, dict(par))
+            else:
+                par_steps.append((te, dict(par)))
+
+    # boundaries: divisions, time events, volume steps
+    def fix(t):
+        return min(int(round(t * one)), T_int)
+
+    div_at: dict[int, list] = {}
+    bset: set[int] = set()
+    for cid, ss in segs.items():
+        c = comps[cid]
+        for (a, b, base) in ss:
+            if c.law.kind != "constant" and c.law.rate != 0:
+                va, vb = _vol(c, a - base), _vol(c, b - base)
+                n = max(1, math.ceil(abs(math.log(vb / va)) / math.log1p(eps)) if c.law.kind == "exponential"
+                        else math.ceil(abs(vb - va) / (min(va, vb) * eps)))
+                for i in range(1, n):
+                    bset.add(fix(a + (b - a) * i / n))
+            if b < T:                                    # a division at b
+                bset.add(fix(b))
+                kept = set(c.division.keep)
+                sp = [i for i, s in enumerate(ir.species_compartment) if s == cid and i not in kept]
+                div_at.setdefault(fix(b), []).append(Divide(sp))
+    for t in list(ev_at):
+        bset.add(fix(t))
+    for t, _ in par_steps[1:]:
+        bset.add(fix(t))
+
+    # grid on the lane: G0 + k DG for the points strictly inside (0, T); boundaries snapped onto it
+    inner = [t for t in times if 0 < t < T]
+    G0 = fix(inner[0]) if inner else NEVER
+    DG = int(round((inner[-1] - inner[0]) * one / (len(inner) - 1))) if len(inner) > 1 else 0
+    gpts = [G0 + k * DG for k in range(len(inner))]
+    slack = len(inner) + 2
+    snap = {}
+    for b in bset:
+        for g in gpts:
+            if abs(b - g) <= slack and b != g:
+                snap[b] = g
+    if snap:
+        bset = {snap.get(b, b) for b in bset}
+        div_at = {snap.get(b, b): v for b, v in div_at.items()}
+    ev_int: dict[int, list] = {}
+    for t, acts in ev_at.items():
+        ev_int.setdefault(snap.get(fix(t), fix(t)), []).extend(acts)
+
+    bounds = sorted(b for b in bset if 0 < b <= T_int)
+    edges = [0] + bounds                                 # window w = [edges[w], edges[w+1])
+    NW = len(edges)
+    if NW > WMAX:
+        if eps < 0.05:
+            return compile_tl(ir, T, times, min(0.05, eps * 2), cfg, dseed, max_size)
+        raise Refused(f"{NW} windows (divisions, events and volume steps) exceed the lane's {WMAX}")
+
+    psteps = [(0 if ts <= 0 else snap.get(fix(ts), fix(ts)), p) for ts, p in par_steps]
+
+    def par_at(t_int):
+        cur = psteps[0][1]
+        for ts, p in psteps:
+            if t_int >= ts:
+                cur = p
+        return cur
+
+    def factor(r: I.Reaction, a: float, b: float, a_int: int) -> float:
+        p = par_at(a_int)
+        f = 1.0
+        for key, e in r.prop.scales.items():
+            if key.startswith("P:"):
+                f *= p[key[2:]] ** e
+        vkeys = [(key[2:], e) for key, e in r.prop.scales.items() if key.startswith("V:")]
+        if vkeys:
+            if b <= a:
+                ts = [a]
+                wts = [1.0]
+            else:
+                ts = list(0.5 * (b - a) * _GL_X + 0.5 * (a + b))
+                wts = list(0.5 * _GL_W)
+            acc = 0.0
+            for t, wt in zip(ts, wts):
+                v = 1.0
+                for cid, e in vkeys:
+                    v *= _vol(comps[cid], t - _seg_at(segs[cid], 0.5 * (a + b))[2]) ** e
+                acc += wt * v
+            f *= acc
+        return f
+
+    Cw, cew, D, pause, acts = [], [], [], [], {}
+    for w in range(NW):
+        a = edges[w] / one
+        b = (edges[w + 1] if w + 1 < NW else T_int) / one
+        C, ce = [], []
+        for r in ir.reactions:
+            c = r.prop.c * factor(r, a, max(a, b), edges[w])
+            Cj, ej = _mantissa(c, cfg.Mc)
+            C.append(Cj)
+            ce.append(ej)
+        Cw.append(C)
+        cew.append(ce)
+        D.append(edges[w + 1] - edges[w] if w + 1 < NW else NEVER)
+        end = edges[w + 1] if w + 1 < NW else None
+        al = (div_at.get(end, []) + ev_int.get(end, [])) if end is not None else []
+        pause.append(bool(al))
+        if al:
+            acts[w] = al
+
+    reac = [tuple(sorted(r.prop.pattern.items())) for r in ir.reactions]
+    net = [sorted((i, d) for i, d in r.net.items() if d) for r in ir.reactions]
+    cm = CompiledModel(ir.name, list(ir.species), x0, Cw[0], cew[0], reac, net, [0.0] * len(ir.reactions))
+    tl = Timeline(Cw, cew, D, pause, [False] * NW, G0=G0, DG=DG, GN=len(inner), WRAP0=0, actions=acts, dseed=dseed)
+    return cm, tl, Grid(bool(times) and times[0] <= 0, len(inner))
+
+
+def _mantissa(c: float, Mc: int) -> tuple[int, int]:
+    if c <= 0:
+        return 0, 0
+    m, e = math.frexp(c)
+    Cj, ej = int(round(m * (1 << Mc))), e - Mc
+    if Cj == 1 << Mc:
+        Cj, ej = Cj >> 1, ej + 1
+    return Cj, ej

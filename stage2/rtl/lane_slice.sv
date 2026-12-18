@@ -23,7 +23,8 @@ module lane_slice
     input  wire         dma_pop,
     output logic [63:0] dma_beat,
     output logic        head_vo,
-    output logic        empty
+    output logic        empty,
+    output logic        rsp                // a RESUME is pending (registered)
 );
     localparam int NXW = (N * CB + 31) / 32;       // words of a count vector
     localparam int NDW = (N * 8 + 31) / 32;        // words of a stoichiometry row
@@ -55,6 +56,10 @@ module lane_slice
     logic [6:0]        stg_ft;
     logic [63:0]       stg_t;
     logic [31:0]       stg_n;
+    logic [8:0]        stg_w, stg_wrap;
+    logic [63:0]       stg_dw, stg_g0, stg_dg;
+    logic [1:0]        stg_wf;
+    logic [15:0]       stg_gn;
 
     // ---- the lane's model and control ----------------------------------------------------------
     logic [MC-1:0]      c_r  [M];
@@ -70,6 +75,13 @@ module lane_slice
     logic [6:0] dc;                                // drain counter
     logic [N*CB-1:0] rf_x0;
     logic rf_mode, rf_set, pop_me;
+    // timeline mode
+    logic tl_r, ct_we, dt_we, rs_req, rs_ld, rs_busy;
+    logic [63:0] g0_r, dg_r;
+    logic [15:0] gn_r;
+    logic [8:0]  wrap_r;
+    logic [7:0]  ct_j;
+    logic [5:0]  rs_slot;
 
     wire is_cmd = b_we && b_addr == A_CMD && sel_me;
     wire [3:0] op = b_wdata[31:28];
@@ -81,6 +93,11 @@ module lane_slice
         rf_set <= 1'b0;
         pop_me <= 1'b0;
         err <= 1'b0;
+        ct_we <= 1'b0;
+        dt_we <= 1'b0;
+        rs_req <= 1'b0;
+        // set in the cycle the command is taken (as err), so a read of RSP right after it sees it
+        rsp <= rs_busy || rs_req || (is_cmd && op == OP_RESUME);
         if (b_we) begin
             if (b_addr >= A_STG_X && b_addr < A_STG_X + NXW)
                 stg_x[(b_addr - A_STG_X) * 32 +: 32] <= b_wdata;
@@ -95,6 +112,16 @@ module lane_slice
                 A_STG_TL: stg_t[31:0] <= b_wdata;
                 A_STG_TH: stg_t[63:32] <= b_wdata;
                 A_STG_N:  stg_n <= b_wdata;
+                A_STG_W:  stg_w <= b_wdata[8:0];
+                A_STG_DL: stg_dw[31:0] <= b_wdata;
+                A_STG_DH: stg_dw[63:32] <= b_wdata;
+                A_STG_WF: stg_wf <= b_wdata[1:0];
+                A_STG_GL: stg_g0[31:0] <= b_wdata;
+                A_STG_GH: stg_g0[63:32] <= b_wdata;
+                A_STG_DGL: stg_dg[31:0] <= b_wdata;
+                A_STG_DGH: stg_dg[63:32] <= b_wdata;
+                A_STG_GN: stg_gn <= b_wdata[15:0];
+                A_STG_WRAP: stg_wrap <= b_wdata[8:0];
                 A_REC_POP: pop_me <= b_wdata[7:0] == 8'(LANE);
                 A_SEL:    sel_me <= b_wdata[LANE];
                 A_RUN:    run_me <= b_wdata[LANE];
@@ -102,12 +129,16 @@ module lane_slice
                 default: ;
             endcase
         end
-        if (is_cmd) begin
+        if (is_cmd && op == OP_RESUME) begin               // allowed while running
+            if (rs_busy || rs_req) err <= 1'b1;
+            else begin rs_req <= 1'b1; rs_slot <= idx[5:0]; rs_ld <= b_wdata[8]; end
+        end else if (is_cmd) begin
             if (!idle) err <= 1'b1;
             else case (op)
                 OP_LOAD_SLOT:   begin ld_we <= 1'b1; ld_slot <= idx[5:0]; end
                 OP_LOAD_STOICH: begin ld_dwe <= 1'b1; ld_daddr <= idx; end
-                OP_SET_REACT:
+                OP_SET_REACT: begin
+                    ct_we <= 1'b1; ct_j <= idx;               // window STG_W (CONFIG lanes read these)
                     for (int j = 0; j < M; j++)
                         if (idx == j) begin
                             c_r[j]  <= stg_c[MC-1:0];
@@ -116,10 +147,13 @@ module lane_slice
                             ra_r[j] <= stg_rc[9:2];
                             rb_r[j] <= stg_rc[17:10];
                         end
+                end
                 OP_SET_TIME:    begin ft_r <= stg_ft; tint_r <= stg_t; end
                 OP_SET_X0:      rf_x0 <= stg_x[N*CB-1:0];
                 OP_SET_REFILL:  rf_set <= 1'b1;
-                OP_SET_MODE:    rf_mode <= idx[0];
+                OP_SET_MODE:    begin rf_mode <= idx[0]; tl_r <= idx[1]; end
+                OP_SET_WIN:     dt_we <= 1'b1;
+                OP_SET_GRID:    begin g0_r <= stg_g0; dg_r <= stg_dg; gn_r <= stg_gn; wrap_r <= stg_wrap; end
                 default: ;
             endcase
         end
@@ -131,6 +165,8 @@ module lane_slice
             sel_me <= 1'b0;
             run_me <= 1'b0;
             rf_mode <= 1'b0;
+            tl_r <= 1'b0;
+            stg_w <= '0;
             dc <= 7'(DRAIN);
             idle <= 1'b0;
         end
@@ -142,8 +178,10 @@ module lane_slice
     logic [167:0]    rd_stats;
     logic            rd_done, rd_absorbed, all_done;
     logic [31:0]     rf_left;
-    logic            rec_valid, rec_absorbed;
+    logic            rec_valid, rec_absorbed, rd_paused;
     logic [5:0]      rec_slot;
+    logic [1:0]      rec_kind;
+    logic [15:0]     rec_k;
     logic [N*CB-1:0] rec_x;
     logic [63:0]     rec_t;
     logic [167:0]    rec_stats;
@@ -156,7 +194,10 @@ module lane_slice
         .cfg_ft(ft_r), .cfg_tint(tint_r),
         .ld_we, .ld_slot, .ld_x(stg_x[N*CB-1:0]), .ld_rng(stg_rng),
         .ld_dwe, .ld_daddr, .ld_ddata(stg_d[N*8-1:0]),
-        .rd_slot, .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed, .all_done);
+        .rd_slot, .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed, .all_done,
+        .tl_mode(tl_r), .cfg_g0(g0_r), .cfg_dg(dg_r), .cfg_gn(gn_r), .cfg_wrap0(wrap_r),
+        .ct_we, .ct_wa(stg_w), .ct_j, .ct_d(stg_c[MC+9:0]), .dt_we, .dt_wa(stg_w), .dt_d({stg_wf, stg_dw}),
+        .rs_req, .rs_slot, .rs_ld, .rs_x(stg_x[N*CB-1:0]), .rs_busy, .rec_kind, .rec_k, .rd_paused);
 
     // ---- record FIFO (block RAM) with a head register ---------------------------------------------
     // The head is fetched two cycles after it becomes available; REC_CNT reads 0 until it is in
@@ -169,7 +210,7 @@ module lane_slice
     logic [FAW:0]   nmem;                          // records in fmem not yet fetched
     logic [RW*32-1:0] fq, head;
     logic fetch, fetch_d, head_v;
-    wire [RW*32-1:0] rec_w = {192'(rec_stats), rec_t, (NXW*32)'(rec_x), 23'b0, rec_absorbed, 2'b0, rec_slot};
+    wire [RW*32-1:0] rec_w = {192'(rec_stats), rec_t, (NXW*32)'(rec_x), rec_k, 5'b0, rec_kind, rec_absorbed, 2'b0, rec_slot};
     assign fetch = !head_v && !fetch_d && nmem != 0;
     always_ff @(posedge clk) begin
         if (rec_valid) begin
@@ -215,7 +256,7 @@ module lane_slice
         else if (b_addr == A_RD_T)                    r_word <= rd_t[31:0];
         else if (b_addr == A_RD_T + 1)                r_word <= rd_t[63:32];
         else if (b_addr >= A_RD_ST && b_addr < A_RD_ST + 6) r_word <= sw[(b_addr - A_RD_ST) * 32 +: 32];
-        else if (b_addr == A_RD_FL)                   r_word <= {30'b0, rd_absorbed, rd_done};
+        else if (b_addr == A_RD_FL)                   r_word <= {29'b0, rd_paused, rd_absorbed, rd_done};
         else if (b_addr == A_REC_CNT)                 r_word <= rec_cnt;
         else if (b_addr == A_RF_LEFT)                 r_word <= rf_left;
         else if (b_addr >= A_REC && b_addr < A_REC + RW) r_word <= head[(b_addr - A_REC) * 32 +: 32];

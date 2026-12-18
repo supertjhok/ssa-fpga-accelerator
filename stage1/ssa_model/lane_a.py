@@ -293,3 +293,228 @@ def export_text(model: CompiledModel, cfg: LaneConfig, T_end: float) -> str:
             r += [s, d]
         out.append(" ".join(map(str, r)))
     return "\n".join(out) + "\n"
+
+
+# ---- timeline mode (docs/board_tier1.md) -------------------------------------------------------
+NEVER = (1 << 64) - 1           # a stop that never comes (saturated time)
+FINAL, GRID, PAUSE = 0, 1, 2    # record kinds
+K_WIN, K_GRID, K_END = 0, 1, 2  # stop kinds
+
+
+@dataclass
+class Timeline:
+    """Per-lane schedule. Times are lane integers (Ft fraction bits). C[w][j], ce[w][j]: the rate
+    constants of window w; D[w]: its length (NEVER: unbounded); pause[w]: the slot pauses where
+    window w ends and the ARM applies actions[w]; wrap[w]: the window after w is WRAP0, not w + 1.
+    G0, DG, GN: GN grid times G0 + k DG (GN = 0: no grid). dseed: the ARM's division streams."""
+    C: list[list[int]]
+    ce: list[list[int]]
+    D: list[int]
+    pause: list[bool]
+    wrap: list[bool]
+    G0: int = NEVER
+    DG: int = 0
+    GN: int = 0
+    WRAP0: int = 0
+    actions: dict = field(default_factory=dict)
+    dseed: int = 0
+
+    @classmethod
+    def single(cls, model: CompiledModel, G0: int = NEVER, DG: int = 0, GN: int = 0) -> "Timeline":
+        """One unbounded window with the model's own constants (a plain time course)."""
+        return cls([list(model.C)], [list(model.ce)], [NEVER], [False], [False], G0, DG, GN)
+
+
+def sat_add(a: int, b: int) -> int:
+    return min(a + b, NEVER)
+
+
+def stop_of(g: int, nb: int, T: int) -> tuple[int, int]:
+    """Stop kind and time: window ends first at ties (hybrid.c applies divisions and time events
+    before it records a grid time), then grid times before T, then T."""
+    if nb <= g and nb <= T:
+        return K_WIN, nb
+    if g < T:
+        return K_GRID, g
+    return K_END, T
+
+
+@dataclass
+class Record:
+    kind: int
+    k: int                      # grid index (GRID, FINAL) or the window that ended (PAUSE)
+    x: tuple
+    t: int
+    stats: tuple                # events, stalls, trunc0, neg, ovf, gapx
+    absorbed: bool
+
+
+def _stats_tuple(st: TrajStats) -> tuple:
+    return (st.events, st.stalls, st.truncated_to_zero, st.negative, st.count_overflow, st.gap_exceeded)
+
+
+def simulate_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, stream: Stream, dstream: Stream,
+                T_end: float, out: list) -> None:
+    """One trajectory in timeline mode, from x0 at t = 0 to its FINAL record at T_end. Appends its
+    records to `out`. A pause applies the ARM's actions at once (the slot's own sequence does not
+    depend on when the ARM resumes it). `stream` is left where the slot's next trajectory starts,
+    `dstream` where its next division draws."""
+    from .arm_w5 import apply_actions
+    Ft = cfg.Ft if cfg.Ft is not None else 62 - max(1, math.ceil(math.log2(T_end + 1)))
+    T_int = int(round(T_end * (1 << Ft)))
+    W, FL, FR = cfg.W, cfg.neglog.F, cfg.recip.F
+    M = len(model.C)
+    cmax = (1 << cfg.count_bits) - 1
+    x = list(model.x0)
+    t = 0
+    st = TrajStats()
+    g, k = (tl.G0 if tl.GN > 0 else NEVER), 0
+    w = 0
+    nb = sat_add(0, tl.D[0])
+    while True:
+        s_att = (stream.s0, stream.s1)
+        C, ce = tl.C[w], tl.ce[w]
+        P = [C[j] * round_sig(_h(model.reac[j], x), cfg.Hm) for j in range(M)]
+        E = Emin = None
+        for j in range(M):
+            if P[j] > 0:
+                e = P[j].bit_length() + ce[j]
+                E = e if E is None or e > E else E
+                Emin = e if Emin is None or e < Emin else Emin
+        kind, stop = stop_of(g, nb, T_int)
+        cross = E is None
+        if not cross:
+            if E - Emin > cfg.W - 20:
+                st.gap_exceeded += 1
+            A = []
+            for j in range(M):
+                p = P[j]
+                if p == 0:
+                    A.append(0)
+                    continue
+                sh = W - E + ce[j]
+                a = p << sh if sh >= 0 else p >> (-sh)
+                if a == 0:
+                    st.truncated_to_zero += 1
+                A.append(a)
+            A0 = sum(A)
+            U = (stream.next64() >> 11) + 1
+            L = cfg.neglog(U)
+            R, n = cfg.recip(A0)
+            sh = Ft - FL - FR - (n - 1) + W - E
+            prod = round_sig(L, cfg.Wtau) * round_sig(R, cfg.Wtau)
+            tau = prod << sh if sh >= 0 else (prod + (1 << (-sh - 1))) >> (-sh)
+            cross = t + tau >= stop
+        if cross:
+            absorbed = E is None
+            _finish(stream, s_att)
+            t = stop
+            if kind == K_GRID:
+                out.append(Record(GRID, k, tuple(x), t, _stats_tuple(st), absorbed))
+                k += 1
+                g = NEVER if k >= tl.GN else sat_add(g, tl.DG)
+            elif kind == K_WIN:
+                if tl.pause[w]:
+                    out.append(Record(PAUSE, w, tuple(x), t, _stats_tuple(st), absorbed))
+                    apply_actions(tl.actions.get(w, []), x, dstream, cmax)
+                w = tl.WRAP0 if tl.wrap[w] else w + 1
+                nb = sat_add(nb, tl.D[w])
+            else:
+                out.append(Record(FINAL, k, tuple(x), t, _stats_tuple(st), absorbed))
+                return
+            continue
+        if tau == 0:
+            st.stalls += 1
+        r2 = stream.next64()
+        if cfg.Wsel > 0:
+            ssel = max(0, A0.bit_length() - cfg.Wsel)
+            target = (((r2 >> (64 - cfg.Wsel)) * (A0 >> ssel)) >> cfg.Wsel) << ssel
+        else:
+            target = (r2 * A0) >> 64
+        acc = 0
+        mu = M - 1
+        for j in range(M):
+            acc += A[j]
+            if acc > target:
+                mu = j
+                break
+        for s, d in model.net[mu]:
+            v = x[s] + d
+            if v < 0:
+                st.negative += 1
+            if v > cmax:
+                st.count_overflow += 1
+            x[s] = v
+        t += tau
+        st.events += 1
+
+
+def run_sequence_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: float, n: int, seed: int = 1,
+                    index: int = 0) -> list[Record]:
+    """n trajectories back to back on stream `index` (a slot with refill): all their records, in order."""
+    from .arm_w5 import dstream_state
+    stream = Stream(*stream_state(seed, index))
+    ds = Stream(*dstream_state(tl.dseed, index))
+    out: list[Record] = []
+    for _ in range(n):
+        simulate_tl(model, cfg, tl, stream, ds, T_end, out)
+    return out
+
+
+def _code_text(code) -> str:
+    return " ".join(f"{op} {float(a).hex()}" for op, a in code)
+
+
+def export_text_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: float) -> str:
+    """LANE_A 4: export_text's content (window 0's constants as the reactions' C, ce), then
+
+      TL G0 DG GN WRAP0 NW dseed
+      per window: D pause wrap  C_0 ce_0 ... C_{M-1} ce_{M-1}
+      NACT (pause windows with actions), then per window: w nactions, and per action
+        D n s...                         (divide)
+        A n (s len (op arg)*len)*n       (assign; arg as a C99 hex float)
+    """
+    base = export_text(model, cfg, T_end).replace("LANE_A 3", "LANE_A 4", 1)
+    out = [base.rstrip("\n"), f"TL {tl.G0} {tl.DG} {tl.GN} {tl.WRAP0} {len(tl.D)} {tl.dseed}"]
+    for w in range(len(tl.D)):
+        r = [tl.D[w], int(tl.pause[w]), int(tl.wrap[w])]
+        for j in range(len(model.C)):
+            r += [tl.C[w][j], tl.ce[w][j]]
+        out.append(" ".join(map(str, r)))
+    from .arm_w5 import Divide
+    acts = {w: a for w, a in tl.actions.items() if a}
+    out.append(str(len(acts)))
+    for w in sorted(acts):
+        out.append(f"{w} {len(acts[w])}")
+        for a in acts[w]:
+            if isinstance(a, Divide):
+                out.append("D " + " ".join(map(str, [len(a.species), *a.species])))
+            else:
+                parts = [f"A {len(a.targets)}"]
+                for s, c in zip(a.targets, a.codes):
+                    parts.append(f"{s} {len(c)} {_code_text(c)}")
+                out.append(" ".join(parts))
+    return "\n".join(out) + "\n"
+
+
+def action_blob(tl: Timeline) -> tuple[list[int], list[int]]:
+    """The ARM's form of the pause actions (include/ssa_w5.h; the C copy's loader builds the same):
+    (aoff per window, all ones for none; the flat blob of 32-bit words)."""
+    import struct
+    from .arm_w5 import Divide
+    aoff, blob = [0xFFFFFFFF] * len(tl.D), []
+    for w in sorted(w for w, a in tl.actions.items() if a):
+        aoff[w] = len(blob)
+        acts = tl.actions[w]
+        blob.append(len(acts))
+        for a in acts:
+            if isinstance(a, Divide):
+                blob += [0, len(a.species), *a.species]
+            else:
+                blob += [1, len(a.targets), *a.targets]
+                for c in a.codes:
+                    blob.append(len(c))
+                    for op, arg in c:
+                        lo, hi = struct.unpack("<II", struct.pack("<d", float(arg)))
+                        blob += [op, lo, hi]
+    return aoff, blob

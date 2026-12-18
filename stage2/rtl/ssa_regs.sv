@@ -1,7 +1,7 @@
 // Register map of ssa_top (32-bit word addresses). Mirrored in stage2/host.py; change both.
 //
 // Global
-//   ID       0x000  RO  32'h55A0_0003
+//   ID       0x000  RO  32'h55A0_0004
 //   GEOM     0x001  RO  {L, M, N, K_SLOTS} (bytes, L in 31:24)
 //   GEOM2    0x002  RO  {16'b0, MC, CB}
 //   RUN      0x004  RW  bit l: lane l issues slots while set
@@ -34,6 +34,13 @@
 //   STG_FT   0x02E  time fraction bits Ft (7 bits)
 //   STG_TL   0x030, STG_TH 0x031  T_end as a fixed-point integer (64 bits)
 //   STG_N    0x032  refill count
+// Staging for timeline mode (docs/board_tier1.md)
+//   STG_W    0x033  window index (SET_REACT writes that window's constants; SET_WIN its entry)
+//   STG_DL/DH 0x034/0x035  window length (64 bits; all ones: unbounded)
+//   STG_WF   0x036  window flags {wrap at 1, pause at 0}
+//   STG_GL/GH 0x037/0x038  first grid time G0;  STG_DGL/DGH 0x039/0x03A  grid step
+//   STG_GN   0x03B  grid times (0: none);  STG_WRAP 0x03C  the window after a wrap
+//   RSP      0x03F  RO  bit l: lane l holds a RESUME not yet applied
 // Commands, to the lanes in SEL
 //   CMD      0x040  WO  {op at 31:28, idx at 7:0}
 //              op 1 LOAD_SLOT   slot idx <- STG_X, STG_RNG; clears its time, statistics and done flag
@@ -43,16 +50,24 @@
 //              op 5 SET_X0      refill counts <- STG_X
 //              op 6 SET_REFILL  refill counter <- STG_N (trajectories to start after the loaded ones)
 //              op 7 SET_MODE    idx bit 0: refill mode (finished trajectories go to the record
-//                               FIFO and slots restart while the refill counter lasts)
+//                               FIFO and slots restart while the refill counter lasts); bit 1:
+//                               timeline mode (grid, windows, pauses; records always on)
+//              op 3 SET_REACT   writes window STG_W's constants (0 in the old mode)
+//              op 8 RESUME      {ld at 8, slot at 5:0}: unpause the slot at its next write-back,
+//                               loading STG_X first if ld. Allowed while running; one per lane at a
+//                               time (a second one while RSP is set is skipped, with ERR)
+//              op 9 SET_WIN     window STG_W <- {STG_WF, STG_D}
+//              op 10 SET_GRID   G0, grid step, grid times, wrap window <- staging
 // Readout
 //   RDSEL    0x048  WO  {lane at 15:8, slot at 5:0}; RDST.0 rises when the buffers below hold it
 //   RD_X     0x050..0x05F  counts, as STG_X
 //   RD_T     0x060, 0x061  final time (64 bits)
 //   RD_ST    0x062..0x067  statistics {gapx 32, ovf 16, neg 16, trunc0 32, stalls 32, events 40}
-//   RD_FL    0x068  {absorbed, done}
+//   RD_FL    0x068  {paused, absorbed, done}
 //   REC_CNT  0x069  records in the lane's FIFO, 0 while the head record is being fetched
 //   RF_LEFT  0x06A  refill counter
-//   REC      0x070..0x08F  head record: word 0 {absorbed at 8, slot at 5:0}, then the counts (as
+//   REC      0x070..0x08F  head record: word 0 {k at 31:16, kind at 10:9 (0 final, 1 grid, 2 pause),
+//                   absorbed at 8, slot at 5:0} (k: grid index, or the window that ended), then the counts (as
 //                   STG_X), the time (2 words), the statistics (6 words, as RD_ST)
 //   REC_POP  0x049  WO  {lane at 7:0}: drop that lane's head record
 // (RD_*, REC_CNT, RF_LEFT and REC read the lane named by the last RDSEL write.)
@@ -60,7 +75,7 @@
 // Bus: one write or one read per cycle; a read returns bus_rdata with bus_rvalid 5 + BP cycles
 // after bus_re (BP: ssa_top's broadcast stages).
 package ssa_regs;
-    localparam logic [31:0] ID_VALUE = 32'h55A0_0003;
+    localparam logic [31:0] ID_VALUE = 32'h55A0_0004;
     localparam logic [11:0] A_ID = 12'h000, A_GEOM = 12'h001, A_GEOM2 = 12'h002, A_RUN = 12'h004,
                             A_DONE = 12'h005, A_IDLE = 12'h006, A_SEL = 12'h007, A_ERR = 12'h008,
                             A_RDST = 12'h009, A_DMA_CTL = 12'h00A, A_DMA_BASE = 12'h00B,
@@ -71,8 +86,11 @@ package ssa_regs;
                             A_STG_N = 12'h032, A_REC_POP = 12'h049, A_REC_CNT = 12'h069, A_RF_LEFT = 12'h06A,
                             A_REC = 12'h070, A_LANE_LO = 12'h050, A_LANE_HI = 12'h08F,
                             A_CMD = 12'h040, A_RDSEL = 12'h048,
-                            A_RD_X = 12'h050, A_RD_T = 12'h060, A_RD_ST = 12'h062, A_RD_FL = 12'h068;
+                            A_RD_X = 12'h050, A_RD_T = 12'h060, A_RD_ST = 12'h062, A_RD_FL = 12'h068,
+                            A_STG_W = 12'h033, A_STG_DL = 12'h034, A_STG_DH = 12'h035, A_STG_WF = 12'h036,
+                            A_STG_GL = 12'h037, A_STG_GH = 12'h038, A_STG_DGL = 12'h039, A_STG_DGH = 12'h03A,
+                            A_STG_GN = 12'h03B, A_STG_WRAP = 12'h03C, A_RSP = 12'h03F;
     localparam logic [3:0] OP_LOAD_SLOT = 4'd1, OP_LOAD_STOICH = 4'd2, OP_SET_REACT = 4'd3,
                            OP_SET_TIME = 4'd4, OP_SET_X0 = 4'd5, OP_SET_REFILL = 4'd6,
-                           OP_SET_MODE = 4'd7;
+                           OP_SET_MODE = 4'd7, OP_RESUME = 4'd8, OP_SET_WIN = 4'd9, OP_SET_GRID = 4'd10;
 endpackage

@@ -75,7 +75,7 @@ module ssa_top
     localparam int RW = 1 + NXW + 2 + 6;           // record words (lane_slice)
     localparam int NB = (RW + 1) / 2;              // record beats
     logic [31:0] r_word [L];
-    logic [L-1:0] l_done, l_idle, l_err, l_headv, l_empty;
+    logic [L-1:0] l_done, l_idle, l_err, l_headv, l_empty, l_rsp;
     logic [63:0]  l_beat [L];
     logic [3:0]   dma_idx;
     logic [L-1:0] dma_pop;
@@ -83,7 +83,8 @@ module ssa_top
         lane_slice #(.LANE(l)) u_slice (
             .clk, .rst(brst[BP]), .bi_we(bwe[BP]), .bi_addr(ba[BP]), .bi_wdata(bd[BP]),
             .r_word(r_word[l]), .done(l_done[l]), .idle(l_idle[l]), .err(l_err[l]),
-            .dma_idx, .dma_pop(dma_pop[l]), .dma_beat(l_beat[l]), .head_vo(l_headv[l]), .empty(l_empty[l]));
+            .dma_idx, .dma_pop(dma_pop[l]), .dma_beat(l_beat[l]), .head_vo(l_headv[l]), .empty(l_empty[l]),
+            .rsp(l_rsp[l]));
     end
 
     // ---- record mux -------------------------------------------------------------------------------
@@ -157,13 +158,14 @@ module ssa_top
         .m_wdata, .m_wstrb, .m_wlast, .m_wvalid, .m_wready, .m_bresp, .m_bvalid, .m_bready);
 
     // ---- global registers -------------------------------------------------------------------------
-    logic [15:0] run_r, sel_r, done_r, idle_r;
+    logic [15:0] run_r, sel_r, done_r, idle_r, rsp_r;
     logic        err_r;
     logic [3:0]  rd_lane;
     logic [5:0]  rd_cnt;
     always_ff @(posedge clk) begin
         done_r <= 16'(l_done);
         idle_r <= 16'(l_idle);
+        rsp_r <= 16'(l_rsp);
         if (|l_err) err_r <= 1'b1;
         if (rd_cnt != 0) rd_cnt <= rd_cnt - 6'd1;
         if (we0) case (a0)
@@ -218,6 +220,7 @@ module ssa_top
             A_DMA_WR:   g_word <= dma_wr;
             A_DMA_ST:   g_word <= {dma_nrec[15:0], 15'b0, dma_idle_w && mx_idle};
             A_DMA_NREC: g_word <= dma_nrec;
+            A_RSP:   g_word <= 32'(rsp_r);
             default: g_word <= '0;
         endcase
     end

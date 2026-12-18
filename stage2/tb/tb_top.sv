@@ -1,7 +1,10 @@
 // Testbench for ssa_top: replays a bus program written by stage2/host.py (top_prog.txt) and prints
 // every read to top_reads.txt as "addr data" (hex), and every mark as "M cycle". The record DMA
 // writes into an AXI slave memory model (random ready and response delays); op D consumes its ring
-// as the ARM does (stage3/arm/ssarun.c).
+// as the ARM does (stage3/arm/ssarun.c). Op E (timeline mode, docs/board_tier1.md) does the same and
+// answers every PAUSE record as the ARM does: it loads the slot's next entry of top_resume.txt
+// ("lane slot count-words...", per slot in order: the counts after the ARM's actions, from the C
+// copy) with RESUME.
 `timescale 1ns/1ps
 module tb_top;
     import lane_model_pkg::*;
@@ -84,8 +87,23 @@ module tb_top;
         int unsigned d_dm, d_st, d_wr, d_nw, d_base, d_lg, d_rdp, d_nb, d_rb, d_ba;
         logic [31:0] d_r;
         logic [63:0] d_bt;
+        // op E
+        localparam int NXW = (N * CB + 31) / 32;
+        logic [31:0] rq [int][$];
+        logic [31:0] e_w [64];
+        int e_n, e_key, e_lane, e_slot, e_pauses;
         bit d_fin;
         maxpoll = 64'd200000000;
+        e_pauses = 0;
+        fi = $fopen("top_resume.txt", "r");
+        if (fi != 0) begin
+            while (!$feof(fi)) begin
+                rc = $fscanf(fi, "%d %d", e_lane, e_slot);
+                if (rc != 2) break;
+                for (int i = 0; i < NXW; i++) begin rc = $fscanf(fi, "%h", d); rq[e_lane * 64 + e_slot].push_back(d); end
+            end
+            $fclose(fi);
+        end
         fi = $fopen("top_prog.txt", "r");
         if (fi == 0) begin $display("FATAL: cannot open top_prog.txt"); $finish; end
         fo = $fopen("top_reads.txt", "w");
@@ -167,6 +185,53 @@ module tb_top;
                         end
                         if (polls > 200000) begin $display("FATAL: D timed out"); $finish; end
                     end while (!(d_fin && d_rdp == d_wr));
+                end
+                "E": begin                      // DMA drain (copy) answering pauses with RESUME
+                    rc = $fscanf(fi, "%h %h", m, d_nw);
+                    d_nb = (d_nw + 1) / 2;
+                    polls = 0;
+                    bus_read(A_DMA_BASE, d_r); d_base = d_r;
+                    bus_read(A_DMA_LOG2, d_r); d_lg = d_r;
+                    bus_read(A_DMA_RD, d_r); d_rdp = d_r;
+                    d_rb = 1 << (d_lg - 3);
+                    do begin
+                        bus_read(A_DONE, d_r); d_dm = d_r;
+                        bus_read(A_DMA_ST, d_r); d_st = d_r;
+                        bus_read(A_DMA_WR, d_r); d_wr = d_r;
+                        d_fin = (d_dm & m) == m && d_st[0];
+                        while (d_wr - d_rdp >= d_nb) begin
+                            e_n = 0;
+                            for (int b = 0; b < d_nb; b++) begin
+                                d_ba = (d_base >> 3) + ((d_rdp + b) & (d_rb - 1));
+                                d_bt = dmem[d_ba % MB];
+                                e_w[e_n++] = d_bt[31:0];
+                                if (2 * b + 1 < d_nw) e_w[e_n++] = d_bt[63:32];
+                            end
+                            e_lane = int'(e_w[0][15:12]);
+                            $fwrite(fo, "REC %0d", e_lane);
+                            for (int i = 0; i < e_n; i++) $fwrite(fo, " %h", e_w[i]);
+                            $fwrite(fo, "\n");
+                            d_rdp = d_rdp + d_nb;
+                            if (e_w[0][10:9] == 2'd2) begin              // pause: resume with the ARM's counts
+                                e_slot = int'(e_w[0][5:0]);
+                                e_key = e_lane * 64 + e_slot;
+                                if (rq[e_key].size() < NXW) begin $display("FATAL: no resume entry for lane %0d slot %0d", e_lane, e_slot); $finish; end
+                                do bus_read(A_RSP, d_r); while (d_r[e_lane]);
+                                bus_write(A_SEL, 32'(1) << e_lane);
+                                for (int i = 0; i < NXW; i++) bus_write(A_STG_X + 12'(i), rq[e_key].pop_front());
+                                bus_write(A_CMD, (32'(OP_RESUME) << 28) | 32'h100 | 32'(e_slot));
+                                e_pauses++;
+                            end
+                        end
+                        bus_write(A_DMA_RD, d_rdp);
+                        if (!d_fin) repeat (64) @(posedge clk);
+                        if (++polls % 2000 == 0) begin
+                            $display("E: cyc %0d done %h st %h wr %0d rd %0d pauses %0d", cyc, d_dm, d_st, d_wr, d_rdp, e_pauses);
+                            $fflush(fo);
+                        end
+                        if (polls > 400000) begin $display("FATAL: E timed out"); $finish; end
+                    end while (!(d_fin && d_rdp == d_wr));
+                    $fwrite(fo, "PAUSES %0d\n", e_pauses);
                 end
                 default: begin $display("FATAL: bad program op %s", op); $finish; end
             endcase

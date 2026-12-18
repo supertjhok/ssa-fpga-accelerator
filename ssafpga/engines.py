@@ -213,17 +213,40 @@ class Engine:
 
 
 class LaneC(Engine):
+    """The lane's bit-exact C copy (stage1/c/lane_a.c). Plain models at one time run as before;
+    everything else in timeline mode (docs/board_tier1.md, ssafpga/lane_w5.py): the output grid,
+    growth and division, time events, parameter changes, exactly what the board's lanes run."""
     name, device, method, exact, uses_streams = "lane_c", "cpu", "direct method (lane C copy)", True, True
     fixed_s = 0.1
+    grid = True
+    eps = 0.01                     # relative volume change per window (lane_w5)
+
+    @property
+    def supports(self):
+        from .lane_w5 import OK_FEATURES
+        return frozenset(OK_FEATURES)
+
+    @staticmethod
+    def _old(p) -> bool:
+        return p.plain and len(p.times) == 1
+
+    def capable(self, p):
+        why = super().capable(p)
+        if why or p.ir is None or self._old(p):
+            return why
+        from .lane_w5 import refuse
+        return refuse(p.ir, p.times)
 
     def eligible(self, p):
         if p.lattice is not None:
             return "lattice problems run expanded on the general engines"
-        if p.lane_size is None:
+        if self._old(p) and p.lane_size is None:
             return "does not fit a lane (max 32 reactions x 16 species, order <= 2)"
         return None
 
     def run(self, p, n, seed, first=0, threads=20, timeout=None):
+        if not self._old(p):
+            return self._run_tl(p, n, seed, first or 0, threads, timeout)
         from .simulate import _run
         os.environ["SSA_MOMENTS"] = "1"
         os.environ["SSA_MOMENT_BATCHES"] = str(BATCHES)
@@ -233,6 +256,43 @@ class LaneC(Engine):
         flags = {k: d[k] for k in ("stalls", "truncated_to_zero", "negative", "overflow")}
         return Chunk(self.name, n, seed, first, _parts(d), float(d["events"]),
                      time.perf_counter() - t0, dict(flags=flags))
+
+    def _run_tl(self, p, n, seed, first, threads, timeout):
+        from .lane_w5 import compile_tl
+        from ssa_model.lane_a import LaneConfig, export_text_tl
+        cfg = LaneConfig(count_bits=17)
+        cm, tl, grid = compile_tl(p.ir, p.T, p.times, eps=self.eps, cfg=cfg, dseed=seed)
+        path = _tmp(export_text_tl(cm, cfg, tl, p.T))
+        t0 = time.perf_counter()
+        try:
+            r = subprocess.run([str(config.lane_exe()), path, str(seed), str(first), str(n), "moments", str(threads)],
+                               capture_output=True, text=True, env=_env(), timeout=timeout)
+        finally:
+            Path(path).unlink()
+        if r.returncode != 0:
+            raise RuntimeError(f"lane_a.exe failed: {r.stderr[-2000:]}")
+        d = _last_json(r.stdout)
+        parts = tl_parts(d, grid, p.ir.x0)            # t = 0: before any event at 0 (hybrid.c)
+        info = {k: v for k, v in d.items() if not isinstance(v, (list, dict))}
+        info["windows"] = len(tl.D)
+        return Chunk(self.name, n, seed, first, parts, float(d["events"]), time.perf_counter() - t0, info)
+
+
+def tl_parts(d: dict, grid, x0) -> list[Moments]:
+    """Timeline-mode moments (lane grid points, then T) as the problem's grid: the point at t = 0,
+    if asked for, is the initial state."""
+    return tl_parts_from(_parts(d), grid, x0)
+
+
+def tl_parts_from(parts: list[Moments], grid, x0) -> list[Moments]:
+    if not grid.zero:
+        return parts
+    z = np.zeros(len(x0))
+    out = []
+    for q in parts:
+        out.append(Moments(q.n, np.concatenate([np.asarray(x0, float), q.mean]), np.concatenate([z, q.M2]),
+                           np.concatenate([z, q.M3]), np.concatenate([z, q.M4])))
+    return out
 
 
 class _StudyEngine(Engine):
@@ -654,21 +714,61 @@ class Board(Engine):
     net_program_s = 100.0
     loaded: tuple | None = None    # lane size of the image this session loaded
     link = None                    # net.Link of the session (10G path)
+    grid = True
+    eps = LaneC.eps
+    MOM_W = (0x40000 - 0x10000) // 4       # the job server's largest moment area (ssajob.c MOM_BIG_W)
+
+    @property
+    def supports(self):
+        from .lane_w5 import OK_FEATURES
+        return frozenset(OK_FEATURES)
+
+    @staticmethod
+    def _old(p) -> bool:
+        return LaneC._old(p)
+
+    def size(self, p):
+        """The lane size (reactions, species) of the image that runs p, or None."""
+        if self._old(p) or p.ir is None:
+            return p.lane_size
+        from .model import IMAGES
+        M, N = len(p.ir.reactions), len(p.ir.species)
+        return next(((m, n) for (m, n) in IMAGES if M <= m and N <= n), None)
+
+    def tl_batches(self, p) -> int:
+        """Jackknife groups of a timeline job: as many as the moment area holds, at most BATCHES."""
+        G = len([t for t in p.times if 0 < t < p.times[-1]]) + 1
+        return min(BATCHES, self.MOM_W // (10 * G * p.N))
+
+    def capable(self, p):
+        why = super().capable(p)
+        if why or p.ir is None or self._old(p):
+            return why
+        from .lane_w5 import refuse
+        why = refuse(p.ir, p.times)
+        if why:
+            return why
+        if self.tl_batches(p) < 8:
+            return "grid times x species too many for the job server's moment memory"
+        return None
 
     def net_image(self, p) -> Path | None:
-        img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}_net".format(BOARD_IMAGES[p.lane_size], *p.lane_size)
+        size = self.size(p)
+        if size is None:
+            return None
+        img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}_net".format(BOARD_IMAGES[size], *size)
         elf = config.arm_work() / "ws" / "ssajob" / "build" / "ssajob.elf"
         return img if (img / "ssa_zc706.bit").exists() and elf.exists() else None
 
     _compiled = (None, None)            # (model path and mtime, CompiledModel) of the last job
 
     def image_id(self, p) -> int:
-        return int("55A1{:02X}{:02X}".format(self.lanes(p), p.lane_size[0]), 16)
+        return int("55A1{:02X}{:02X}".format(self.lanes(p), self.size(p)[0]), 16)
 
     def probe(self, p) -> bool:
         """Is the board already serving this lane size's 10G image? (one quick UDP request; a
         session that finds it so skips the bring-up.)"""
-        if p.lane_size is None or not self.net_image(p):
+        if self.size(p) is None or not self.net_image(p):
             return False
         from . import net
         link = Board.link or net.Link(timeout=0.2, tries=2)
@@ -677,7 +777,7 @@ class Board(Engine):
         except net.NetError:
             ok = False
         if ok:
-            Board.loaded, Board.link = p.lane_size, link
+            Board.loaded, Board.link = self.size(p), link
             link.tries = 8
         elif link is not Board.link:
             link.close()
@@ -685,13 +785,13 @@ class Board(Engine):
 
     def drain_rate(self, p) -> float:
         """Records per second the ARM can take from the record DMA."""
-        if p.lane_size is not None and self.net_image(p):
+        if self.size(p) is not None and self.net_image(p):
             return 1.0 / (0.27e-6 + 0.086e-6 * p.N)
         return 2.8e6
 
     def costs(self, p) -> tuple[float, float, float]:
         """(fixed per call, extra for loading the image, per record) in seconds."""
-        if p.lane_size is not None and self.net_image(p):
+        if self.size(p) is not None and self.net_image(p):
             return Board.net_fixed_s, Board.net_program_s, 0.0
         return Board.fixed_s, Board.program_s, Board.readback_s
 
@@ -699,17 +799,20 @@ class Board(Engine):
         self.allow = allow
 
     def lanes(self, p) -> int:
-        return BOARD_IMAGES[p.lane_size]
+        return BOARD_IMAGES[self.size(p)]
 
     def eligible(self, p):
         if not self.allow:
             return "board not allowed for this job"
-        if p.lattice is not None or p.lane_size is None:
+        if p.lattice is not None or self.size(p) is None:
             return "does not fit a lane (max 32 reactions x 16 species, order <= 2)"
         from .model import Model
-        if not isinstance(p.model, Model) or not Path(p.model.path).exists():
+        if self._old(p) and (not isinstance(p.model, Model) or not Path(p.model.path).exists()):
             return "the board runs a model loaded from a .net file"
-        img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}".format(BOARD_IMAGES[p.lane_size], *p.lane_size)
+        size = self.size(p)
+        img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}".format(BOARD_IMAGES[size], *size)
+        if not self._old(p) and not self.net_image(p):
+            return f"timeline mode runs over the 10G path: no image {img.name}_net (or no ssajob.elf)"
         if not (img / "ssa_zc706.bit").exists() and not self.net_image(p):
             return f"no image {img.name}"
         busy = foreign_board_tools()
@@ -771,17 +874,19 @@ class Board(Engine):
             ok = net.serving(Board.link) and Board.link.info()["image_id"] == want
         except net.NetError:
             ok = False
-        if not ok or Board.loaded != p.lane_size:
+        if not ok or Board.loaded != self.size(p):
             if not ok:
                 busy = foreign_board_tools()
                 if busy:
                     raise RuntimeError("JTAG tools already running (" + ", ".join(busy) + ")")
                 net.bring_up(img, Board.link, program=True)
                 programmed = True
-            Board.loaded = p.lane_size
+            Board.loaded = self.size(p)
         per_lane = -(-n // L)
         refill = max(1, per_lane - 64)        # refill mode: records go through the DMA to the moment drain
-        g = host.Geometry(*p.lane_size)
+        g = host.Geometry(*self.size(p))
+        if not self._old(p):
+            return self._run_tl(p, seed, first, timeout, L, g, refill, programmed, t0)
         key = (str(p.model.path), Path(p.model.path).stat().st_mtime)
         if Board._compiled[0] != key:
             Board._compiled = (key, CompiledModel.from_net_file(key[0]))
@@ -799,6 +904,50 @@ class Board(Engine):
         return Chunk(self.name, r.records, seed, first, parts, float(r.events), time.perf_counter() - t0,
                      dict(path="10G", programmed=programmed, streams=64 * L, refill=refill, drain_s=r.drain_s,
                           job_s=r.job_s, wall_s=r.wall_s, flagged=r.flagged, udp=r.udp))
+
+    def _run_tl(self, p, seed, first, timeout, L, g, refill, programmed, t0):
+        """Timeline mode (docs/board_tier1.md): the model compiled to windows (lane_w5, as LaneC),
+        loaded once to every lane; the ARM answers pauses with the window's actions and folds grid
+        and final records into moments per grid time (job values = grid points x species)."""
+        from . import net
+        import host
+        from .lane_w5 import compile_tl
+        from ssa_model.lane_a import LaneConfig, action_blob
+        cfg = LaneConfig(count_bits=g.CB)
+        cm, tl, grid = compile_tl(p.ir, p.T, p.times, eps=self.eps, cfg=cfg, dseed=seed)
+        prog = host.Program()
+        prog.w(host.A_RUN, 0)
+        prog.poll(host.A_IDLE, (1 << L) - 1, (1 << L) - 1)
+        used = (1 << L) - 1
+        host.load_timeline(prog, g, cm, tl, cfg, p.T, used)
+        for l in range(L):
+            host.load_slots(prog, g, list(cm.x0), l, seed, first + 64 * l)
+            host.set_refill(prog, g, list(cm.x0), l, refill)
+        prog.w(host.A_SEL, used)
+        prog.cmd(host.OP_SET_MODE, host.MODE_REFILL | host.MODE_TL)
+        host.dma_setup(prog, 0x10000000, 20)
+        prog.w(host.A_RUN, used)
+        aoff, blob = action_blob(tl)
+        prog.arm_tl_drain(used, g.rec_words, 2, tl.GN, tl.dseed, [first + 64 * l for l in range(L)], aoff, blob)
+        prog.w(host.A_RUN, 0)
+        prog.poll(host.A_IDLE, used, used)
+        prog.w(host.A_DMA_CTL, 0)
+        B = self.tl_batches(p)
+        nval = (tl.GN + 1) * p.N
+        r = net.run_job(Board.link, net.encode(prog.ops), nsp=p.N, cb=g.CB, batches=B, nval=nval,
+                        timeout=timeout or 3600.0)
+        if r.status != net.ST_DONE:
+            raise RuntimeError(f"board job failed: error {r.err[0]} at program word {r.err[1]}")
+        fin = r.mom[:, -p.N, 0].sum() if r.mom is not None else 0     # records at T
+        if fin != L * (64 + refill):
+            raise RuntimeError(f"board job finished {fin:.0f} trajectories, expected {L * (64 + refill)}")
+        parts = [Moments(float(b[0, 0]), b[:, 1].copy(), b[:, 2].copy(), b[:, 3].copy(), b[:, 4].copy())
+                 for b in r.mom if b[0, 0] > 0]
+        parts = tl_parts_from(parts, grid, p.ir.x0)
+        return Chunk(self.name, int(fin), seed, first, parts, float(r.events), time.perf_counter() - t0,
+                     dict(path="10G", mode="timeline", programmed=programmed, streams=64 * L, refill=refill,
+                          windows=len(tl.D), batches=B, drain_s=r.drain_s, job_s=r.job_s, wall_s=r.wall_s,
+                          flagged=r.flagged, udp=r.udp))
 
     def streams(self, p) -> int:
         return 64 * self.lanes(p)

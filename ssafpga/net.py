@@ -122,6 +122,9 @@ def encode(ops: list[str]) -> list[int]:
     words = []
     for line in ops:
         t = line.split()
+        if t[0] == "T":                       # the timeline drain: variable length (ssajob.c op 10)
+            words += [10, *(int(x, 16) for x in t[1:])]
+            continue
         code, nargs = OPS[t[0]]
         args = [int(x, 16) for x in t[1:]]
         assert len(args) == nargs, line
@@ -152,15 +155,16 @@ def serving(link: Link) -> bool:
 
 
 def run_job(link: Link, prog_words: list[int], nsp: int = 0, cb: int = 17, batches: int = 32,
-            timeout: float = 1800.0, poll: float = 0.02) -> JobResult:
-    """poll: the longest wait between status reads; short jobs are polled faster (from 1 ms)."""
+            timeout: float = 1800.0, poll: float = 0.02, nval: int = 0) -> JobResult:
+    """poll: the longest wait between status reads; short jobs are polled faster (from 1 ms).
+    nval: moments per batch (0: nsp; a timeline job: grid points x nsp)."""
     if len(prog_words) > PROG_MAX_W:
         raise NetError(f"program of {len(prog_words)} words; the mailbox holds {PROG_MAX_W}")
     t0 = time.perf_counter()
     r0, q0 = link.requests, link.retries
     seq = (link.words(A_CMD, 2)[1] + 1) & 0xFFFFFFFF
     link.write(A_PROG, struct.pack(f"<{len(prog_words)}I", *prog_words))
-    link.write(A_JOB, struct.pack("<8I", len(prog_words), nsp, cb, batches, 0, 0, 0, 0))
+    link.write(A_JOB, struct.pack("<8I", len(prog_words), nsp, cb, batches, 0, nval, 0, 0))
     link.write(A_CMD, struct.pack("<II", JOB_MAGIC, seq))
     while True:
         done, status = link.words(A_STATE, 2)
@@ -169,7 +173,7 @@ def run_job(link: Link, prog_words: list[int], nsp: int = 0, cb: int = 17, batch
         if time.perf_counter() - t0 > timeout:
             raise NetError(f"job {seq} still running after {timeout:.0f} s (status {status:#x})")
         time.sleep(min(poll, max(0.001, (time.perf_counter() - t0) / 20)))
-    res = link.words(A_RES, 11)
+    res = link.words(A_RES, 12)
     nout, records, ec, epc, flagged = res[:5]
     events = res[5] | res[6] << 32
     drain = (res[7] | res[8] << 32) / GT_HZ
@@ -177,7 +181,9 @@ def run_job(link: Link, prog_words: list[int], nsp: int = 0, cb: int = 17, batch
     out = link.words(A_OUT, nout) if nout else []
     mom = None
     if status == ST_DONE and nsp:
-        mom = np.frombuffer(link.read(A_MOM, batches * nsp * 40), dtype="<f8").reshape(batches, nsp, 5).copy()
+        nv = nval or nsp
+        at = res[11] or A_MOM                # an older job server: always A_MOM
+        mom = np.frombuffer(link.read(at, batches * nv * 40), dtype="<f8").reshape(batches, nv, 5).copy()
     return JobResult(status, records, flagged, events, drain, job, time.perf_counter() - t0, out, mom,
                      (ec, epc), dict(requests=link.requests - r0, retries=link.retries - q0))
 

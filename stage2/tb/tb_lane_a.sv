@@ -22,10 +22,15 @@ module tb_lane_a;
     logic [7:0] cfg_ra [M], cfg_rb [M];
     logic ld_dwe = 0; logic [7:0] ld_daddr = 0; logic [N*8-1:0] ld_ddata;
 
+    // timeline mode off; window 0's constants (CONFIG lanes read them from the window table)
+    logic ct_we = 0; logic [7:0] ct_j = 0; logic [MC+9:0] ct_d = 0;
     lane_a dut (.clk, .run, .cfg_c, .cfg_ce, .cfg_rt, .cfg_ra, .cfg_rb, .ld_dwe, .ld_daddr, .ld_ddata, .cfg_ft(7'(FT_DEFAULT)), .cfg_tint(64'(TINT_DEFAULT)),
                 .ld_we, .ld_slot, .ld_x, .ld_rng, .rd_slot, .gate(1'b1), .rf_mode(1'b0), .rf_x0('0), .rf_set(1'b0),
                 .rf_n(32'd0), .rf_left(), .rec_valid(), .rec_slot(), .rec_absorbed(), .rec_x(), .rec_t(), .rec_stats(), .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed,
-                .all_done);
+                .all_done,
+                .tl_mode(1'b0), .cfg_g0(64'd0), .cfg_dg(64'd0), .cfg_gn(16'd0), .cfg_wrap0(9'd0),
+                .ct_we, .ct_wa(9'd0), .ct_j, .ct_d, .dt_we(1'b0), .dt_wa(9'd0), .dt_d(66'd0),
+                .rs_req(1'b0), .rs_slot(6'd0), .rs_ld(1'b0), .rs_x('0), .rs_busy(), .rec_kind(), .rec_k(), .rd_paused());
 
     initial begin
         string init_f, out_f;
@@ -45,8 +50,13 @@ module tb_lane_a;
             cfg_rb[j] = 8'(RB[j]);
         end
         for (int i = 0; i < N; i++) ld_x[i*CB +: CB] = CB'(X0[i]);
-        if (CONFIG) begin                              // stoichiometry table
+        if (CONFIG) begin                              // stoichiometry table, window 0's constants
             repeat (2) @(posedge clk);
+            for (int j = 0; j < M; j++) begin
+                @(negedge clk);
+                ct_we = 1; ct_j = 8'(j); ct_d = {10'(CE_DEFAULT[j]), MC'(C_DEFAULT[j])};
+            end
+            @(negedge clk) ct_we = 0;
             for (int j = 0; j < M; j++) begin
                 @(negedge clk);
                 ld_dwe = 1; ld_daddr = 8'(j);

@@ -24,7 +24,7 @@ from ssa_model.lane_a import CompiledModel, LaneConfig  # noqa: E402
 from ssa_model.xoroshiro import stream_states  # noqa: E402
 
 # ---- register map (rtl/ssa_regs.sv) -----------------------------------------------------------
-ID_VALUE = 0x55A00003
+ID_VALUE = 0x55A00004
 A_ID, A_GEOM, A_GEOM2, A_RUN, A_DONE, A_IDLE, A_SEL, A_ERR, A_RDST = 0x000, 0x001, 0x002, 0x004, 0x005, 0x006, 0x007, 0x008, 0x009
 A_STG_X, A_STG_RNG, A_STG_D, A_STG_C, A_STG_RC, A_STG_FT, A_STG_TL, A_STG_TH = 0x010, 0x020, 0x024, 0x02C, 0x02D, 0x02E, 0x030, 0x031
 A_CMD, A_RDSEL = 0x040, 0x048
@@ -33,6 +33,12 @@ A_STG_N, A_REC_POP, A_REC_CNT, A_RF_LEFT, A_REC = 0x032, 0x049, 0x069, 0x06A, 0x
 OP_LOAD_SLOT, OP_LOAD_STOICH, OP_SET_REACT, OP_SET_TIME = 1, 2, 3, 4
 OP_SET_X0, OP_SET_REFILL, OP_SET_MODE = 5, 6, 7
 A_DMA_CTL, A_DMA_BASE, A_DMA_LOG2, A_DMA_RD, A_DMA_WR, A_DMA_ST, A_DMA_NREC = 0x00A, 0x00B, 0x00C, 0x00D, 0x00E, 0x00F, 0x003
+# timeline mode (docs/board_tier1.md)
+A_STG_W, A_STG_DL, A_STG_DH, A_STG_WF = 0x033, 0x034, 0x035, 0x036
+A_STG_GL, A_STG_GH, A_STG_DGL, A_STG_DGH, A_STG_GN, A_STG_WRAP, A_RSP = 0x037, 0x038, 0x039, 0x03A, 0x03B, 0x03C, 0x03F
+OP_RESUME, OP_SET_WIN, OP_SET_GRID = 8, 9, 10
+MODE_REFILL, MODE_TL = 1, 2
+REC_FINAL, REC_GRID, REC_PAUSE = 0, 1, 2
 
 
 @dataclass
@@ -90,6 +96,20 @@ class Program:
         """Drain the record FIFOs of the lanes in a mask until every one is done and empty."""
         self.ops.append(f"Q {lanes:x} {nwords:x}")
 
+    def tl_drain(self, lanes: int, nwords: int) -> None:
+        """Timeline mode: consume the record DMA ring until every lane in the mask is done, answering
+        each PAUSE record with RESUME (testbench: from top_resume.txt; ARM: its actions)."""
+        self.ops.append(f"E {lanes:x} {nwords:x}")
+
+    def arm_tl_drain(self, lanes: int, nwords: int, mode: int, GN: int, dseed: int, firsts: list[int],
+                     aoff: list[int], blob: list[int]) -> None:
+        """The ARM job server's timeline drain (stage3/arm/ssajob.c op 10; mode 0 copy, 2 moments):
+        the pause actions run on the ARM. Not for tb_top (op E there)."""
+        firsts = (list(firsts) + [0] * 16)[:16]
+        words = [lanes, nwords, mode, GN, dseed & 0xFFFFFFFF, dseed >> 32 & 0xFFFFFFFF, *firsts,
+                 len(aoff), *aoff, len(blob), *blob]
+        self.ops.append("T " + " ".join(f"{w:x}" for w in words))
+
     def dma_drain(self, lanes: int, nwords: int, mode: int = 0) -> None:
         """Consume the record DMA ring until every lane in the mask is done and all is written.
         mode 0: copy the records out; 1 (board only): fold them into per-lane hashes and per-slot
@@ -108,6 +128,7 @@ def load_model(p: Program, g: Geometry, m: CompiledModel, cfg: LaneConfig, T_end
     """The model's tables and time format, to every lane in the mask `lanes` (broadcast)."""
     t = lane_tables(m, g.M, g.N)
     p.w(A_SEL, lanes)
+    p.w(A_STG_W, 0)
     for j in range(g.M):
         p.w(A_STG_C, ((t["ce"][j] & 0x3FF) << g.MC) | t["C"][j])
         p.w(A_STG_RC, (t["rb"][j] << 10) | (t["ra"][j] << 2) | t["rt"][j])
@@ -121,6 +142,60 @@ def load_model(p: Program, g: Geometry, m: CompiledModel, cfg: LaneConfig, T_end
     p.w(A_STG_TL, T_int & 0xFFFFFFFF)
     p.w(A_STG_TH, T_int >> 32)
     p.cmd(OP_SET_TIME)
+
+
+def load_timeline(p: Program, g: Geometry, m: CompiledModel, tl, cfg: LaneConfig, T_end: float, lanes: int) -> None:
+    """A timeline-mode model (ssa_model.lane_a.Timeline) to the lanes in the mask: the constants of
+    every window (window 0 last, with the reaction structure), the window table, stoichiometry, time
+    and grid. Load before the slots: LOAD_SLOT reads window 0's entry and the grid."""
+    t = lane_tables(m, g.M, g.N)
+    NW = len(tl.D)
+    if NW > 512:
+        raise ValueError(f"{NW} windows: the lane holds 512")
+    p.w(A_SEL, lanes)
+    for w in reversed(range(NW)):
+        p.w(A_STG_W, w)
+        for j in range(g.M):
+            C = tl.C[w][j] if j < len(tl.C[w]) else 0
+            ce = tl.ce[w][j] if j < len(tl.ce[w]) else 0
+            p.w(A_STG_C, ((ce & 0x3FF) << g.MC) | C)
+            if w == 0:
+                p.w(A_STG_RC, (t["rb"][j] << 10) | (t["ra"][j] << 2) | t["rt"][j])
+            p.cmd(OP_SET_REACT, j)
+        D = tl.D[w]
+        p.w(A_STG_DL, D & 0xFFFFFFFF)
+        p.w(A_STG_DH, D >> 32)
+        p.w(A_STG_WF, (int(tl.wrap[w]) << 1) | int(tl.pause[w]))
+        p.cmd(OP_SET_WIN)
+    for j in range(g.M):
+        for i, wd in enumerate(words(pack(t["delta"][j], 8), g.ndw)):
+            p.w(A_STG_D + i, wd)
+        p.cmd(OP_LOAD_STOICH, j)
+    Ft, T_int = ft_tint(cfg, T_end)
+    p.w(A_STG_FT, Ft)
+    p.w(A_STG_TL, T_int & 0xFFFFFFFF)
+    p.w(A_STG_TH, T_int >> 32)
+    p.cmd(OP_SET_TIME)
+    G0 = tl.G0 & ((1 << 64) - 1)
+    p.w(A_STG_GL, G0 & 0xFFFFFFFF)
+    p.w(A_STG_GH, G0 >> 32)
+    p.w(A_STG_DGL, tl.DG & 0xFFFFFFFF)
+    p.w(A_STG_DGH, tl.DG >> 32)
+    p.w(A_STG_GN, tl.GN)
+    p.w(A_STG_WRAP, tl.WRAP0)
+    p.cmd(OP_SET_GRID)
+
+
+def decode_tl_record(g: Geometry, w: list[int], first: int, n_real: int) -> tuple[int, int, str]:
+    """A timeline record's words, as (slot, kind, a line of the C copy's `recs` output)."""
+    slot, absorbed, kind, k = w[0] & 0x3F, (w[0] >> 8) & 1, (w[0] >> 9) & 3, w[0] >> 16
+    x = sum(v << (32 * i) for i, v in enumerate(w[1:1 + g.nxw]))
+    counts = [(x >> (g.CB * i)) & ((1 << g.CB) - 1) for i in range(n_real)]
+    t = w[1 + g.nxw] | (w[2 + g.nxw] << 32)
+    st = sum(v << (32 * i) for i, v in enumerate(w[3 + g.nxw:9 + g.nxw]))
+    stats = [st & (1 << 40) - 1, (st >> 40) & 0xFFFFFFFF, (st >> 72) & 0xFFFFFFFF, (st >> 104) & 0xFFFF,
+             (st >> 120) & 0xFFFF, (st >> 136) & 0xFFFFFFFF]
+    return slot, kind, " ".join(map(str, [first + slot, kind, k, t, *stats, absorbed, *counts]))
 
 
 def load_slots(p: Program, g: Geometry, x0: list[int], lane: int, seed: int, first: int) -> None:

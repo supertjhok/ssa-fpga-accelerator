@@ -38,7 +38,11 @@ for name, dom, src in (("ssarun", "a9_0", "ssarun.c"), ("pwrmon1", "a9_1", "pwrm
     shutil.copy(os.path.join(HERE, src), os.path.join(WS, name, "src", src))
     uc = os.path.join(WS, name, "src", "UserConfig.cmake")      # -O2 (the template's default is -O0)
     t = open(uc).read()
-    open(uc, "w").write(re.sub(r"set\(USER_COMPILE_OPTIMIZATION_LEVEL -O\w\)", "set(USER_COMPILE_OPTIMIZATION_LEVEL -O2)", t))
+    t = re.sub(r"set\(USER_COMPILE_OPTIMIZATION_LEVEL -O\w\)", "set(USER_COMPILE_OPTIMIZATION_LEVEL -O2)", t)
+    if name == "ssajob":                  # timeline actions (include/ssa_w5.h) need libm
+        shutil.copy(os.path.join(HERE, "..", "..", "include", "ssa_w5.h"), os.path.join(WS, name, "src", "ssa_w5.h"))
+        t = re.sub(r"set\(USER_LINK_LIBRARIES\n\)", "set(USER_LINK_LIBRARIES\nm\n)", t)
+    open(uc, "w").write(t)
     if name == "pwrmon1":
         ld = os.path.join(WS, name, "src", "lscript.ld")
         s = open(ld).read()

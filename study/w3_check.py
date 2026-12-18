@@ -245,13 +245,20 @@ def main() -> int:
     # a mean bias of about 0.06-0.07 SD (Euler-Maruyama; 0.01-0.04 at constant volume), shrinking with the step
     hyb = E.HybridCpu()
     hyb.epsc, hyb.stab = 0.001, 0.002
-    engs = {e.name: e for e in (E.RssaCpu(), hyb, E.JumpCpu(), E.TauLeapCpu(), E.DmGpu())}
+    engs = {e.name: e for e in (E.RssaCpu(), hyb, E.JumpCpu(), E.TauLeapCpu(), E.DmGpu(), E.LaneC())}
     recs, bad = [], 0
     ref_pool = E.IrRef()
     for name, mdl, times, kind, arg in cases():
         if a.only and a.only not in name:
             continue
         G, K = len(times), len(mdl.ir.species) + len(mdl.ir.observables)
+        pp = E.Problem(mdl, times[-1], times=times)
+        whys = {en: engs[en].capable(pp) or engs[en].eligible(pp) for en in a.engines.split(",")}
+        if all(whys.values()):                      # no engine runs it: no reference either
+            for en, why in whys.items():
+                print(f"SKIP  {en:11s} {name:52s} ({why})", flush=True)
+                recs.append(dict(case=name, engine=en, skipped=why))
+            continue
         ref_mom = None
         if kind == "cme":
             mu, var = cme(mdl.ir, times, arg)
@@ -268,6 +275,12 @@ def main() -> int:
             ref_mom = ref_pool.run(p, a.n_ref if not a.quick else 4000, 991).mom
             mu, var = ref_mom.mean, ref_mom.var
         for en in a.engines.split(","):
+            pp = E.Problem(mdl, times[-1], times=times)
+            why = engs[en].capable(pp) or engs[en].eligible(pp)
+            if why:
+                print(f"SKIP  {en:11s} {name:52s} ({why})", flush=True)
+                recs.append(dict(case=name, engine=en, skipped=why))
+                continue
             mom, wall, info = run_engine(engs[en], mdl, times, n, 4242)
             zmax, ymax = score(mom, mu, var, ref_mom=ref_mom)
             bias = float(np.max(np.abs(mom.mean - np.asarray(mu)) / np.sqrt(np.maximum(np.asarray(var), 1e-300))))
@@ -281,8 +294,10 @@ def main() -> int:
                              pass_=ok, known=known, wall_s=wall))
     if not a.only:
         Path(a.out).write_text("\n".join(json.dumps(r) for r in recs) + "\n")
-    nk = sum(1 for r in recs if r["known"])
-    print(f"{sum(r['pass_'] for r in recs)}/{len(recs)} pass, {nk} known (approximate engines), {bad} fail")
+    nk = sum(1 for r in recs if r.get("known"))
+    ran = [r for r in recs if "skipped" not in r]
+    print(f"{sum(r['pass_'] for r in ran)}/{len(ran)} pass, {nk} known (approximate engines), {bad} fail, "
+          f"{len(recs) - len(ran)} skipped (engine not capable)")
     return 1 if bad else 0
 
 

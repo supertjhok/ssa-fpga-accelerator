@@ -1,0 +1,14 @@
+{"case": "growth (exponential), Poisson", "engine": "lane_c", "ref": "ode", "n": 20000, "times": [1.0, 2.0, 3.0], "zmax": 1.4841785866056783, "ymax": 1.4123130208093804, "bias_sd": 0.010494727430807406, "pass_": true, "known": null, "wall_s": 0.055310099851340055}
+{"case": "growth + division (binomial), Poisson", "engine": "lane_c", "ref": "exact", "n": 20000, "times": [1.0, 2.0, 3.0, 4.0], "zmax": 1.3184804820268552, "ymax": 2.3104491647002616, "bias_sd": 0.009323064897032971, "pass_": true, "known": null, "wall_s": 0.07881200010888278}
+{"case": "linear volume law, Poisson", "engine": "lane_c", "ref": "ode", "n": 20000, "times": [1.0, 2.0, 4.0], "zmax": 1.3400151577238095, "ymax": 0.8951951987753083, "bias_sd": 0.009475338049192667, "pass_": true, "known": null, "wall_s": 0.0857696000020951}
+{"case": "rational law (Hill repression), CME", "engine": "lane_c", "skipped": "does not run rational"}
+{"case": "Michaelis-Menten degradation, CME", "engine": "lane_c", "skipped": "does not run rational"}
+{"case": "mass action of order 3, CME", "engine": "lane_c", "skipped": "does not run order3"}
+{"case": "time-dependent law (sinusoidal forcing), Poisson", "engine": "lane_c", "skipped": "does not run time_dependent"}
+{"case": "time event on a parameter, Poisson", "engine": "lane_c", "ref": "ode", "n": 20000, "times": [1.0, 2.0, 3.0, 6.0], "zmax": 0.5815878764877431, "ymax": 0.9518258545960433, "bias_sd": 0.004112447313203674, "pass_": true, "known": null, "wall_s": 0.06305349990725517}
+{"case": "time event on a species (bolus)", "engine": "lane_c", "ref": "ir_ref", "n": 20000, "times": [2.0, 3.0, 4.0, 8.0], "zmax": 0.9176601709606685, "ymax": 1.2409276569435403, "bias_sd": 0.00917853171172769, "pass_": true, "known": null, "wall_s": 0.06543650012463331}
+{"case": "state event (threshold)", "engine": "lane_c", "skipped": "does not run state_event"}
+{"case": "rational law reading a growing volume, division", "engine": "lane_c", "skipped": "does not run rational"}
+{"case": "Vilar oscillator, growth + division, genes kept", "engine": "lane_c", "ref": "ir_ref", "n": 20000, "times": [5.0, 15.0, 30.0], "zmax": 1.4941102059306839, "ymax": 1.476471231294933, "bias_sd": 0.014983644163006599, "pass_": true, "known": null, "wall_s": 22.14079159987159}
+{"case": "large counts: Hill, growth + division (hybrid's CLE part)", "engine": "lane_c", "skipped": "does not run rational"}
+{"case": "observable on a grid (dimerisation), ir_ref", "engine": "lane_c", "skipped": "does not run observables"}

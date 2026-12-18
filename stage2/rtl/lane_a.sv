@@ -68,7 +68,33 @@ module lane_a
     output logic [167:0]     rd_stats,         // {gapx 32, ovf 16, neg 16, trunc0 32, stalls 32, events 40}
     output logic             rd_done,
     output logic             rd_absorbed,
-    output logic             all_done
+    output logic             all_done,
+    // ---- timeline mode (docs/board_tier1.md; CONFIG = 1 only, tie to 0 otherwise) ----
+    // Each slot also keeps a grid clock (g, k), a window (w, its end nb, flags {wrap, pause}) and
+    // a paused bit; its stop is the earliest of nb, g and T_end (window ends first at ties). An
+    // attempt that reaches its stop, or finds every propensity zero, moves the slot to the stop
+    // instead of making an event: GRID emits a record and steps g; WIN moves to the next window
+    // (and pauses with a record if flagged); END emits the final record (refill or done).
+    input  wire              tl_mode,
+    input  wire  [63:0]      cfg_g0,           // first grid time
+    input  wire  [63:0]      cfg_dg,           // grid step
+    input  wire  [15:0]      cfg_gn,           // grid times (0: none)
+    input  wire  [8:0]       cfg_wrap0,        // the window after one flagged wrap
+    input  wire              ct_we,            // window constants (only while the pipeline is empty):
+    input  wire  [8:0]       ct_wa,            //   reaction ct_j of window ct_wa <- {ce, C}; in CONFIG
+    input  wire  [7:0]       ct_j,             //   lanes these replace cfg_c and cfg_ce
+    input  wire  [MC+9:0]    ct_d,
+    input  wire              dt_we,            // window table (only while the pipeline is empty):
+    input  wire  [8:0]       dt_wa,            //   window dt_wa <- {wrap, pause, length}
+    input  wire  [65:0]      dt_d,
+    input  wire              rs_req,           // RESUME a paused slot (any time; one pending at a time):
+    input  wire  [5:0]       rs_slot,          //   applied at the slot's next write-back while running,
+    input  wire              rs_ld,            //   loading counts rs_x first if rs_ld
+    input  wire  [N*CB-1:0]  rs_x,
+    output logic             rs_busy,
+    output logic [1:0]       rec_kind,         // 0 final, 1 grid, 2 pause
+    output logic [15:0]      rec_k,            // grid index (final, grid) or the window that ended (pause)
+    output logic             rd_paused
 );
     import ssa_fn::*;
     localparam int K   = K_SLOTS;
@@ -132,6 +158,11 @@ module lane_a
     if (CB > 24) begin : g_chk_cb
         $error("CB=%0d: order-1 propensities are used unrounded, which needs CB <= HM = 24", CB);
     end
+    localparam int PPD = 8;                   // stop update: cycles from write-back to its memory writes
+    if (T_BRK + PPD >= K) begin : g_chk_pp
+        $error("the stop update (%0d cycles after write-back at %0d) must finish before the slot's next issue (%0d)",
+               PPD, T_BRK, K);
+    end
 
     // ---- slot state -------------------------------------------------------------------------
     logic [N*CB-1:0] x_mem   [K];
@@ -165,11 +196,41 @@ module lane_a
     logic [127:0]    rng1;
     logic [5:0]      slot1;
     logic            v1;
+    logic [8:0]      w_mem [K];               // the slot's window (timeline mode), written by the stop update
+    logic [8:0]      w1;
     always_ff @(posedge clk) begin
         x1 <= x_mem[issue];
         rng1 <= rng_mem[issue];
+        w1 <= w_mem[issue];
         slot1 <= issue;
         v1 <= run && gate;
+    end
+
+    // ---- rate constants of the slot's window: c_now at T_HM, ce_now at T_P ------------------------
+    logic [MC-1:0]      c_now  [M];
+    logic signed [9:0]  ce_now [M];
+    if (CONFIG) begin : g_ctab
+        // one block RAM per reaction (512 windows x {ce, C}): read with the slot's window two cycles
+        // before the multiply (address, then the RAM's output register); written only while idle
+        logic [8:0] w_rd;
+        dly #(.W(9), .N(T_HM - 2 - T_RD)) d_w (.clk(clk), .d(w1), .q(w_rd));
+        wire [8:0] ct_a = ct_we ? ct_wa : w_rd;
+        for (genvar j = 0; j < M; j++) begin : g_r
+            (* ram_style = "block" *) logic [MC+9:0] ctab [512];
+            logic [MC+9:0] cq0, cq1;
+            always_ff @(posedge clk) begin
+                if (ct_we && ct_j == 8'(j)) ctab[ct_a] <= ct_d;
+                cq0 <= ctab[ct_a];
+                cq1 <= cq0;
+            end
+            assign c_now[j] = cq1[MC-1:0];
+            dly #(.W(10), .N(T_P - T_HM)) d_ce (.clk(clk), .d(cq1[MC+9:MC]), .q(ce_now[j]));
+        end
+    end else begin : g_cfix
+        for (genvar j = 0; j < M; j++) begin : g_r
+            assign c_now[j] = cfg_c[j];
+            assign ce_now[j] = cfg_ce[j];
+        end
     end
 
     // ---- RNG: two xoroshiro128** draws per event -----------------------------------------------
@@ -258,7 +319,7 @@ module lane_a
                 assign hs = 7'd0;
             end
             logic signed [MC+25:0] p;
-            mulp #(.A(MC + 1), .B(25), .STAGES(LM)) u_p (.clk(clk), .a($signed({1'b0, cfg_c[j]})),
+            mulp #(.A(MC + 1), .B(25), .STAGES(LM)) u_p (.clk(clk), .a($signed({1'b0, c_now[j]})),
                 .b($signed({1'b0, hm})), .p(p));
             assign Pv[j] = p[PW-1:0];
             dly #(.W(7), .N(T_P - T_HM)) d_s (.clk(clk), .d(hs), .q(s_p[j]));
@@ -309,16 +370,17 @@ module lane_a
     end
 
     // e_j = bitlen(P_j) + s_j + ce_j; E = max, Emin = min over P_j > 0
+    // (s12 carries s_j + ce_j, so the shift amount below needs no second copy of ce_j)
     logic [PW-1:0]      P12 [M];
-    logic [6:0]         s12 [M];
+    logic signed [11:0] s12 [M];
     logic signed [11:0] e12 [M];
     logic               nz12 [M];
     for (genvar j = 0; j < M; j++) begin : g_e
         always_ff @(posedge clk) begin
             P12[j] <= Pv[j];
-            s12[j] <= s_p[j];
+            s12[j] <= 12'(s_p[j]) + 12'(ce_now[j]);
             nz12[j] <= (Pv[j] != 0);
-            e12[j] <= 12'(bitlen64(64'(Pv[j]))) + 12'(s_p[j]) + 12'(cfg_ce[j]);
+            e12[j] <= 12'(bitlen64(64'(Pv[j]))) + 12'(s_p[j]) + 12'(ce_now[j]);
         end
     end
     // 2-way max/min tree, one compare-select per stage. tmax[l-1] is level l; level 0 is e12
@@ -357,12 +419,12 @@ module lane_a
     logic [W-1:0] A18 [M];
     logic         tr18 [M];
     for (genvar j = 0; j < M; j++) begin : g_a
-        logic [PW-1:0] P_d; logic [6:0] s_d; logic nz_d;
+        logic [PW-1:0] P_d; logic signed [11:0] s_d; logic nz_d;
         dly #(.W(PW), .N(T_E - T_E1)) d_P (.clk(clk), .d(P12[j]), .q(P_d));
-        dly #(.W(7),  .N(T_E - T_E1)) d_s (.clk(clk), .d(s12[j]), .q(s_d));
+        dly #(.W(12), .N(T_E - T_E1)) d_s (.clk(clk), .d(s12[j]), .q(s_d));
         dly #(.W(1),  .N(T_A1 - T_E1)) d_nz (.clk(clk), .d(nz12[j]), .q(nz_d));
         always_ff @(posedge clk) begin
-            automatic logic signed [13:0] r = 14'(Et) - 14'(s_d) - 14'(cfg_ce[j]);
+            automatic logic signed [13:0] r = 14'(Et) - 14'(s_d);
             r16[j] <= (r < 0) ? 7'd0 : (r > 127) ? 7'd127 : 7'(r);
             P16[j] <= P_d;
         end
@@ -517,15 +579,40 @@ module lane_a
     logic [127:0]    rng_rd;
     logic [167:0]    st_rd;
     logic            done_wb;
+    // timeline state of each slot (written only by the stop update below)
+    logic [63:0]     stop_mem [K];
+    logic [1:0]      sk_mem   [K];                            // stop kind: 0 window end, 1 grid, 2 T_end
+    logic [63:0]     g_mem    [K];
+    logic [15:0]     k_mem    [K];
+    logic [63:0]     nb_mem   [K];
+    logic [1:0]      wf_mem   [K];                            // {wrap, pause} of the current window
+    logic [K-1:0]    paused = '0;                             // (lane_a has no reset: power-up values)
+    logic [63:0]     lim;                                     // valid at T_SUM: the slot's stop (T_end
+    logic [1:0]      sk_s;                                    // in the old mode)
+    logic [63:0]     g_rd, nb_rd;                             // valid at T_BRK
+    logic [15:0]     k_rd;
+    logic [8:0]      wl_rd;
+    logic [1:0]      wf_rd, sk_b;
+    logic            paused_wb;
     always_ff @(posedge clk) begin
         t_rd <= t_mem[v_t ? slot_t : rd_slot];                // valid at T_TAU
         x_rd <= x_mem[v_x ? slot_x : rd_slot];                // valid at T_SUM
         rng_rd <= rng_mem[slot_x];
+        lim <= tl_mode ? stop_mem[slot_x] : cfg_tint;
+        sk_s <= sk_mem[slot_x];
         st_rd <= st_mem[v_st ? slot_st : rd_slot];            // valid at T_BRK
         done_wb <= done[slot_st];                             // safe a cycle early: only this slot's
                                                               // own write-back changes it
+        paused_wb <= paused[slot_st];
+        g_rd <= g_mem[slot_st];
+        k_rd <= k_mem[slot_st];
+        nb_rd <= nb_mem[slot_st];
+        wl_rd <= w_mem[slot_st];
+        wf_rd <= wf_mem[slot_st];
+        sk_b <= sk_s;
         rd_done <= done[rd_slot];
         rd_absorbed <= absorbed_f[rd_slot];
+        rd_paused <= paused[rd_slot];
     end
     assign rd_t = t_rd;
     assign rd_x = x_rd;
@@ -564,13 +651,14 @@ module lane_a
         always_comb for (int i = 0; i < N; i++) dlt[i] = 8'(DELTA[int'(mu_d) * N + i]);
     end
     logic brk, stall_b;
-    logic [63:0] t_new;
+    logic [63:0] t_new, stop_b;
     logic [N*CB-1:0] x_new;
     logic [7:0] negc, ovfc;
     logic [127:0] rng_new;
     always_ff @(posedge clk) begin
         automatic logic [7:0] nn = 0, no = 0;
-        brk <= big_s || (tsum >= cfg_tint);
+        brk <= big_s || (tsum >= lim);
+        stop_b <= lim;
         stall_b <= stall_s;
         t_new <= tsum;
         for (int i = 0; i < N; i++) begin
@@ -588,11 +676,31 @@ module lane_a
     dly #(.W(1), .N(T_BRK - T_R)) d_gp (.clk(clk), .d(gap16), .q(gap_wb));
     dly #(.W(8), .N(T_BRK - T_TC)) d_tc (.clk(clk), .d(tc19), .q(tc_wb));
 
+    // stop update request from the write-back (cycle after it): 0 grid step, 1 next window, 2 start
+    localparam logic [1:0] PP_GRID = 2'd0, PP_WIN = 2'd1, PP_INIT = 2'd2;
+    logic        pp_v;
+    logic [1:0]  pp_op;
+    logic [5:0]  pp_slot;
+    logic [63:0] pp_g, pp_nb;
+    logic [15:0] pp_k;
+    logic [8:0]  pp_w;
+    logic [1:0]  pp_wf;
+    // pending RESUME
+    logic             rs_pend = 1'b0, rs_ld_r;
+    logic [5:0]       rs_slot_r;
+    logic [N*CB-1:0]  rs_x_r;
+    assign rs_busy = rs_pend;
+
     always_ff @(posedge clk) begin
         rec_valid <= 1'b0;
         t_we <= 1'b0;
         s_we <= 1'b0;
+        pp_v <= 1'b0;
+        pp_g <= g_rd; pp_k <= k_rd; pp_nb <= nb_rd; pp_w <= wl_rd; pp_wf <= wf_rd; pp_slot <= slot_wb;
         if (rf_set) rf_left <= rf_n;
+        if (rs_req && !rs_pend) begin
+            rs_pend <= 1'b1; rs_slot_r <= rs_slot; rs_ld_r <= rs_ld; rs_x_r <= rs_x;
+        end
         if (ld_we) begin
             x_mem[ld_slot] <= ld_x;
             rng_mem[ld_slot] <= ld_rng;
@@ -600,6 +708,15 @@ module lane_a
             s_we <= 1'b1; s_wa <= ld_slot; s_wd <= 0;
             done[ld_slot] <= 1'b0;
             absorbed_f[ld_slot] <= 1'b0;
+            paused[ld_slot] <= 1'b0;
+            pp_v <= 1'b1; pp_op <= PP_INIT; pp_slot <= ld_slot;
+        end else if (v_wb && !done_wb && paused_wb) begin
+            // a paused slot changes nothing until its RESUME (dropped if it names a running slot)
+            if (rs_pend && rs_slot_r == slot_wb) begin
+                if (rs_ld_r) x_mem[slot_wb] <= rs_x_r;
+                paused[slot_wb] <= 1'b0;
+                rs_pend <= 1'b0;
+            end
         end else if (v_wb && !done_wb) begin
             automatic logic [39:0] ev = st_rd[39:0];
             automatic logic [31:0] stl = st_rd[71:40], tr0 = st_rd[103:72], gx = st_rd[167:136];
@@ -617,33 +734,146 @@ module lane_a
                 end
             end
             st_fin = {gx, ov, ng, tr0, stl, ev};
-            if (fin && rf_mode) begin                    // result record
-                rec_valid <= 1'b1;
+            if (rs_pend && rs_slot_r == slot_wb) rs_pend <= 1'b0;
+            if (!tl_mode) begin
+                if (fin && rf_mode) begin                    // result record
+                    rec_valid <= 1'b1;
+                    rec_slot <= slot_wb;
+                    rec_absorbed <= !anynz_wb;
+                    rec_x <= x_fin;
+                    rec_t <= t_fin;
+                    rec_stats <= anynz_wb ? st_fin : st_rd;
+                    rec_kind <= 2'd0;
+                    rec_k <= 16'd0;
+                end
+                if (fin && rf_mode && rf_left != 0) begin    // refill: the next trajectory of this slot
+                    rf_left <= rf_left - 32'd1;
+                    x_mem[slot_wb] <= rf_x0;
+                    t_we <= 1'b1; t_wa <= slot_wb; t_wd <= 0;
+                    s_we <= 1'b1; s_wa <= slot_wb; s_wd <= 0;
+                    rng_mem[slot_wb] <= rng_new;
+                end else if (!anynz_wb) begin                // absorbed: nothing else changes
+                    done[slot_wb] <= 1'b1;
+                    absorbed_f[slot_wb] <= 1'b1;
+                end else begin
+                    if (brk) begin                           // t + tau >= T_end: stop, t unchanged
+                        done[slot_wb] <= 1'b1;
+                    end else begin
+                        x_mem[slot_wb] <= x_new;
+                        t_we <= 1'b1; t_wa <= slot_wb; t_wd <= t_new;
+                        rng_mem[slot_wb] <= rng_new;
+                    end
+                    s_we <= 1'b1; s_wa <= slot_wb; s_wd <= st_fin;
+                end
+            end else if (!fin) begin                         // timeline mode: an event
+                x_mem[slot_wb] <= x_new;
+                t_we <= 1'b1; t_wa <= slot_wb; t_wd <= t_new;
+                rng_mem[slot_wb] <= rng_new;
+                s_we <= 1'b1; s_wa <= slot_wb; s_wd <= st_fin;
+            end else begin                                   // timeline mode: the slot reaches its stop
+                rng_mem[slot_wb] <= rng_new;
+                t_we <= 1'b1; t_wa <= slot_wb; t_wd <= stop_b;
+                s_we <= 1'b1; s_wa <= slot_wb; s_wd <= st_fin;
                 rec_slot <= slot_wb;
                 rec_absorbed <= !anynz_wb;
                 rec_x <= x_fin;
-                rec_t <= t_fin;
-                rec_stats <= anynz_wb ? st_fin : st_rd;
+                rec_t <= stop_b;
+                rec_stats <= st_fin;
+                rec_k <= k_rd;
+                pp_v <= 1'b1;
+                case (sk_b)
+                    2'd1: begin                              // grid time
+                        rec_valid <= 1'b1; rec_kind <= 2'd1;
+                        pp_op <= PP_GRID;
+                    end
+                    2'd0: begin                              // window end
+                        if (wf_rd[0]) begin
+                            rec_valid <= 1'b1; rec_kind <= 2'd2; rec_k <= 16'(wl_rd);
+                            paused[slot_wb] <= 1'b1;
+                        end
+                        pp_op <= PP_WIN;
+                    end
+                    default: begin                           // T_end: the final record
+                        rec_valid <= 1'b1; rec_kind <= 2'd0;
+                        pp_v <= 1'b0;
+                        if (rf_mode && rf_left != 0) begin
+                            rf_left <= rf_left - 32'd1;
+                            x_mem[slot_wb] <= rf_x0;
+                            t_wd <= 0;
+                            s_wd <= 0;
+                            pp_v <= 1'b1; pp_op <= PP_INIT;
+                        end else begin
+                            done[slot_wb] <= 1'b1;
+                        end
+                    end
+                endcase
             end
-            if (fin && rf_mode && rf_left != 0) begin    // refill: the next trajectory of this slot
-                rf_left <= rf_left - 32'd1;
-                x_mem[slot_wb] <= rf_x0;
-                t_we <= 1'b1; t_wa <= slot_wb; t_wd <= 0;
-                s_we <= 1'b1; s_wa <= slot_wb; s_wd <= 0;
-                rng_mem[slot_wb] <= rng_new;
-            end else if (!anynz_wb) begin                // absorbed: nothing else changes
-                done[slot_wb] <= 1'b1;
-                absorbed_f[slot_wb] <= 1'b1;
-            end else begin
-                if (brk) begin                           // t + tau >= T_end: stop, t unchanged
-                    done[slot_wb] <= 1'b1;
-                end else begin
-                    x_mem[slot_wb] <= x_new;
-                    t_we <= 1'b1; t_wa <= slot_wb; t_wd <= t_new;
-                    rng_mem[slot_wb] <= rng_new;
-                end
-                s_we <= 1'b1; s_wa <= slot_wb; s_wd <= st_fin;
-            end
+        end
+    end
+
+    // ---- stop update (timeline mode): the slot's next grid time, window and stop ----------------------
+    // q1: grid step and next window index; q2: window table read; q3: its output register;
+    // q4: window end sum; q5: saturation; q6: the three compares; q7: select and write (PPD cycles
+    // after the write-back, before the slot's next issue reads w_mem).
+    localparam logic [63:0] NEVER = '1;
+    (* ram_style = "block" *) logic [65:0] dtab [512];
+    logic        q1_v, q2_v, q3_v, q4_v, q5_v, q6_v;
+    logic [1:0]  q1_op, q2_op, q3_op, q4_op;
+    logic [5:0]  q1_s, q2_s, q3_s, q4_s, q5_s, q6_s;
+    logic [64:0] q1_gs;
+    logic [15:0] q1_k1, q1_k, q2_k, q3_k, q4_k, q5_k, q6_k;
+    logic [8:0]  q1_wn, q2_w, q3_w, q4_w, q5_w, q6_w;
+    logic [63:0] q1_g, q1_nb, q1_base, q2_g, q2_nb, q2_base, q3_g, q3_nb, q3_base, q4_g, q4_nb, q5_g, q5_nb, q6_g, q6_nb;
+    logic [1:0]  q1_wf, q2_wf, q3_wf, q4_wf, q5_wf, q6_wf;
+    logic [65:0] q2_d, q3_d;
+    logic [64:0] q4_sum;
+    logic        q6_nbg, q6_nbt, q6_gt;
+    wire  [8:0]  dt_a = dt_we ? dt_wa : q1_wn;
+    always_ff @(posedge clk) begin
+        // q1
+        q1_v <= pp_v; q1_op <= pp_op; q1_s <= pp_slot;
+        q1_gs <= {1'b0, pp_g} + {1'b0, cfg_dg};
+        q1_k1 <= pp_k + 16'd1;
+        q1_k <= pp_k; q1_g <= pp_g; q1_nb <= pp_nb; q1_wf <= pp_wf;
+        q1_wn <= (pp_op == PP_INIT) ? 9'd0 : pp_wf[1] ? cfg_wrap0 : pp_w + 9'd1;
+        q1_base <= (pp_op == PP_INIT) ? 64'd0 : pp_nb;
+        if (pp_op == PP_GRID) q1_wn <= pp_w;
+        // q2: grid time done; window table read
+        if (dt_we) dtab[dt_a] <= dt_d;
+        q2_d <= dtab[dt_a];
+        q2_v <= q1_v; q2_op <= q1_op; q2_s <= q1_s; q2_w <= q1_wn; q2_base <= q1_base; q2_nb <= q1_nb; q2_wf <= q1_wf;
+        case (q1_op)
+            PP_GRID: begin q2_g <= (q1_k1 >= cfg_gn || q1_gs[64]) ? NEVER : q1_gs[63:0]; q2_k <= q1_k1; end
+            PP_INIT: begin q2_g <= (cfg_gn != 0) ? cfg_g0 : NEVER; q2_k <= 16'd0; end
+            default: begin q2_g <= q1_g; q2_k <= q1_k; end
+        endcase
+        // q3
+        q3_d <= q2_d;
+        q3_v <= q2_v; q3_op <= q2_op; q3_s <= q2_s; q3_w <= q2_w; q3_base <= q2_base; q3_nb <= q2_nb;
+        q3_wf <= q2_wf; q3_g <= q2_g; q3_k <= q2_k;
+        // q4: the new window's end
+        q4_sum <= {1'b0, q3_base} + {1'b0, q3_d[63:0]};
+        q4_v <= q3_v; q4_op <= q3_op; q4_s <= q3_s; q4_g <= q3_g; q4_k <= q3_k;
+        q4_w <= q3_w; q4_nb <= q3_nb;
+        q4_wf <= (q3_op == PP_GRID) ? q3_wf : q3_d[65:64];
+        // q5
+        q5_v <= q4_v; q5_s <= q4_s; q5_g <= q4_g; q5_k <= q4_k; q5_w <= q4_w; q5_wf <= q4_wf;
+        q5_nb <= (q4_op == PP_GRID) ? q4_nb : q4_sum[64] ? NEVER : q4_sum[63:0];
+        // q6
+        q6_v <= q5_v; q6_s <= q5_s; q6_g <= q5_g; q6_k <= q5_k; q6_w <= q5_w; q6_wf <= q5_wf; q6_nb <= q5_nb;
+        q6_nbg <= q5_nb <= q5_g;
+        q6_nbt <= q5_nb <= cfg_tint;
+        q6_gt <= q5_g < cfg_tint;
+        // q7: write
+        if (q6_v) begin
+            g_mem[q6_s] <= q6_g;
+            k_mem[q6_s] <= q6_k;
+            nb_mem[q6_s] <= q6_nb;
+            w_mem[q6_s] <= q6_w;
+            wf_mem[q6_s] <= q6_wf;
+            if (q6_nbg && q6_nbt) begin stop_mem[q6_s] <= q6_nb; sk_mem[q6_s] <= 2'd0; end
+            else if (q6_gt)       begin stop_mem[q6_s] <= q6_g;  sk_mem[q6_s] <= 2'd1; end
+            else                  begin stop_mem[q6_s] <= cfg_tint; sk_mem[q6_s] <= 2'd2; end
         end
     end
 endmodule
