@@ -203,7 +203,7 @@ def main() -> int:
     ap.add_argument("--out", default=str(ROOT / "study" / "w3_copasi.jsonl"))
     a = ap.parse_args()
     suite = Path(a.suite)
-    engs = {e.name: e for e in (E.RssaCpu(), E.JumpCpu(), E.TauLeapCpu(), E.HybridCpu())}
+    engs = {e.name: e for e in (E.RssaCpu(), E.JumpCpu(), E.TauLeapCpu(), E.HybridCpu(), E.DmGpu())}
     cases = []
     for k in SUITE_DIRECT + SUITE_HYBRID:
         d = suite / f"{k:05d}"

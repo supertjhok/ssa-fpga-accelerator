@@ -49,6 +49,7 @@ if str(STAGE0) not in sys.path:
     sys.path.insert(0, str(STAGE0))
 
 GPU_EXE = config.ROOT / "stage0" / "cuda" / "ssa_dm_f32.exe"
+GPU_IR_EXE = config.ROOT / "stage0" / "cuda" / "ssa_ir.exe"      # the model IR v2 (W4)
 BOARD_IMAGES = {(16, 16): 10, (24, 16): 7, (32, 16): 5}        # lane size -> lanes in the image
 
 
@@ -540,21 +541,47 @@ class SplitCpu(_StudyEngine):
 
 
 class DmGpu(Engine):
-    name, device, method, exact = "dm_gpu", "gpu", "direct method, CUDA float32", True
+    """CUDA ensemble SSA, one thread per trajectory. Plain mass-action models at one time: stage0/cuda/ssa_dm.cu
+    (float32 sums; unchanged, so earlier results reproduce). Everything else (growth, division, rate laws, events,
+    draws, observables, an output grid): stage0/cuda/ssa_ir.cu on the model IR v2, the direct method with exact
+    thinning for propensities that read t or a varying volume (double precision; W4)."""
+    name, device, method, exact = "dm_gpu", "gpu", "direct method, CUDA (float32 plain / float64 IR)", True
     fixed_s = 0.6                  # process start + CUDA context
     full_occupancy = 16384         # trajectories for the full rate (small models)
-    supports = frozenset({"mass_action", "order3"})       # any stoichiometry, <= 2 distinct reactants
+    supports = HYBRID_SUPPORTS
+    grid = True
+
+    @staticmethod
+    def _old(p) -> bool:
+        return p.ir is None or p.lattice is not None or (p.plain and len(p.times) == 1 and not p.ir.observables
+                                                          and all(len(r.reactants) <= 2 for r in p.network.reactions))
+
+    def capable(self, p):
+        why = super().capable(p)
+        if why or self._old(p):
+            return why
+        if any(c.law.kind not in ("constant", "exponential", "linear") for c in p.ir.compartments):
+            return "volume laws given as programs"
+        if any(a.target == "compartment" for e in p.ir.events for a in e.assignments):
+            return "an event assigns a compartment"
+        if len(p.ir.compartments) > 8:
+            return "more than 8 compartments"
+        return None
 
     def eligible(self, p):
-        if not GPU_EXE.exists():
-            return f"{GPU_EXE.name} not built (stage0/cuda/build.bat)"
         if p.M > 5000:
             return "more than 5000 reactions (stage 0 never ran one on the GPU)"
+        if not self._old(p):
+            return None if GPU_IR_EXE.exists() else f"{GPU_IR_EXE.name} not built (stage0/cuda/build.bat)"
+        if not GPU_EXE.exists():
+            return f"{GPU_EXE.name} not built (stage0/cuda/build.bat)"
         if p.lattice is None and any(len(r.reactants) > 2 for r in p.network.reactions):
             return "a reaction with more than 2 distinct reactants (the kernel has 2 entries)"
         return None
 
     def run(self, p, n, seed, first=None, threads=20, timeout=None):
+        if not self._old(p):
+            return self._run_ir(p, n, seed, timeout)
         path = _tmp(p.network.to_flat())
         t0 = time.perf_counter()
         try:
@@ -567,6 +594,22 @@ class DmGpu(Engine):
         d = _last_json(r.stdout)
         return Chunk(self.name, n, seed, None, _parts(d), float(d["events"]),
                      time.perf_counter() - t0, dict(launches=d.get("launches"), sim_wall_s=d.get("sim_wall_s")))
+
+    def _run_ir(self, p, n, seed, timeout):
+        sys.path.insert(0, str(config.ROOT / "compiler")) if str(config.ROOT / "compiler") not in sys.path else None
+        import ir as _ir
+        path = _tmp(_ir.to_text(p.ir, p.times))
+        t0 = time.perf_counter()
+        try:
+            r = subprocess.run([str(GPU_IR_EXE), path, f"{p.T:g}", str(n), str(seed)], capture_output=True, text=True,
+                               env=_env(), timeout=timeout)
+        finally:
+            Path(path).unlink()
+        if r.returncode != 0:
+            raise RuntimeError(f"ssa_ir failed ({r.returncode}): {(r.stdout + r.stderr)[-2000:]}")
+        d = _last_json(r.stdout)
+        info = {k: v for k, v in d.items() if not isinstance(v, (list, dict))}
+        return Chunk(self.name, n, seed, None, _parts(d), float(d["events"]), time.perf_counter() - t0, info)
 
 
 def foreign_board_tools() -> list[str]:

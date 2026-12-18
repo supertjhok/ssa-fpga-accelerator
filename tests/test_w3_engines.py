@@ -15,9 +15,7 @@ need = pytest.mark.skipif(not (config.ROOT / "study" / "hybrid.exe").exists(), r
 CASES = {c[0]: c for c in W.cases() if c[3] in ("cme", "ode", "exact")}
 
 
-@need
-@pytest.mark.parametrize("name", sorted(CASES))
-def test_rssa_against_exact(name):
+def _exact(name):
     _, mdl, times, kind, arg = CASES[name]
     if kind == "cme":
         mu, var = W.cme(mdl.ir, times, arg)
@@ -25,9 +23,41 @@ def test_rssa_against_exact(name):
         mu, var = W.poisson_ode(arg, 0, times)
     else:
         mu, var = arg(times)
+    return mdl, times, mu, var
+
+
+@need
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_rssa_against_exact(name):
+    mdl, times, mu, var = _exact(name)
     mom, _, _ = W.run_engine(E.RssaCpu(), mdl, times, 6000, 31)
     z, y = W.score(mom, mu, var)
     assert z < 4.5 and y < 5.5, (z, y)
+
+
+need_gpu = pytest.mark.skipif(not E.GPU_IR_EXE.exists(), reason="build stage0/cuda/ssa_ir.exe")
+
+
+@need_gpu
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_dm_gpu_against_exact(name):
+    """dm_gpu's IR path (stage0/cuda/ssa_ir.cu, W4) on every feature with an exact reference."""
+    mdl, times, mu, var = _exact(name)
+    e = E.DmGpu()
+    p = E.Problem(mdl, times[-1], times=times)
+    assert not e._old(p) and e.capable(p) is None and e.eligible(p) is None
+    mom, _, _ = W.run_engine(e, mdl, times, 16384, 31)
+    z, y = W.score(mom, mu, var)
+    assert z < 4.5 and y < 5.5, (z, y)
+
+
+@need_gpu
+def test_dm_gpu_clock_trigger():
+    e = E.DmGpu()
+    p = E.Problem(clock_model(), 1.0, times=[0.25, 1.0])
+    assert e.capable(p) is None
+    mom = e.run(p, 20000, 3).mom
+    assert mom.mean[0] == 0 and abs(mom.mean[1] - 5.0) < 4 * np.sqrt(5.0 / 20000), mom.mean
 
 
 @need

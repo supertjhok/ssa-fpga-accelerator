@@ -113,7 +113,7 @@ def test_capabilities():
     grid = E.Problem(m, 4.0, times=[1, 2, 4])
     for cls in E.ALL:
         e = cls() if cls is not E.Board else cls(False)
-        if e.name in ("ir_ref", "rssa_cpu", "hybrid_cpu", "jump_cpu", "tauleap_cpu"):   # W3: they read the IR
+        if e.name in ("ir_ref", "rssa_cpu", "hybrid_cpu", "jump_cpu", "tauleap_cpu", "dm_gpu"):   # W3/W4: they read the IR
             assert e.capable(plain) is None and e.capable(grown) is None and e.capable(grid) is None
             continue
         assert e.capable(plain) is None

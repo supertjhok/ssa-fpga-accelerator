@@ -4,3 +4,4 @@ call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliar
 cd /d "%~dp0"
 nvcc -O3 -arch=sm_89 -o ssa_dm.exe ssa_dm.cu || exit /b 1
 nvcc -O3 -arch=sm_89 -DACC=float -o ssa_dm_f32.exe ssa_dm.cu || exit /b 1
+nvcc -O3 -arch=sm_89 -o ssa_ir.exe ssa_ir.cu || exit /b 1

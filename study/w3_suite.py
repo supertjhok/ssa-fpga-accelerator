@@ -66,7 +66,7 @@ def main() -> int:
     a = ap.parse_args()
     suite = Path(a.suite)
     lo, hi = (int(x) for x in a.cases.split("-"))
-    eng = {e.name: e for e in (E.RssaCpu(), E.HybridCpu(), E.JumpCpu(), E.TauLeapCpu(), E.IrRef())}[a.engine]
+    eng = {e.name: e for e in (E.RssaCpu(), E.HybridCpu(), E.JumpCpu(), E.TauLeapCpu(), E.DmGpu(), E.IrRef())}[a.engine]
     recs, tally = [], dict(pass_=0, fail=0, unsupported=0)
     for k in range(lo, hi + 1):
         case = suite / f"{k:05d}"

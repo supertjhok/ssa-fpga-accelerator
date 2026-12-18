@@ -237,6 +237,7 @@ def main() -> int:
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--engines", default="rssa_cpu")
     ap.add_argument("--only", default="", help="run only cases whose name contains this")
+    ap.add_argument("--out", default=str(ROOT / "study" / "w3_check.jsonl"))
     a = ap.parse_args()
     n = 4000 if a.quick else a.n
     # the hybrid is approximate: its CLE steps are refined (EPSC 0.001, STAB 0.002) so the check tests that it
@@ -244,7 +245,7 @@ def main() -> int:
     # a mean bias of about 0.06-0.07 SD (Euler-Maruyama; 0.01-0.04 at constant volume), shrinking with the step
     hyb = E.HybridCpu()
     hyb.epsc, hyb.stab = 0.001, 0.002
-    engs = {e.name: e for e in (E.RssaCpu(), hyb, E.JumpCpu(), E.TauLeapCpu())}
+    engs = {e.name: e for e in (E.RssaCpu(), hyb, E.JumpCpu(), E.TauLeapCpu(), E.DmGpu())}
     recs, bad = [], 0
     ref_pool = E.IrRef()
     for name, mdl, times, kind, arg in cases():
@@ -279,7 +280,7 @@ def main() -> int:
             recs.append(dict(case=name, engine=en, ref=kind, n=n, times=times, zmax=zmax, ymax=ymax, bias_sd=bias,
                              pass_=ok, known=known, wall_s=wall))
     if not a.only:
-        (ROOT / "study" / "w3_check.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+        Path(a.out).write_text("\n".join(json.dumps(r) for r in recs) + "\n")
     nk = sum(1 for r in recs if r["known"])
     print(f"{sum(r['pass_'] for r in recs)}/{len(recs)} pass, {nk} known (approximate engines), {bad} fail")
     return 1 if bad else 0
