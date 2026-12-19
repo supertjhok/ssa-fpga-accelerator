@@ -6,11 +6,12 @@
 # programs are built against a PS-only platform, as FDFD_PE's are (stage3/arm).
 #
 # Usage, from a build directory holding lane_model_pkg.sv (gen_model.py --configurable M N):
-#   vivado -mode batch -source <path>/build_image.tcl -tclargs <lanes> [<bp> [<net> <M>]]
+#   vivado -mode batch -source <path>/build_image.tcl -tclargs <lanes> [<bp> [<net> <M> [<vxmask>]]]
 # net = 1 adds 10G Ethernet (ssa_zc706_net_top: SFP+ P2, UDP mailbox at 0x4004_0000); it needs the
 # environment variables SSA_VETH (verilog-ethernet, commit 77320a9) and SSA_FDFD_ZC706 (FDFD_PE's
 # boards/zc706: PHY wrapper, gearbox shim, Si5324 start-up, GTX wizard script). M is the lane's
-# reaction count (16, 24 or 32), reported by the image over UDP.
+# reaction count (16, 24 or 32), reported by the image over UDP. vxmask (decimal or 0x..): the lanes built
+# as voxel-slot lanes (lane_a + the diffusion unit; docs/voxel_lane.md); GEOM2 bits 31:16 report it.
 
 set lanes [lindex $argv 0]
 set bp    [lindex $argv 1]
@@ -19,6 +20,9 @@ set use_net [lindex $argv 2]
 if {$use_net == ""} { set use_net 0 }
 set mm    [lindex $argv 3]
 if {$mm == ""} { set mm 16 }
+set vxmask [lindex $argv 4]
+if {$vxmask == ""} { set vxmask 0 }
+set vxmask [expr {$vxmask}]
 # image id: 0x55A1 LL MM (10G images)
 set image_id [format "32'h55A1%02X%02X" $lanes $mm]
 if {$use_net} {
@@ -103,7 +107,9 @@ if {[info exists ::env(SSA_BD_ONLY)]} { puts "BD_ONLY done"; exit }
 
 # ---- RTL ------------------------------------------------------------------------------------------
 read_verilog -sv lane_model_pkg.sv
-foreach f {ssa_regs.sv ssa_common.sv lane_a.sv lane_slice.sv rec_dma.sv ssa_top.sv} { read_verilog -sv $s2/$f }
+foreach f {ssa_regs.sv ssa_common.sv diffuse_pkg.sv lane_a.sv diffuse_unit.sv voxel_lane.sv lane_slice.sv rec_dma.sv ssa_top.sv} {
+    read_verilog -sv $s2/$f
+}
 foreach f {ssa_axil.sv ssa_zc706_top.sv} { read_verilog -sv $s3/$f }
 if {$use_net} {
     source $fdfd/synth/zc706_gtx_10g.tcl
@@ -124,7 +130,7 @@ if {$use_net} {
     foreach f {ssa_net_mbox.sv ssa_net.sv ssa_zc706_net_top.sv} { read_verilog -sv $s3/$f }
     read_xdc $here/ssa_net.xdc
     synth_design -top ssa_zc706_net_top -part xc7z045ffg900-2 -flatten_hierarchy rebuilt -retiming \
-        -generic L=$lanes -generic BP=$bp -generic IMAGE_ID=$image_id -generic MM=$mm
+        -generic L=$lanes -generic BP=$bp -generic IMAGE_ID=$image_id -generic MM=$mm -generic VXMASK=$vxmask
     foreach f {syn/vivado/eth_mac_fifo.tcl lib/axis/syn/vivado/axis_async_fifo.tcl lib/axis/syn/vivado/sync_reset.tcl} {
         source $veth/$f
     }
@@ -137,14 +143,21 @@ if {$use_net} {
         -group [mmcm_clk */u_phy_wrap/u_rx_mmcm/CLKOUT0]
 } else {
     synth_design -top ssa_zc706_top -part xc7z045ffg900-2 -flatten_hierarchy rebuilt -retiming \
-        -generic L=$lanes -generic BP=$bp
+        -generic L=$lanes -generic BP=$bp -generic VXMASK=$vxmask
 }
 source [file join [file dirname [file normalize [info script]]] ../../stage2/check_ram_we.tcl]
+source [file join [file dirname [file normalize [info script]]] ../../stage2/check_sampler_synth.tcl]
 report_utilization -file reports/util_synth.txt
 opt_design
 place_design
 phys_opt_design
 route_design
+# a routed design a little short of timing: post-route physical optimisation (images that meet timing
+# skip it, so they build as before)
+if {[get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]] < 0} {
+    phys_opt_design -directive AggressiveExplore
+    puts "POST_ROUTE_PHYS_OPT wns=[get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]"
+}
 report_utilization -file reports/util_impl.txt
 report_utilization -hierarchical -hierarchical_depth 3 -file reports/util_impl_hier.txt
 report_timing_summary -max_paths 20 -file reports/timing_impl.txt
@@ -153,7 +166,7 @@ report_power -file reports/power_impl.txt
 write_checkpoint -force image_routed.dcp
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 set whs [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]
-puts "RESULT lanes=$lanes bp=$bp net=$use_net image_id=$image_id wns=$wns whs=$whs"
+puts "RESULT lanes=$lanes bp=$bp net=$use_net image_id=$image_id vxmask=$vxmask wns=$wns whs=$whs"
 if {$wns >= 0 && $whs >= 0} {
     write_bitstream -force ssa_zc706.bit
     puts "IMAGE ssa_zc706.bit"

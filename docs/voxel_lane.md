@@ -146,14 +146,13 @@ At S = 4, an image needs about 4 voxel lanes to tie the GPU and 8 to beat it by 
   (voxel_lane.c, calibrated to the unit) gives 895 and 1,865; the rest is the resume round and waiting
   for the slowest slot at each barrier. At the 320 steps of the GPU harness (dt = 1/320): 1.46 and
   3.11 ms, so 4 voxel lanes tie split_gpu (0.39 / 0.74 ms per trajectory).
-- **Implemented out of context** ([stage2/synth_voxel.tcl](../stage2/synth_voxel.tcl); xc7z045-2; lane_a
-  16 × 16 × 64 slots + the unit, S = 4, HM = 4, 32 tables): **200 MHz met** (WNS +0.160 ns, fmax
-  206.6 MHz). 36.3 k LUTs (16.6 %), 27.9 k FFs, 73.5 BRAM tiles (13.5 %), 93 DSPs; the RAM write check is
-  clean.
-  - The unit: 16.2 k LUTs, 42 RAMB36 + 12 RAMB18, 40 DSPs.
-  - lane_a: 20.1 k LUTs, 12 RAMB36 + 27 RAMB18, 53 DSPs.
-  - So 4 voxel lanes take about 66 % of the LUTs and 54 % of the block RAM, and 5 take 83 % and 67 %, before
-    the top level's own logic.
+- **In the board image** (stage3, 4 voxel lanes at 16 × 16 × 64 slots, S = 4, HM = 4, 32 tables; xc7z045-2,
+  placed and routed): **200 MHz met** (WNS +0.036 ns, WHS +0.021 ns).
+  - Per voxel lane: 39.4 k LUTs (6.9 k of them LUT RAM), 29.8 k FFs, 78.5 BRAM tiles, 93 DSPs.
+  - The whole image: 162.1 k LUTs (74 %), 128.6 k FFs (29 %), 345 BRAM tiles (63 %), 372 DSPs (41 %).
+  - So 4 voxel lanes fit the xc7z045 with the top level's own logic, and 5 would not (about 92 % of the LUTs).
+  - Earlier out-of-context figures (36.3 k LUTs and 73.5 tiles per lane, WNS +0.160 ns) are void: they were
+    of a netlist from which synthesis had removed the samplers' tables (§4.2).
 - **Timing closure, in steps.**
   - The first joined build missed by 0.64 ns: at 16 species, the merge's species-indexed write was a 16-way
     select, a subtract and a decode in one stage. The merge now has a stage that selects the old count and a
@@ -165,6 +164,68 @@ At S = 4, an image needs about 4 voxel lanes to tie the GPU and 8 to beat it by 
     delayed with the context.
   - Before the compaction, HM and the table sharing, the unit at 16 species took 31.0 k LUTs and 84 tiles.
 
+### 4.1 Register bus
+
+Voxel lanes sit in ssa_top like any other lane ([stage2/rtl/lane_slice.sv](../stage2/rtl/lane_slice.sv) with
+`VOXEL`; ssa_top's `VXMASK` parameter names them; GEOM2 bits 31:16 report it). The map
+([stage2/rtl/ssa_regs.sv](../stage2/rtl/ssa_regs.sv)) gains:
+
+- STG_V (0x0A0–0x0A3): one diffusion table entry, 128 bits.
+- VX_CFG (op 11) `{target, addr}`: writes it into one of the unit's tables (neighbours, leave map, split map,
+  table parameters, alias entries, job RNG states).
+- VX_SET (op 12): voxel mode, the hop mask and the barriers per trajectory.
+- Reads: VX_ST (barriers, the too-many-species flag), VX_DCYC and VX_DRAWS (this trajectory), and VX_R,
+  the RNG state of the job named by VX_RA.
+
+Everything else is W5's interface: load_timeline, LOAD_SLOT, the record DMA. host.py has `load_voxel`
+(STG_V words are rewritten only when they change), `load_slot_states` and `read_voxel`. A configuration
+on a 4³ lattice with 3 hopping species is 8,994 table entries and 13,904 bus operations. 8,704 of the
+entries are alias tables (17 tables), which depend only on h and the hop rates. Lanes that share them
+could take them in one broadcast with SEL; load_voxel does not do that yet.
+
+Checks:
+- [stage2/sim_vtop.py](../stage2/sim_vtop.py) runs sim_voxel's cases through ssa_top's bus as the ARM
+  will. host.py writes the program; tb_top replays it; records come back through the record DMA ring.
+  Every GRID and FINAL record of every slot, every job's RNG state and the barrier count are bit-exact
+  against voxel.py:
+  - 3 voxel lanes at 4 × 4 (corner, 10³ with grid records, the line of 7);
+  - 4 voxel lanes at 16 × 16, the board image's configuration (corner, 10³, 10⁵, line of 7, all at once).
+- Voxel lanes are a drop-in for lane_a: sim_top.py with `--vxmask` runs the same lanes as voxel lanes in
+  their plain mode. All slots pass, in the same cycle count (2,747). With refill and the record DMA they
+  pass too.
+- Regression: sim_top.py without voxel lanes and sim_tl.py (4 timeline lanes, refill 4) pass.
+
+### 4.2 Two synthesis faults, found on the board
+
+The RTL was bit-exact in XSIM at every level, but the first board images were not. Both causes were Vivado
+2026.1 mis-synthesizing correct RTL. Neither shows in RTL simulation, timing or utilisation, so each now
+has a guard.
+
+1. **A table read folded away (the first image: no draws at all).**
+   - Fault: the samplers' leave and split table reads (lmap, smap) were asynchronous and fed a dly line.
+     Vivado folded the line's first stage into a block RAM output register. Constant propagation then
+     removed the whole cone ("Synth 8-13374 Removed Unreachable instance ... containing BRAMs"), so every
+     LOAD ended without drawing.
+   - Located by: the board's cycle count matched an XSIM run with the neighbour table zeroed. The image
+     lacked the samplers' tables. Synthesizing dsampler alone (minutes) reproduced it.
+   - Fix: the table reads now have a register of their own, then a delay one stage shorter.
+   - Guard: [stage2/check_sampler_synth.tcl](../stage2/check_sampler_synth.tcl), run after synthesis in
+     every flow (image, voxel lane, unit, top). It fails the build if a sampler lost one of its memories.
+2. **A wide product's pipeline misaligned (the second image: normal-path draws wrong).**
+   - Fault: n · v_fix (18 × 33 bits) is a cascade of two DSPs. Vivado absorbed the operand register vf3,
+     which lies outside mulp, into the high DSP only. The two partial products then met a cycle apart.
+   - Effect: alias-path diffusion was bit-exact on the board in all 4 lanes. Every normal-path draw (counts
+     of a few hundred and more) was wrong.
+   - Located at gate level: sim_diffuse.py `--netlist` runs tb_diffuse against the unit's funcsim netlist
+     at the image's parameters (S = 4, 16 species, HM = 4) in minutes. Tracing sampler 0 against the RTL,
+     cycle by cycle, put the first difference in s2 = n · v_fix.
+   - Fix: mulp is `keep_hierarchy`. Only its own registers fill the DSPs.
+   - Guard: the gate-level run, bit-exact for the 64-voxel cases at the image parameters.
+   - Gate-level traps:
+     - Pass the adapter its parameters: left at their defaults, 13 of the netlist's 16 hop bits floated.
+     - Wait out glbl's 100 ns GSR before configuring.
+     - The XSIM BASIC licence caps a design at 50 k instances: the unit fits, the voxel lane does not.
+
 ## 5. Status
 
 | Step | State |
@@ -175,4 +236,5 @@ At S = 4, an image needs about 4 voxel lanes to tie the GPU and 8 to beat it by 
 | diffuse_unit RTL, XSIM bit-exact against the Python specification | done: [stage2/sim_diffuse.py](../stage2/sim_diffuse.py), 5 cases (4³ at 10³ and 10⁵, 5×3, a line of 7, a skewed 4×4×2 with one crowded corner), 2–6 half steps each, counts, every job's RNG state and the draw counts identical, at S = 2, 4 and 8 |
 | Out-of-context synthesis (resources, 200 MHz) | done for the unit ([stage2/synth_diffuse.tcl](../stage2/synth_diffuse.tcl); §3) and the voxel lane ([stage2/synth_voxel.tcl](../stage2/synth_voxel.tcl); §4) |
 | Integration with lane_a timeline mode, XSIM | done (§4): bit-exact against voxel.py, 6 cases incl. the full T = 1 harness |
-| Register bus (lane_slice ops for the unit's configuration), image, board check | – |
+| Register bus (lane_slice ops for the unit's configuration), XSIM through ssa_top | done (§4.1): 4 voxel lanes at 16 × 16 bit-exact through the bus and the record DMA |
+| Board image (4 voxel lanes) and board check | done (§4, §4.2): image 0x55A10410, 200 MHz; [stage3/run_vboard.py](../stage3/run_vboard.py) bit-exact on all 4 lanes against voxel.py (corner, 10³, 10⁵, line of 7: every record, every job's RNG state, every barrier), and on the cases that exposed the two synthesis faults (a crowded corner over one step, 33 and 40 copies per voxel); 0.54 ms of PL time for the 4 trajectories |

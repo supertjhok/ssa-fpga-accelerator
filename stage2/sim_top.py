@@ -30,9 +30,15 @@ from gen_model import package  # noqa: E402
 from sim import MINGW, run, tool  # noqa: E402
 from ssa_model.lane_a import CompiledModel, LaneConfig, export_text  # noqa: E402
 
-RTL = [HERE / "rtl" / f for f in ("ssa_regs.sv", "ssa_common.sv", "lane_a.sv", "lane_slice.sv", "rec_dma.sv",
-                                  "ssa_top.sv")]
+RTL = [HERE / "rtl" / f for f in ("ssa_regs.sv", "ssa_common.sv", "diffuse_pkg.sv", "lane_a.sv", "diffuse_unit.sv",
+                                  "voxel_lane.sv", "lane_slice.sv", "rec_dma.sv", "ssa_top.sv")]
 TB = HERE / "tb" / "tb_top.sv"
+
+
+def cfg_pkg(L: int, bp: int, vxmask: int = 0) -> str:
+    """tb_top's configuration package: lanes, broadcast stages, voxel-slot lanes (a mask)."""
+    return (f"package tb_top_cfg;\n  localparam int L = {L};\n  localparam int BP = {bp};\n"
+            f"  localparam logic [15:0] VXMASK = 16'h{vxmask:x};\nendpackage\n")
 
 
 def c_reference(m: CompiledModel, cfg: LaneConfig, T: float, seed: int, first: int, n: int) -> list[str]:
@@ -173,6 +179,8 @@ def main() -> int:
     ap.add_argument("--dma", type=int, default=0, metavar="LOG2",
                     help="refill records go through the record DMA into a 2^LOG2-byte ring (model memory)")
     ap.add_argument("--build", type=Path, default=None)
+    ap.add_argument("--vxmask", type=lambda v: int(v, 0), default=0,
+                    help="build these lanes as voxel-slot lanes (run here in their plain lane_a mode)")
     a = ap.parse_args()
     cfg = LaneConfig(count_bits=17)
     g = host.Geometry(*a.size)
@@ -183,8 +191,7 @@ def main() -> int:
     build = (a.build or HERE / "build" / f"top_{L}x{g.M}x{g.N}").resolve()
     build.mkdir(parents=True, exist_ok=True)
     (build / "lane_model_pkg.sv").write_text(package(specs[0]["m"], cfg, specs[0]["T"], g.K, g.M, g.N))
-    (build / "tb_top_cfg.sv").write_text(f"package tb_top_cfg;\n  localparam int L = {L};\n"
-                                         f"  localparam int BP = {a.bp};\nendpackage\n")
+    (build / "tb_top_cfg.sv").write_text(cfg_pkg(L, a.bp, a.vxmask))
     dma = (0x1000_0000, a.dma) if a.dma else None
     (build / "top_prog.txt").write_text(build_program(specs, g, cfg, L, a.refill, dma).text())
     t0 = time.time()

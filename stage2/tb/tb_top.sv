@@ -9,7 +9,7 @@
 module tb_top;
     import lane_model_pkg::*;
     import ssa_regs::*;
-    import tb_top_cfg::*;              // L, BP: written by stage2/sim_top.py
+    import tb_top_cfg::*;              // L, BP, VXMASK: written by stage2/sim_top.py (cfg_pkg)
 
     logic clk = 0;
     always #2.5 clk = ~clk;
@@ -53,7 +53,7 @@ module tb_top;
         m_wready <= aq_h != aq_t && ($urandom % 8) != 0;
     end
 
-    ssa_top #(.L(L), .BP(BP)) dut (.clk, .rst, .bus_we, .bus_re, .bus_addr, .bus_wdata, .bus_rdata, .bus_rvalid,
+    ssa_top #(.L(L), .BP(BP), .VXMASK(VXMASK)) dut (.clk, .rst, .bus_we, .bus_re, .bus_addr, .bus_wdata, .bus_rdata, .bus_rvalid,
         .m_awaddr, .m_awlen, .m_awsize, .m_awburst, .m_awcache, .m_awprot, .m_awvalid, .m_awready,
         .m_wdata, .m_wstrb, .m_wlast, .m_wvalid, .m_wready, .m_bresp, .m_bvalid, .m_bready);
 

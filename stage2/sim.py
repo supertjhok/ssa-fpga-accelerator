@@ -106,3 +106,27 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def netlist_adapter(build: Path, module: str, rtl: Path) -> list[Path]:
+    """Gate-level runs: the synthesized `module` (build/<module>_funcsim.v, write_verilog -mode funcsim) renamed
+    <module>_gl, behind a `module` with the RTL's parameters and ports (the netlist flattens array ports to
+    escaped names; its parameters are fixed). Returns the files to compile (adapter: SystemVerilog)."""
+    import re
+    net = (build / f"{module}_funcsim.v").read_text()
+    net = re.sub(rf"^module {module}\b", f"module {module}_gl", net, count=1, flags=re.M)
+    (build / f"{module}_gl.v").write_text(net)
+    i = net.index(f"module {module}_gl")
+    ports = re.findall(r"^\s*(?:input|output)\s*(?:\[[^\]]*\])?\s*(\\\S+|\w+)\s*;", net[i:net.index("endmodule", i)], flags=re.M)
+    conns = [f".{n} ({n[1:] if n.startswith(chr(92)) else n})" for n in ports]
+    src = rtl.read_text()
+    m = re.search(rf"^module {module}\b", src, flags=re.M)
+    hdr = src[m.start():src.index("\n);", m.start()) + 3]
+    (build / f"{module}_adapter.sv").write_text("`default_nettype none\n" + hdr + f"\n    {module}_gl u_gl (\n        "
+                                                + ",\n        ".join(conns) + ");\nendmodule\n`default_nettype wire\n")
+    return [build / f"{module}_adapter.sv", build / f"{module}_gl.v"]
+
+
+def glbl() -> Path:
+    """Vivado's glbl.v (gate-level runs need it as a second top)."""
+    return Path(tool("xvlog")).parents[1] / "data" / "verilog" / "src" / "glbl.v"

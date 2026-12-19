@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / "stage1" / "tests"))
 import host  # noqa: E402
 from gen_model import package  # noqa: E402
 from sim import MINGW, run, tool  # noqa: E402
-from sim_top import RTL, TB  # noqa: E402
+from sim_top import RTL, TB, cfg_pkg  # noqa: E402
 from ssa_model.lane_a import LaneConfig, export_text_tl  # noqa: E402
 
 DMA = (0x1000_0000, 16)
@@ -162,8 +162,7 @@ def main() -> int:
     build = (a.build or HERE / "build" / f"tl_{L}x{g.M}x{g.N}").resolve()
     build.mkdir(parents=True, exist_ok=True)
     (build / "lane_model_pkg.sv").write_text(package(specs[0]["m"], cfg, specs[0]["T"], g.K, g.M, g.N))
-    (build / "tb_top_cfg.sv").write_text(f"package tb_top_cfg;\n  localparam int L = {L};\n"
-                                         f"  localparam int BP = {a.bp};\nendpackage\n")
+    (build / "tb_top_cfg.sv").write_text(cfg_pkg(L, a.bp))
     (build / "top_prog.txt").write_text(build_program(specs, g, cfg, L, a.refill).text())
     (build / "top_resume.txt").write_text(resume_table(specs, g, cfg, a.refill))
     t0 = time.time()

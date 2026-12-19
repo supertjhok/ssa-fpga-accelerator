@@ -3,7 +3,7 @@
 // Global
 //   ID       0x000  RO  32'h55A0_0004
 //   GEOM     0x001  RO  {L, M, N, K_SLOTS} (bytes, L in 31:24)
-//   GEOM2    0x002  RO  {16'b0, MC, CB}
+//   GEOM2    0x002  RO  {VXMASK, MC, CB}: bit l of VXMASK (31:16) set: lane l is a voxel-slot lane
 //   RUN      0x004  RW  bit l: lane l issues slots while set
 //   DONE     0x005  RO  bit l: every slot of lane l has reached T_end
 //   IDLE     0x006  RO  bit l: lane l stopped and its pipeline drained (loads, model writes and
@@ -70,7 +70,20 @@
 //                   absorbed at 8, slot at 5:0} (k: grid index, or the window that ended), then the counts (as
 //                   STG_X), the time (2 words), the statistics (6 words, as RD_ST)
 //   REC_POP  0x049  WO  {lane at 7:0}: drop that lane's head record
-// (RD_*, REC_CNT, RF_LEFT and REC read the lane named by the last RDSEL write.)
+// Voxel-slot lanes (docs/voxel_lane.md; GEOM2's VXMASK). Commands to other lanes are ignored; reads give 0.
+//   STG_V    0x0A0..0x0A3  one diffusion table entry (128 bits)
+//   CMD op 11 VX_CFG  {target at 26:24, addr at 13:0}: the unit's table `target` at addr <- STG_V:
+//                     0 neighbours (voxel; 6 x {valid, voxel 6}), 1 leave map (species x 16 + neighbours),
+//                     2 split map (r), 3 table parameters {n_norm, v_fix 32, p_fix 33}, 4 alias entry
+//                     {table, column 4, entry 5} <- {threshold 28, alias 5}, 5 job RNG (j = v H + rank of the
+//                     hopping species) <- {s1, s0}
+//   CMD op 12 VX_SET  idx bit 0: voxel mode; hop mask <- STG_V[N-1:0], barriers <- STG_V[47:32]
+//                     (T_end / h + 1). Load the slots after it (LOAD_SLOT restarts the barrier count).
+//   VX_RA    0x0A4  WO  job index of the RNG readback (any lane; VX_R holds it 8 cycles later)
+//   VX_ST    0x090  RO  {err at 16 (more species hop than the unit holds: no diffusion), barriers 15:0}
+//   VX_DCYC  0x091  RO  cycles in barriers;  VX_DRAWS 0x092  RO  diffusion draws (this trajectory)
+//   VX_R     0x094..0x097  RO  job VX_RA's RNG state {s1, s0} (only while the lane is idle)
+// (RD_*, REC_CNT, RF_LEFT, REC and VX_* read the lane named by the last RDSEL write.)
 //
 // Bus: one write or one read per cycle; a read returns bus_rdata with bus_rvalid 5 + BP cycles
 // after bus_re (BP: ssa_top's broadcast stages).
@@ -84,13 +97,16 @@ package ssa_regs;
                             A_STG_X = 12'h010, A_STG_RNG = 12'h020, A_STG_D = 12'h024, A_STG_C = 12'h02C,
                             A_STG_RC = 12'h02D, A_STG_FT = 12'h02E, A_STG_TL = 12'h030, A_STG_TH = 12'h031,
                             A_STG_N = 12'h032, A_REC_POP = 12'h049, A_REC_CNT = 12'h069, A_RF_LEFT = 12'h06A,
-                            A_REC = 12'h070, A_LANE_LO = 12'h050, A_LANE_HI = 12'h08F,
+                            A_REC = 12'h070, A_LANE_LO = 12'h050, A_LANE_HI = 12'h09F,
                             A_CMD = 12'h040, A_RDSEL = 12'h048,
                             A_RD_X = 12'h050, A_RD_T = 12'h060, A_RD_ST = 12'h062, A_RD_FL = 12'h068,
                             A_STG_W = 12'h033, A_STG_DL = 12'h034, A_STG_DH = 12'h035, A_STG_WF = 12'h036,
                             A_STG_GL = 12'h037, A_STG_GH = 12'h038, A_STG_DGL = 12'h039, A_STG_DGH = 12'h03A,
-                            A_STG_GN = 12'h03B, A_STG_WRAP = 12'h03C, A_RSP = 12'h03F;
+                            A_STG_GN = 12'h03B, A_STG_WRAP = 12'h03C, A_RSP = 12'h03F,
+                            A_STG_V = 12'h0A0, A_VX_RA = 12'h0A4, A_VX_ST = 12'h090, A_VX_DCYC = 12'h091,
+                            A_VX_DRAWS = 12'h092, A_VX_R = 12'h094;
     localparam logic [3:0] OP_LOAD_SLOT = 4'd1, OP_LOAD_STOICH = 4'd2, OP_SET_REACT = 4'd3,
                            OP_SET_TIME = 4'd4, OP_SET_X0 = 4'd5, OP_SET_REFILL = 4'd6,
-                           OP_SET_MODE = 4'd7, OP_RESUME = 4'd8, OP_SET_WIN = 4'd9, OP_SET_GRID = 4'd10;
+                           OP_SET_MODE = 4'd7, OP_RESUME = 4'd8, OP_SET_WIN = 4'd9, OP_SET_GRID = 4'd10,
+                           OP_VX_CFG = 4'd11, OP_VX_SET = 4'd12;
 endpackage

@@ -39,6 +39,10 @@ A_STG_GL, A_STG_GH, A_STG_DGL, A_STG_DGH, A_STG_GN, A_STG_WRAP, A_RSP = 0x037, 0
 OP_RESUME, OP_SET_WIN, OP_SET_GRID = 8, 9, 10
 MODE_REFILL, MODE_TL = 1, 2
 REC_FINAL, REC_GRID, REC_PAUSE = 0, 1, 2
+# voxel-slot lanes (docs/voxel_lane.md; GEOM2 bits 31:16 name them)
+A_STG_V, A_VX_RA, A_VX_ST, A_VX_DCYC, A_VX_DRAWS, A_VX_R = 0x0A0, 0x0A4, 0x090, 0x091, 0x092, 0x094
+OP_VX_CFG, OP_VX_SET = 11, 12
+VX_NB, VX_LM, VX_SM, VX_TP, VX_TA, VX_RL = range(6)        # VX_CFG targets
 
 
 @dataclass
@@ -207,6 +211,49 @@ def load_slots(p: Program, g: Geometry, x0: list[int], lane: int, seed: int, fir
         for i, wd in enumerate(words(s0 | (s1 << 64), 4)):
             p.w(A_STG_RNG + i, wd)
         p.cmd(OP_LOAD_SLOT, k)
+
+
+def load_slot_states(p: Program, g: Geometry, lane: int, xs: list[list[int]], rngs: list[tuple[int, int]]) -> None:
+    """Every slot of one lane with its own counts and RNG state (s0, s1)."""
+    p.w(A_SEL, 1 << lane)
+    last: dict[int, int] = {}
+    for k, (x, (s0, s1)) in enumerate(zip(xs, rngs)):
+        for base, n, v in ((A_STG_X, g.nxw, pack(list(x) + [0] * (g.N - len(x)), g.CB)), (A_STG_RNG, 4, s0 | (s1 << 64))):
+            for i, wd in enumerate(words(v, n)):
+                if last.get(base + i) != wd:
+                    p.w(base + i, wd)
+                    last[base + i] = wd
+        p.cmd(OP_LOAD_SLOT, k)
+
+
+def load_voxel(p: Program, entries: list[tuple[int, int, int]], hop_mask: int, nbar: int, lanes: int) -> None:
+    """A voxel-slot lane's diffusion unit (the lanes in the mask): table entries (target, addr, value) by
+    VX_CFG (STG_V words are written only when they change), then voxel mode, the hop mask and the
+    barriers per trajectory (VX_SET), and timeline mode. Load the timeline before and the slots after."""
+    p.w(A_SEL, lanes)
+    last: dict[int, int] = {}
+    for tgt, addr, v in entries:
+        for i, wd in enumerate(words(v, 4)):
+            if last.get(i) != wd:
+                p.w(A_STG_V + i, wd)
+                last[i] = wd
+        p.w(A_CMD, (OP_VX_CFG << 28) | (tgt << 24) | addr)
+    p.w(A_STG_V, hop_mask)
+    p.w(A_STG_V + 1, nbar)
+    p.cmd(OP_VX_SET, 1)
+    p.cmd(OP_SET_MODE, MODE_TL)                              # voxel mode runs on timeline mode
+
+
+def read_voxel(p: Program, lane: int, jobs: int) -> None:
+    """A voxel lane's barrier status (VX_ST, VX_DCYC, VX_DRAWS) and its jobs' RNG states (4 words each)."""
+    p.w(A_RDSEL, lane << 8)
+    for a in (A_VX_ST, A_VX_DCYC, A_VX_DRAWS):
+        p.r(a)
+    for j in range(jobs):
+        p.w(A_VX_RA, j)
+        p.wait(8)
+        for i in range(4):
+            p.r(A_VX_R + i)
 
 
 def set_refill(p: Program, g: Geometry, x0: list[int], lane: int, n: int) -> None:

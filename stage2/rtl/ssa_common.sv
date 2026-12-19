@@ -22,6 +22,11 @@ endmodule
 
 // Signed multiplier, STAGES cycles from a/b to p (input registers + product pipeline), so the
 // tools can use the DSP48 A/B, M and P registers and, for wide products, cascade stages.
+// keep_hierarchy: Vivado 2026.1 otherwise pulls registers from outside into a wide product's cascade
+// unevenly (diffuse_unit: the operand register vf3 became an extra B stage of the high DSP only, so the
+// partial products of n * v_fix met a cycle apart: wrong normal-path draws on the board, reproduced at
+// gate level by stage2/sim_diffuse.py --netlist). Inside the boundary its own registers fill the DSPs.
+(* keep_hierarchy = "yes" *)
 module mulp #(parameter int A = 25, parameter int B = 18, parameter int STAGES = 3) (
     input  wire                   clk,
     input  wire signed [A-1:0]    a,

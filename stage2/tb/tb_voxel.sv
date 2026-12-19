@@ -44,6 +44,7 @@ module tb_voxel #(parameter int S = 4, C = 24, NT = 32, parameter string CMD = "
     logic [10:0] rl_wa, r_ra = 0; logic [127:0] rl_wd, r_rd;
     logic [15:0] vx_bar; logic [31:0] vx_dcycles, vx_draws;
 
+    // with NETLIST, voxel_lane is the adapter around the synthesized netlist: pass the parameters anyway
     voxel_lane #(.S(S), .C(C), .NT(NT)) dut (
         .clk, .run, .gate(1'b1), .rf_mode(1'b0), .rf_x0('0), .rf_set(1'b0), .rf_n(32'd0), .rf_left(),
         .rec_valid, .rec_slot, .rec_absorbed, .rec_x, .rec_t, .rec_stats,
@@ -64,6 +65,7 @@ module tb_voxel #(parameter int S = 4, C = 24, NT = 32, parameter string CMD = "
         if (rec_valid && fo != 0)
             $fdisplay(fo, "rec %0d %0d %0d %0d %h %h %0d", rec_slot, rec_kind, rec_k, rec_t, rec_x, rec_stats, rec_absorbed);
     initial begin #50ms; $fatal(1, "timeout"); end
+`ifndef NETLIST
     // progress (stdout): barrier state every 200,000 cycles while running
     longint unsigned mon = 0;
     always @(posedge clk) if (run) begin
@@ -72,6 +74,7 @@ module tb_voxel #(parameter int S = 4, C = 24, NT = 32, parameter string CMD = "
             $display("cycle %0d: state %0d paused-records %0d barriers %0d paused %h ra_busy %0d done %h", mon, dut.vs,
                      dut.npause, vx_bar, dut.u_lane.paused, dut.ra_busy, dut.u_lane.done);
     end
+`endif
     initial begin
         fo = 0;
         for (int j = 0; j < M; j++) begin

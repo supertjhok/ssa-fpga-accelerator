@@ -124,9 +124,17 @@ module dsampler
     wire         jobs_left = running && jl_r;
     logic [6:0]  jv_n, jv_0;
     logic [4:0]  jr_n, jr_0;
+    // A step of S jobs is S div H voxels and S mod H ranks (functions of H alone); rank + S mod H < 2 H,
+    // so a step wraps the rank at most once
+    logic [6:0]  st_dv;
+    logic [4:0]  st_dr;
+    logic [5:0]  jr_s;
     always_comb begin
-        jv_n = jv; jr_n = jr + 5'(S);
-        for (int q = 0; q < S; q++) if (jr_n >= cfg_nh) begin jr_n = jr_n - cfg_nh; jv_n = jv_n + 7'd1; end
+        st_dv = '0; st_dr = 5'(S);
+        for (int q = 0; q < S; q++) if (st_dr >= cfg_nh) begin st_dr = st_dr - cfg_nh; st_dv = st_dv + 7'd1; end
+        jr_s = 6'(jr) + 6'(st_dr);
+        if (jr_s >= 6'(cfg_nh)) begin jr_n = 5'(jr_s - 6'(cfg_nh)); jv_n = jv + st_dv + 7'd1; end
+        else begin jr_n = 5'(jr_s); jv_n = jv + st_dv; end
         jv_0 = '0; jr_0 = 5'(SI);
         for (int q = 0; q < S; q++) if (jr_0 >= cfg_nh) begin jr_0 = jr_0 - cfg_nh; jv_0 = jv_0 + 7'd1; end
     end
@@ -229,20 +237,41 @@ module dsampler
         logic [2:0] un;          // u + 1
         logic       last0, lastn;// the first / the next split is the last (its share is the remainder)
         logic [6:0] lt, t0, tn;  // leave table (LOAD); split tables for the first / the next split
+        logic       lhz, rahz;   // left, ra < 32: an alias chunk's row / draw decides (left == row, ra == ka)
+        logic       acc0;        // acc == 0: K = acc + ka is 0 iff ka is (K <= n, so the sum cannot wrap)
     } pre_t;
     pre_t pre2, pre_r;
+    // The table reads (lmap, smap) go through a register of their own (I2 -> I3), then a delay one stage
+    // shorter. An asynchronous read straight into the delay line is simulated right but synthesized wrong:
+    // Vivado 2026.1 folds the line's first stage into a block RAM output register and constant
+    // propagation then removes the whole cone (pre_r = 0: every LOAD ends, nothing is drawn; found on the
+    // board, reproduced by synthesizing dsampler alone).
+    logic [6:0]  lt3, t03, tn3;
+    logic [20:0] tabs_r;
     always_comb begin
+        pre2 = '0;
         pre2.mc = 3'($countones(k2.nbv));
         pre2.dc0 = first_dir(k2.nbv, 3'd0, 1'b0);
         pre2.dcn = first_dir(k2.nbv, k2.dc, 1'b1);
         pre2.un = k2.u + 3'd1;
         pre2.last0 = (pre2.mc == 3'd1);
         pre2.lastn = (pre2.mc - pre2.un == 3'd1);
-        pre2.lt = lmap[{k2.i, 1'b0, pre2.mc}];
-        pre2.t0 = smap[pre2.mc];
-        pre2.tn = smap[pre2.mc - pre2.un];
+        pre2.lhz = (k2.left >> 5) == '0;
+        pre2.rahz = (k2.ra >> 5) == '0;
+        pre2.acc0 = k2.acc == '0;
     end
-    dly #(.W($bits(pre_t)), .N(LN + 1)) d_pre (.clk(clk), .d(pre2), .q(pre_r));
+    always_ff @(posedge clk) begin
+        lt3 <= lmap[{k2.i, 1'b0, pre2.mc}];
+        t03 <= smap[pre2.mc];
+        tn3 <= smap[pre2.mc - pre2.un];
+    end
+    pre_t pre_c;                                           // the context-only fields, delayed
+    dly #(.W($bits(pre_t)), .N(LN + 1)) d_pre (.clk(clk), .d(pre2), .q(pre_c));
+    dly #(.W(21), .N(LN)) d_tab (.clk(clk), .d({lt3, t03, tn3}), .q(tabs_r));
+    always_comb begin
+        pre_r = pre_c;
+        {pre_r.lt, pre_r.t0, pre_r.tn} = tabs_r;
+    end
     dly #(.W(5),   .N(LN + 1)) d_cid (.clk(clk), .d(cid2),  .q(cid_r));
     dly #(.W(5),   .N(LN + 1)) d_row (.clk(clk), .d(row2),  .q(row_r));
     dly #(.W(CB),  .N(LN + 1)) d_n   (.clk(clk), .d(n2),    .q(n_r));
@@ -374,8 +403,11 @@ module dsampler
     ctx_t        nx;
     logic        jend;
     logic [CB-1:0] K;
-    logic        bin_done;
+    logic        bin_done, kz, remz;
     always_comb begin
+        // K == 0 and, in a split, rem == 0, without the carry chains (exact: see pre_t)
+        kz = (op_r == OP_ALIAS) ? (pre_r.acc0 && ka_r == 5'd0) : (kn18 == '0);
+        remz = (op_r == OP_ALIAS) ? (pre_r.rahz && k_r.ra[4:0] == ka_r) : (k_r.rem == kn18);
         nx = k_r;
         jend = 1'b0;
         bin_done = 1'b0;
@@ -393,7 +425,7 @@ module dsampler
             end
             OP_ALIAS: begin
                 nx.rng = rnew_r;
-                if (k_r.left == CB'(row_r)) begin bin_done = 1'b1; K = k_r.acc + CB'(ka_r); end
+                if (pre_r.lhz && k_r.left[4:0] == row_r) begin bin_done = 1'b1; K = k_r.acc + CB'(ka_r); end
                 else begin
                     nx.acc = k_r.acc + CB'(ka_r); nx.left = k_r.left - CB'(row_r); nx.ra = k_r.ra - CB'(ka_r);
                 end
@@ -412,7 +444,7 @@ module dsampler
             go_split = 1'b0;
             rem = '0; u = '0; dc = '0; tt = '0; last = 1'b0;
             if (!k_r.split) begin
-                if (K == 0) jend = 1'b1;
+                if (kz) jend = 1'b1;
                 else begin rem = K; u = 3'd0; dc = pre_r.dc0; last = pre_r.last0; tt = pre_r.t0; go_split = 1'b1; end
             end else begin
                 nx.fl[k_r.dc * CB +: CB] = K;
@@ -422,7 +454,7 @@ module dsampler
             if (go_split) begin
                 if (last) begin
                     nx.fl[dc * CB +: CB] = rem; jend = 1'b1;
-                end else if (rem == 0) begin
+                end else if (k_r.split && remz) begin               // (not split: rem = K, nonzero here)
                     jend = 1'b1;
                 end else begin
                     nx.split = 1'b1; nx.nd = rem; nx.left = rem; nx.acc = '0; nx.rem = rem; nx.ra = rem; nx.u = u; nx.dc = dc;
@@ -575,13 +607,17 @@ module diffuse_unit
     logic [5:0]  mva, mvb;
     logic [4:0]  mia, mib;
     logic [41:0] nba;
-    logic [10:0] mba, mbb;                            // v H
+    logic [10:0] mba;                                 // v H
     logic [10:0] nbh [6];                             // nb_d(v) H
     logic [5:0]  nvb;
     logic [10:0] mbase;                               // mv H, kept by the controller
+    logic [10:0] jb;                                  // mv H + mi (the first lane's job), with vb
+    logic [P-1:0] lvb;                                // lanes in use (rank < H), with vb
     always_ff @(posedge clk) begin
         va <= mrun; mva <= mv; mia <= mi; nba <= nbt[mv]; mba <= mbase;
-        vb <= va; mvb <= mva; mib <= mia; mbb <= mba;
+        vb <= va; mvb <= mva; mib <= mia;
+        jb <= mba + 11'(mia);
+        for (int p = 0; p < P; p++) lvb[p] <= (5'(mia) + 5'(p) < hn);
         for (int d = 0; d < 6; d++) begin
             nbh[d] <= 11'(nba[d * 7 +: 6]) * 11'(hn);
             nvb[d] <= nba[d * 7 + 6];
@@ -593,8 +629,8 @@ module diffuse_unit
     logic [P-1:0] lv0;
     always_comb begin
         for (int p = 0; p < P; p++) begin
-            lv0[p] = (5'(mib) + 5'(p) < hn);
-            j0[p] = mbb + 11'(mib) + 11'(p);
+            lv0[p] = lvb[p];
+            j0[p] = jb + 11'(p);
             for (int d = 0; d < 6; d++) jn0[p][d] = nbh[d] + 11'(mib) + 11'(p);
         end
     end

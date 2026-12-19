@@ -5,7 +5,8 @@
 // Register map: stage2/rtl/ssa_regs.sv, at 0x4000_0000 (byte address = 4 x word address).
 module ssa_zc706_top #(
     parameter int L = 10,
-    parameter int BP = 2
+    parameter int BP = 2,
+    parameter int VXMASK = 0           // lanes built as voxel-slot lanes (stage2/rtl/voxel_lane.sv)
 ) (
     inout  wire [14:0] DDR_addr,
     inout  wire [2:0]  DDR_ba,
@@ -75,7 +76,7 @@ module ssa_zc706_top #(
         .s_rdata(rdata), .s_rresp(rresp), .s_rvalid(rvalid), .s_rready(rready),
         .bus_we, .bus_re, .bus_addr, .bus_wdata, .bus_rdata, .bus_rvalid);
 
-    ssa_top #(.L(L), .BP(BP)) u_top (
+    ssa_top #(.L(L), .BP(BP), .VXMASK(16'(VXMASK))) u_top (
         .clk, .rst, .bus_we, .bus_re, .bus_addr, .bus_wdata, .bus_rdata, .bus_rvalid,
         .m_awaddr(d_awaddr), .m_awlen(d_awlen), .m_awsize(d_awsize), .m_awburst(d_awburst),
         .m_awcache(d_awcache), .m_awprot(d_awprot), .m_awvalid(d_awvalid), .m_awready(d_awready),

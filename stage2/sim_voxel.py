@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "stage1"), str(ROOT / "stage2"), str(ROOT / "stage0")]
 import bngnet  # noqa: E402
 from gen_model import package  # noqa: E402
-from sim import run, tool  # noqa: E402
-from sim_diffuse import config_cmds, pkg_text  # noqa: E402
+from sim import glbl, netlist_adapter, run, tool  # noqa: E402
+from sim_diffuse import config_cmds  # noqa: E402
 from ssa_model import diffuse as D  # noqa: E402
 from ssa_model import voxel as VX  # noqa: E402
 from ssa_model.lane_a import FINAL, NEVER, CompiledModel, LaneConfig  # noqa: E402
@@ -45,12 +45,50 @@ CASES = {
 QUICK = ("corner", "bind1e3", "bind1e5", "line7")
 
 
+def prepare(name: str) -> dict:
+    """A case: the model, timeline, lattice, initial state, RNG seeds and the reference's records."""
+    shape, mk, (con, coff), hop, lh, steps, grid = CASES[name]
+    rnd = random.Random(sum(map(ord, name)))
+    net = bngnet.Network(name=name, species=["A", "B", "C"], x0=[0, 0, 0],
+                         reactions=[rx({0: 1, 1: 1}, {2: 1}, con, "on"), rx({2: 1}, {0: 1, 1: 1}, coff, "off")],
+                         params={})
+    m = CompiledModel.from_network(net, LaneConfig.Mc)
+    cfg = LaneConfig(count_bits=17)
+    h = 2.0 ** lh
+    T = steps * h
+    Ft = 62 - max(1, math.ceil(math.log2(T + 1)))
+    h_int = int(h * (1 << Ft))
+    assert h_int * steps == int(round(T * (1 << Ft)))
+    G0, DG, GN = (h_int // 2, grid[0] * h_int, grid[1]) if grid else (NEVER, 0, 0)
+    tl = VX.timeline(m, h_int, G0, DG, GN)
+    nbar = steps + 1
+    nbr = D.neighbours(shape)
+    V = len(nbr)
+    q = [1 - math.exp(-k * h / 2) if k else 0.0 for k in hop]
+    leave, split = D.leave_tables(q, [len(b) for b in nbr]), D.split_tables()
+    x0 = [mk(v, rnd) for v in range(V)] + [[0, 0, 0] for _ in range(K - V)]
+    nbr_k = nbr + [[] for _ in range(K - V)]                 # slots beyond the lattice: no neighbours
+    streams = [(rnd.getrandbits(64), rnd.getrandbits(64)) for _ in range(K)]
+    dseeds = [[(rnd.getrandbits(64), rnd.getrandbits(64)) for i in range(NMAX)] for v in range(K)]
+    # the reference
+    t0 = time.time()
+    dr = [[D.Rng(*dseeds[v][i]) for i in range(3)] for v in range(K)]
+    recs = VX.simulate(m, cfg, tl, T, x0, streams, nbar, nbr_k, [k > 0 for k in hop], leave, split, dr)
+    t_py = time.time() - t0
+    hs = [i for i in range(3) if hop[i]]                      # diffusion jobs j = v H + rank
+    return dict(m=m, cfg=cfg, T=T, tl=tl, nbar=nbar, shape=shape, V=V, hop=hop, hs=hs, H=len(hs), h_int=h_int,
+                G0=G0, DG=DG, GN=GN, grid=grid, x0=x0, streams=streams, dseeds=dseeds, recs=recs, dr=dr,
+                t_py=t_py, leave=leave, split=split, nbr=nbr_k)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--case", default=None)
     ap.add_argument("--S", type=int, default=4)
     ap.add_argument("--C", type=int, default=24)
     ap.add_argument("--full", action="store_true", help="also the two T = 1 harness cases")
+    ap.add_argument("--netlist", action="store_true",
+                    help="gate-level: the build directory's voxel_lane_funcsim.v (synth_voxel.tcl funcsim) instead of the RTL")
     ap.add_argument("--size", type=int, nargs=2, default=(MMAX, NMAX), metavar=("M", "N"),
                     help="the configurable lane's reactions and species (default 4 4)")
     a = ap.parse_args()
@@ -61,40 +99,15 @@ def main() -> int:
             continue
         build = ROOT / "stage2" / "build" / "voxel" / f"{name}_{a.size[0]}x{a.size[1]}"
         build.mkdir(parents=True, exist_ok=True)
-        rnd = random.Random(sum(map(ord, name)))
-        net = bngnet.Network(name=name, species=["A", "B", "C"], x0=[0, 0, 0],
-                             reactions=[rx({0: 1, 1: 1}, {2: 1}, con, "on"), rx({2: 1}, {0: 1, 1: 1}, coff, "off")],
-                             params={})
-        m = CompiledModel.from_network(net, LaneConfig.Mc)
-        cfg = LaneConfig(count_bits=17)
-        h = 2.0 ** lh
-        T = steps * h
-        Ft = 62 - max(1, math.ceil(math.log2(T + 1)))
-        h_int = int(h * (1 << Ft))
-        assert h_int * steps == int(round(T * (1 << Ft)))
-        G0, DG, GN = (h_int // 2, grid[0] * h_int, grid[1]) if grid else (NEVER, 0, 0)
-        tl = VX.timeline(m, h_int, G0, DG, GN)
-        nbar = steps + 1
-        nbr = D.neighbours(shape)
-        V = len(nbr)
-        q = [1 - math.exp(-k * h / 2) if k else 0.0 for k in hop]
-        leave, split = D.leave_tables(q, [len(b) for b in nbr]), D.split_tables()
-        x0 = [mk(v, rnd) for v in range(V)] + [[0, 0, 0] for _ in range(K - V)]
-        nbr_k = nbr + [[] for _ in range(K - V)]                 # slots beyond the lattice: no neighbours
-        streams = [(rnd.getrandbits(64), rnd.getrandbits(64)) for _ in range(K)]
-        dseeds = [[(rnd.getrandbits(64), rnd.getrandbits(64)) for i in range(NMAX)] for v in range(K)]
-        # the reference
-        t0 = time.time()
-        dr = [[D.Rng(*dseeds[v][i]) for i in range(3)] for v in range(K)]
-        recs = VX.simulate(m, cfg, tl, T, x0, streams, nbar, nbr_k, [k > 0 for k in hop], leave, split, dr)
-        t_py = time.time() - t0
+        c = prepare(name)
+        m, cfg, T, tl, nbar, shape, V, hop, hs, H = (c[k] for k in ("m", "cfg", "T", "tl", "nbar", "shape", "V", "hop", "hs", "H"))
+        h_int, G0, DG, GN, grid, x0, streams, dseeds, recs, dr, t_py = (
+            c[k] for k in ("h_int", "G0", "DG", "GN", "grid", "x0", "streams", "dseeds", "recs", "dr", "t_py"))
+        leave, split = c["leave"], c["split"]
         # the commands
         (build / "lane_model_pkg.sv").write_text(package(m, cfg, T, K, mmax, nmax))
-        (build / "diffuse_pkg.sv").write_text(pkg_text())
         cmd = config_cmds(shape, leave, split)
         cmd += [f"0 {v:x} 0" for v in range(V, K)]               # slots beyond the lattice: no neighbours
-        hs = [i for i in range(3) if hop[i]]                  # diffusion jobs j = v H + rank
-        H = len(hs)
         for v in range(K):
             for r, i in enumerate(hs):
                 s0, s1 = dseeds[v][i]
@@ -113,10 +126,17 @@ def main() -> int:
         cmd.append("12 0 0")
         (build / "case.cmd").write_text("\n".join(cmd) + "\n")
         (build / "top.sv").write_text(f'module top; tb_voxel #(.S({a.S}), .C({a.C}), .CMD("case.cmd"), .OUT("case.out")) tb(); endmodule\n')
-        run([tool("xvlog"), "-sv", str(build / "lane_model_pkg.sv"), str(build / "diffuse_pkg.sv"), *map(str, RTL), str(TB),
-             str(build / "top.sv")], build)
-        run([tool("xelab"), "-debug", "off", "-O3", "top", "-s", "tb"], build)
+        if a.netlist:
+            adapter, gl = netlist_adapter(build, "voxel_lane", ROOT / "stage2" / "rtl" / "voxel_lane.sv")
+            run([tool("xvlog"), str(gl), str(glbl())], build)
+            run([tool("xvlog"), "-sv", "-d", "NETLIST", str(build / "lane_model_pkg.sv"), str(adapter), str(TB), str(build / "top.sv")], build)
+            run([tool("xelab"), "-debug", "off", "-O3", "-L", "unisims_ver", "top", "glbl", "-s", "tb"], build)
+        else:
+            run([tool("xvlog"), "-sv", str(build / "lane_model_pkg.sv"), str(ROOT / "stage2" / "rtl" / "diffuse_pkg.sv"), *map(str, RTL),
+                 str(TB), str(build / "top.sv")], build)
+            run([tool("xelab"), "-debug", "off", "-O3", "top", "-s", "tb"], build)
         t0 = time.time()
+        (build / "case.out").unlink(missing_ok=True)          # a failed run (e.g. a licence limit) leaves none
         run([tool("xsim"), "tb", "--runall"], build)
         t_sim = time.time() - t0
         # compare

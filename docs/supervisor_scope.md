@@ -256,9 +256,13 @@ checked by a build.
        - all slots paused → 1 or 2 half steps → a bulk RESUME, with no ARM in the loop.
        XSIM bit-exact against stage1/ssa_model/voxel.py, including the full harness. **1.17 ms (10³) and
        2.49 ms (10⁵) per trajectory per lane** at 200 MHz with 256 steps. At the GPU harness's 320 steps
-       that is 1.46 and 3.11 ms, so 4 lanes tie split_gpu (0.39 / 0.74 ms). 200 MHz out of context, with
-       36.3 k LUTs and 73.5 BRAM tiles per voxel lane (lane_a 16 × 16 × 64 slots), so 4 lanes take about
-       66 % of the LUTs. Next: register bus, image, board.
+       that is 1.46 and 3.11 ms, so 4 lanes tie split_gpu (0.39 / 0.74 ms).
+     - **On the board (W6, 2026-12-19; voxel_lane.md §4.1–4.2, stage3/README.md).** Image img_vx4x16x16: 4
+       voxel lanes, 200 MHz, 39.4 k LUTs and 78.5 BRAM tiles per lane (74 % of the LUTs in all). Loaded over
+       the register bus and recorded through the DMA, all 4 lanes are bit-exact against voxel.py. Two Vivado
+       mis-syntheses were found on the board and fixed: a table read folded away and a misaligned DSP cascade.
+       Each now has a guard. Next: ensembles on the board, and accuracy and energy against split_cpu and
+       split_gpu on the 4³ harness (the S3 exit test).
 8. **Design B (RSSA/SRSSA) lane.** Already planned (design_space.md §4; study recommendation 2), with its slow path on
    the ARM. It runs exact lattice ensembles too: a lattice is a large CME, and RSSA needs only 0.002 bound updates per
    hop at high copy numbers. *Next step unchanged:* a bit-accurate C model including the counts-port schedule.

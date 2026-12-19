@@ -15,7 +15,9 @@ module ssa_top
     import ssa_regs::*;
 #(
     parameter int L = 4,               // lanes (<= 16)
-    parameter int BP = 2               // broadcast register stages to the slices (>= 1)
+    parameter int BP = 2,              // broadcast register stages to the slices (>= 1)
+    parameter logic [15:0] VXMASK = '0, // lanes built as voxel-slot lanes (voxel_lane.sv)
+    parameter int VS = 4, VC = 24, VNT = 32   // their diffusion units: samplers, contexts, alias tables
 ) (
     input  wire         clk,
     input  wire         rst,
@@ -80,7 +82,7 @@ module ssa_top
     logic [3:0]   dma_idx;
     logic [L-1:0] dma_pop;
     for (genvar l = 0; l < L; l++) begin : g_lane
-        lane_slice #(.LANE(l)) u_slice (
+        lane_slice #(.LANE(l), .VOXEL(VXMASK[l]), .VS(VS), .VC(VC), .VNT(VNT)) u_slice (
             .clk, .rst(brst[BP]), .bi_we(bwe[BP]), .bi_addr(ba[BP]), .bi_wdata(bd[BP]),
             .r_word(r_word[l]), .done(l_done[l]), .idle(l_idle[l]), .err(l_err[l]),
             .dma_idx, .dma_pop(dma_pop[l]), .dma_beat(l_beat[l]), .head_vo(l_headv[l]), .empty(l_empty[l]),
@@ -206,7 +208,7 @@ module ssa_top
         case (ax)
             A_ID:    g_word <= ID_VALUE;
             A_GEOM:  g_word <= {8'(L), 8'(M), 8'(N), 8'(K_SLOTS)};
-            A_GEOM2: g_word <= {16'b0, 8'(MC), 8'(CB)};
+            A_GEOM2: g_word <= {VXMASK, 8'(MC), 8'(CB)};
             A_RUN:   g_word <= 32'(run_r);
             A_DONE:  g_word <= 32'(done_r);
             A_IDLE:  g_word <= 32'(idle_r);

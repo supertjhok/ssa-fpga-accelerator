@@ -1,0 +1,30 @@
+{
+ "cases": [
+  "corner",
+  "bind1e3",
+  "bind1e5",
+  "line7"
+ ],
+ "image": "img_vx4x16x16",
+ "lanes": 4,
+ "vxmask": 15,
+ "size": [
+  16,
+  16
+ ],
+ "run_cycles": 108512,
+ "run_s": 0.00054256,
+ "pass_": true,
+ "ctrl": {
+  "magic": 1436598494,
+  "prog_addr": 33554432,
+  "prog_words": 162543,
+  "out_addr": 134217728,
+  "out_cap": 16777216,
+  "status": 24589,
+  "out_words": 26419,
+  "err_code": 0,
+  "err_pc": 0,
+  "records": 896
+ }
+}

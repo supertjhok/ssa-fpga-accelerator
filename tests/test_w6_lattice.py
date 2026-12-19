@@ -177,3 +177,12 @@ def test_voxel_lane_reference_conserves_and_ends_together():
     assert sum(f.stats[0] for f in fin) > 0
     with pytest.raises(ValueError):          # T_end not reached by the barriers: a slot ends early
         VX.simulate(m, cfg, VX.timeline(m, h_int), T, x0, streams, steps + 3, nbr, [True] * 3, leave, split, dr)
+
+
+def test_diffuse_pkg_matches_its_generator():
+    """stage2/rtl/diffuse_pkg.sv (the diffusion unit's normal bin edges and square-root table) is what
+    stage2/sim_diffuse.py's pkg_text() builds from stage1/ssa_model/diffuse.py."""
+    for d in ("stage1", "stage2"):
+        sys.path.insert(0, str(config.ROOT / d))
+    from sim_diffuse import pkg_text
+    assert (config.ROOT / "stage2" / "rtl" / "diffuse_pkg.sv").read_text(encoding="utf-8") == pkg_text()

@@ -256,6 +256,28 @@ cases of stage1/tests/test_tl_bitexact.py): **4/4 on each image**.
   per case): 6/6 statistically equal to hybrid.c's exact mode (max|Z| ≤ 2.31), e.g. Vilar with growth,
   division and kept genes in 1.3 s.
 
+## Voxel-slot lanes on the board (W6, 2026-12-19)
+
+`img_vx4x16x16`: 4 voxel-slot lanes (lane_a at 16 × 16 × 64 slots, each with a diffusion unit:
+S = 4, HM = 4, 32 tables; [../docs/voxel_lane.md](../docs/voxel_lane.md)), JTAG only, image ID
+0x55A1_0410, GEOM2 bits 31:16 = 0xF.
+
+    cd stage3/build/img_vx4x16x16 && vivado -mode batch -source ../../synth/build_image.tcl -tclargs 4 2 0 16 0xF
+    python stage3/run_vboard.py --program        # then without --program
+
+| Image | Lanes | WNS / WHS | LUT | FF | BRAM | DSP |
+|---|---:|---:|---:|---:|---:|---:|
+| `img_vx4x16x16` | 4 voxel | +0.036 / +0.021 ns | 162.1 k (74 %) | 128.6 k (29 %) | 345 (63 %) | 372 (41 %) |
+
+**Check** ([run_vboard.py](run_vboard.py)): the four cases of stage2/sim_vtop.py, one per lane, at once
+(a crowded corner, 4³ binding at 10³ and 10⁵ copies, a line of 7). They are loaded through the register
+bus by host.load_voxel and recorded through the record DMA. Every record, every job's RNG state and every
+barrier count is **bit-exact** against stage1/ssa_model/voxel.py on all 4 lanes. The four trajectories
+take 0.54 ms of PL time.
+
+Two earlier builds of this image met timing and passed every XSIM check, but were wrong on the board.
+Both causes were Vivado 2026.1 mis-synthesizing correct RTL; see the traps below and voxel_lane.md §4.2.
+
 ## Traps found on the board
 
 - **Vivado built `t_mem`/`st_mem` as RAMs that write on every cycle**, with data =
@@ -266,6 +288,15 @@ cases of stage1/tests/test_tl_bitexact.py): **4/4 on each image**.
   [../stage2/rtl/lane_a.sv](../stage2/rtl/lane_a.sv). [../stage2/check_ram_we.tcl](../stage2/check_ram_we.tcl),
   run after synthesis in both build scripts, now fails the build if any block RAM has its write
   enable tied high.
+- **Vivado removed the diffusion samplers' tables** (first voxel image: no draws at all). An
+  asynchronous table read fed straight into a delay line was folded into a block RAM output register,
+  and constant propagation then removed the cone. Fix: register the read first.
+  [../stage2/check_sampler_synth.tcl](../stage2/check_sampler_synth.tcl) now fails any build in which a
+  sampler lost a memory.
+- **Vivado misaligned a two-DSP product** (second voxel image: every normal-path draw wrong). It absorbed
+  an operand register from outside mulp into one DSP of the cascade only. Fix: mulp is `keep_hierarchy`.
+  Guard: the unit's gate-level run at the image's parameters (stage2/README.md, minutes). Look for
+  `absorbed into DSP` lines that name registers from outside the multiplier.
 - The standalone BSP leaves the A9 global timer stopped; `ssarun` starts it.
 - The BSP startup code (`xil-crt0`) zeroes the shared global timer, on core 1 as well. `ssarun`
   therefore waits for the power monitor to report "logging" before running anything timed.
