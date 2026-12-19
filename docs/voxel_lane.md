@@ -285,7 +285,76 @@ Not on the lane (refused by lane_vx): species assignments by events (the lane's 
 barriers), state events, volume laws given as programs, rate-law programs (R3 stays on the CPU and GPU by
 decision), `where`, `moves`, species outside the lattice, and more than 64 voxels.
 
-## 6. Status
+## 6. Ensembles on the board, and the W6 exit test
+
+A lane's 64 slots are the voxels of one trajectory, so a lane runs an ensemble one trajectory after
+another. The ARM job server of the 10G images does the looping ([stage3/arm/ssajob.c](../stage3/arm/ssajob.c)
+op 11; PC side [ssafpga/board_vx.py](../ssafpga/board_vx.py)):
+
+- **Once per model** (a set-up job, split to fit the 256 KiB mailbox): the timeline, the unit's tables and
+  the barrier kinds, broadcast to every lane. Lanes keep them across jobs.
+- **Per job:** the diffusion and thin-pass jobs' RNG states, a stream range of their own per lane
+  (`dstream_state(seed ^ JTAG, 1024 f + j)`, f the lane's first trajectory), and op 11.
+- **Per trajectory, on the ARM:** load every slot's counts and a fresh RNG state
+  (`w5_dstream(seed, 64 n + k)`, as the W5 division streams), run, drain the record DMA (records copied, or
+  folded into moments per grid time, voxel and species, one jackknife batch per trajectory), stop, and check
+  the lane's barrier count and error flag. The jobs' RNGs carry on from one trajectory to the next.
+- The image: `img_vx4x16x16_net`, the 4 voxel lanes plus the 10G block (stage3/README.md).
+
+**Bit-exact check** ([stage3/net_vx_check.py](../stage3/net_vx_check.py), 4 lanes, against voxel.py run
+trajectory by trajectory with the same streams; results in stage3/results_vx_ensemble.json):
+
+| Case | Copy job: every GRID and FINAL record of every slot | Moment job (24 trajectories per lane) |
+|---|---|---|
+| 4³ harness, 10³ copies (321 barriers) | 3 trajectories per lane, all equal; barriers all there | equal to 1.8·10⁻¹³; events 79,440 = 79,440 |
+| 4³, exponential growth, two divisions (grid of 4) | 2 per lane, all equal | equal to 7·10⁻¹⁴; events equal |
+| 8×8, linear growth, crowded voxel (grid of 4) | 2 per lane, all equal | equal to 1.9·10⁻¹²; events equal |
+
+**The W6 exit test** ([study/w6_board_check.py](../study/w6_board_check.py) → study/w6_board_check.jsonl): the
+split harness of study/w6_check.py (A + B ⇌ C on 4³ voxels, T = 1, k dt = 0.05, so 320 Strang steps on every
+engine) at the same trajectory counts. Exact reference: rssa_cpu (8,000 / 800 trajectories). Accuracy: |z| of
+the means over 192 values, median relative variance error. Time: the engines' own compute timers (the board:
+the ARM's job, set-up excluded). Energy: each device's own meter, gross and net of its idle.
+
+| 10³ copies, 16,000 trajectories | z rms | var err | ms / trajectory | mJ / trajectory gross (net) | meter |
+|---|---|---|---|---|---|
+| split_cpu (20 threads) | 0.97 | 0.014 | 1.07 | 140 (122) | CPU package (RAPL) |
+| split_gpu (RTX 4060 Ti) | 0.98 | 0.013 | 0.39 | 25.4 (23.9) | GPU board (NVML) |
+| board_vx (4 voxel lanes) | 1.02 | 0.015 | 0.51 | 3.9 (1.1) | PL rails (UCD) |
+
+| 10⁵ copies, 8,000 trajectories | z rms | var err | ms / trajectory | mJ / trajectory gross (net) | meter |
+|---|---|---|---|---|---|
+| split_cpu | 0.96 | 0.033 | 4.44 | 476 (403) | CPU package |
+| split_gpu | 0.93 | 0.035 | 0.74 | 49.4 (46.4) | GPU board |
+| board_vx | 0.95 | 0.033 | 0.89 | 7.1 (2.2) | PL rails |
+
+- All three engines have the same accuracy: they run the same splitting.
+- **The exit criterion holds:** the GPU and the board both beat the CPU. The board is 2.1× and 5.0× faster
+  than split_cpu, and uses 36× and 67× less energy gross.
+- **Against the GPU:** the GPU is 1.3× and 1.2× faster. The board uses 6.5× and 7.0× less energy gross, 21×
+  net. The PL draws 7.7–7.9 W running and 5.4 W idle.
+- **Caveat on the board's energy:** the PS rails (ARM cores, PS DDR) have no meter. A whole-board figure needs
+  the 12 V meter (paper E1).
+- **Where the board's time goes.** 2.04 / 3.57 ms per trajectory per lane, against the PL's own 1.46 / 3.11 ms
+  (XSIM, §4). The rest, about 0.5 ms per trajectory round, is the ARM reloading 4 lanes × 64 slots (counts
+  and four RNG words each, about 2,000 bus writes) between trajectories, while every lane waits.
+  - A LOAD_SLOT that keeps the slot's RNG (the stream carries on, as the jobs' do), with the counts
+    broadcast to all lanes, would cut that to about 64 writes. It would bring the board to about 0.37 /
+    0.78 ms per trajectory: level with the GPU.
+
+**The supervisor's route** (engines.BoardVx, `board_vx`, device "board"):
+- **What it takes:** IR lattices that lane_vx compiles: mass action, growth, division, time events that
+  change parameters, grids that fit the job server's moment memory (≥ 8 batches).
+- **What it refuses:** observables (it reports voxel counts) and whatever lane_vx refuses.
+- **How it runs:** it loads the image when the plan picks it. It is piloted when the image already serves,
+  and is otherwise costed from the lanes' cycles. It is an approximate engine with split_cpu's bias prior.
+- **Checked end to end** on the harness at 10³ copies, 8,000 trajectories, with an accuracy limit of 0.1:
+  - The planner offered "board_vx, then check on rssa_cpu" (14.3 s), behind exact rssa_cpu alone (10.3 s).
+    At this size the exact check costs as much as the run.
+  - Forced, the plan ran two board chunks of 3,972 trajectories, 2.0 s each, and passed the bias check
+    against rssa_cpu.
+
+## 7. Status
 
 | Step | State |
 |---|---|
@@ -300,3 +369,7 @@ decision), `where`, `moves`, species outside the lattice, and more than 64 voxel
 | R2 on the lattice: growth (lane_vx, no RTL change) | done (§5): bit-exact in XSIM through ssa_top and on the board; accuracy at split_cpu's on 3 cases |
 | R2 on the lattice: division (the unit's thin pass, barrier kinds) | done (§5): RTL, XSIM, image rebuilt (WNS +0.048 ns, 160.2 k LUTs), bit-exact on the board (divide, dividelin); accuracy at split_cpu's on 2 cases |
 | R3 rational laws on the lattice | not on the board, by decision (CPU and GPU) |
+| Ensembles on the board (10G image, ARM loop op 11) | done (§6): img_vx4x16x16_net (200 MHz, WNS +0.032 ns, 165.7 k LUTs, 426 BRAM tiles); bit-exact on 3 cases, records and moments |
+| W6 exit test (accuracy, time, energy against split_cpu / split_gpu) | done (§6): same accuracy; board 2.1–5.0× split_cpu's speed, 0.8× split_gpu's; 6.5–7.0× less energy than the GPU (PL rails, gross) |
+| The supervisor's board route for lattices | done (§6): engines.BoardVx, planned and run end to end with its bias check |
+| Per-trajectory reload on the ARM (~0.5 ms per round) | open: a LOAD_SLOT that keeps the RNG, counts broadcast (§6) |

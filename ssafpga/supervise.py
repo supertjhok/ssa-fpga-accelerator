@@ -62,6 +62,7 @@ BIAS_PRIOR = {"hybrid_cpu": dict(mean=0.03, var=0.05, skew=0.05, exkurt=0.10),
               "split_cpu": dict(mean=0.03, var=0.05, skew=0.05, exkurt=0.10)}
 BIAS_PRIOR["tauleap_gpu"] = BIAS_PRIOR["tauleap_cpu"]      # W6: the same methods on the GPU
 BIAS_PRIOR["split_gpu"] = BIAS_PRIOR["split_cpu"]
+BIAS_PRIOR["board_vx"] = BIAS_PRIOR["split_cpu"]      # the voxel-slot lanes: the same splitting (W6)
 SE_FACTOR = dict(mean=1.0, var=2.0, skew=6.0, exkurt=24.0)    # n * SE^2 for a normal distribution
 
 
@@ -421,6 +422,11 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                 continue
             rates[name] = r
             pilot_moms[name] = [q for c in ch for q in c.parts]
+        elif name == "board_vx" and not eng.probe(p):
+            # the voxel image is not loaded: cost it from the lanes' cycles (loading it is ~100 s, worth it only
+            # if the plan picks the board); once it serves, a pilot as below
+            rates[name] = Rate(name, eng.device, eng.estimate_tps(p), eng.fixed_s + E.Board.net_program_s, None,
+                               "cycle estimate (voxel image not loaded)")
         elif name != "dm_gpu":
             # the GPU's approximate engines (W6): a pilot from ~1,000 trajectories (fewer leave the GPU idle and
             # say nothing about its rate); measured runs in the log replace it
@@ -722,7 +728,7 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                 want = r.traj_per_s * chunk_s(r)
                 if name == "dm_gpu":
                     want = max(want, E.DmGpu.full_occupancy)
-                unit = eng.streams(p) if name == "board" else 1      # the board runs whole slot rounds
+                unit = eng.streams(p) if name in ("board", "board_vx") else 1   # the board: whole slot rounds, lanes
                 want = max(want, unit)
                 now = time.perf_counter()
                 act, left = state["active"], state["left"]
@@ -845,7 +851,7 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     to measure what the planner turned down. times: the output grid (ending at T; default (T,))."""
     prefs = prefs or Preferences()
     p = E.Problem(model, T, lattice, times)
-    engines = {c.name: c() if c is not E.Board else c(allow_board) for c in E.ALL}
+    engines = {c.name: c(allow_board) if c in (E.Board, E.BoardVx) else c() for c in E.ALL}
     say = print if verbose else (lambda *a, **k: None)
     t_an = time.perf_counter()
     prof, rates, pilot = analyze(p, prefs, list(engines.values()))
@@ -914,9 +920,9 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
             chunks = kept
     wall = time.perf_counter() - t0
     energy = meter.stop()
-    used_board = any(c.engine == "board" for c in chunks)
+    used_board = any(c.engine in ("board", "board_vx") for c in chunks)
     if used_board:
-        busy = sum(c.wall_s for c in chunks if c.engine == "board")
+        busy = sum(c.wall_s for c in chunks if c.engine in ("board", "board_vx"))
         energy["board_predicted_J"] = POWER["board"][0] * busy + (POWER["board"][1] * wall
                                                                    if prefs.energy_basis == "gross" else 0)
     parts = regroup([q for c in chunks for q in c.parts])

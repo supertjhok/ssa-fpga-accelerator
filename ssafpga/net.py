@@ -125,6 +125,9 @@ def encode(ops: list[str]) -> list[int]:
         if t[0] == "T":                       # the timeline drain: variable length (ssajob.c op 10)
             words += [10, *(int(x, 16) for x in t[1:])]
             continue
+        if t[0] == "X":                       # a voxel ensemble: variable length (ssajob.c op 11)
+            words += [11, *(int(x, 16) for x in t[1:])]
+            continue
         code, nargs = OPS[t[0]]
         args = [int(x, 16) for x in t[1:]]
         assert len(args) == nargs, line
@@ -145,6 +148,7 @@ class JobResult:
     mom: np.ndarray | None            # [batch, species, 5]: n, mean, M2, M3, M4
     err: tuple[int, int] = (0, 0)
     udp: dict = field(default_factory=dict)
+    start_ticks: int = 0              # the job's start on the global timer (job server version >= 3)
 
 
 def serving(link: Link) -> bool:
@@ -173,7 +177,7 @@ def run_job(link: Link, prog_words: list[int], nsp: int = 0, cb: int = 17, batch
         if time.perf_counter() - t0 > timeout:
             raise NetError(f"job {seq} still running after {timeout:.0f} s (status {status:#x})")
         time.sleep(min(poll, max(0.001, (time.perf_counter() - t0) / 20)))
-    res = link.words(A_RES, 12)
+    res = link.words(A_RES, 14)
     nout, records, ec, epc, flagged = res[:5]
     events = res[5] | res[6] << 32
     drain = (res[7] | res[8] << 32) / GT_HZ
@@ -185,7 +189,7 @@ def run_job(link: Link, prog_words: list[int], nsp: int = 0, cb: int = 17, batch
         at = res[11] or A_MOM                # an older job server: always A_MOM
         mom = np.frombuffer(link.read(at, batches * nv * 40), dtype="<f8").reshape(batches, nv, 5).copy()
     return JobResult(status, records, flagged, events, drain, job, time.perf_counter() - t0, out, mom,
-                     (ec, epc), dict(requests=link.requests - r0, retries=link.retries - q0))
+                     (ec, epc), dict(requests=link.requests - r0, retries=link.retries - q0), res[12] | res[13] << 32)
 
 
 # ---- bring-up over JTAG (once per board session) -----------------------------------------------------

@@ -256,3 +256,45 @@ def test_thin_pass_spec():
     assert abs(a.mean() - 200) < 4 * math.sqrt(100 / 2000) and abs(a.var() / 100 - 1) < 0.15
     assert abs(c.mean() - 45000) < 4 * math.sqrt(22500 / 2000) and abs(c.var() / 22500 - 1) < 0.15
     assert all(g.draws == 1 for g in jobs[1::2])                   # n = 90000: one normal draw
+
+
+def test_board_vx_ensemble_program_and_streams():
+    """Voxel ensembles on the board (ssafpga/board_vx.py, ssajob.c op 11): the set-up splits into mailbox-sized
+    jobs, the ensemble job carries the slots' counts, every lane has its own job streams, and the reference
+    carries the jobs' RNGs from one trajectory to the next (two trajectories in one call = one, then the
+    next from where the first left the jobs)."""
+    import host
+    from ssafpga import board_vx as B, net
+    from ssafpga.lane_vx import compile_vx
+    from ssa_model.lane_a import LaneConfig
+    cfg = LaneConfig(count_bits=17)
+    j = compile_vx(_vx_ir(("constant", 0.0)), 0.25, cfg=cfg)
+    g = host.Geometry(16, 16)
+    words = net.encode(B.setup_program(j, g, cfg, 4, 15).ops)
+    pcs = B.pieces(net.encode, B.setup_program(j, g, cfg, 4, 15).ops, 4096)
+    assert sum(map(len, pcs)) == len(words) and max(map(len, pcs)) <= 4096
+    e = net.encode(B.ensemble_program(j, g, 4, 2, 9, [0, 2, 4, 6], 2).ops)
+    i = e.index(11)
+    while e[i + 1] != 15 or e[i + 3] != 2:          # the op 11 header: mask 15, mode 2
+        i = e.index(11, i + 1)
+    assert e[i + 5] == len(j.nbr) and e[i + 6] == j.nbar and e[i + 7] == 2 and e[i + 10:i + 14] == [0, 2, 4, 6]
+    assert len(e) == i + 27 + 64 * g.nxw + 9 or e[i + 26] == g.nxw
+    J = B.njobs(j)
+    assert len({s for f in (0, 2, 4, 6) for s in B.job_states(9, f, J)}) == 4 * J
+    two = B.reference(j, cfg, 2, 9, 0)
+    one = B.reference(j, cfg, 1, 9, 0)
+    assert two[0] == one[0] and two[1] != two[0]
+    assert sum(r.x[0] for rs in two[1][:len(j.nbr)] for r in rs if r.kind == 0) > 0
+
+
+def test_board_vx_engine_routes_lattices():
+    """The supervisor's board route for lattices (engines.BoardVx): mass-action lattices with growth and
+    division are capable; observables, rational laws and the Design A board are not."""
+    from ssafpga.lane_vx import compile_vx  # noqa: F401  (paths)
+    ir = _vx_ir(("exponential", 0.7))
+    m = Model(None, config.ROOT / "vx.net", ir)
+    p = E.Problem(m, 1.0)
+    assert E.BoardVx().capable(p) is None and E.Board().capable(p) is not None
+    assert E.BoardVx(False).eligible(p) == "board not allowed for this job"
+    ir.observables.append(I.Observable("A0", [["n", 0]]))
+    assert "observables" in E.BoardVx().capable(E.Problem(Model(None, config.ROOT / "vx2.net", ir), 1.0))

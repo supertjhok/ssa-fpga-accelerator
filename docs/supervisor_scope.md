@@ -243,6 +243,13 @@ checked by a build.
        every voxel-species twice per step: 246 k cycles), so 8 samplers add little (2.41 ms at 10⁵).
      - Against the GPU (split_gpu, 0.39 and 0.74 ms per trajectory) an image needs 4 such lanes to tie and 8 to win
        by 2×; against the CPU (split_cpu, 20 threads: 1.06 and 4.4 ms) one or two lanes.
+   - **Built and measured (W6, 2026-12-19; voxel_lane.md §4–6):** 4 voxel lanes in one 200 MHz image, bit-exact on
+     the board, with growth and division (R2), ensembles looped by the ARM, and a route in the supervisor
+     (engines.BoardVx).
+     - On the harness: 0.51 / 0.89 ms per trajectory at split_cpu's accuracy, against split_cpu's 1.07 / 4.44 ms and
+       split_gpu's 0.39 / 0.74 ms.
+     - Energy: 3.9 / 7.1 mJ per trajectory on the PL rails, gross, against the GPU's 25 / 49 mJ.
+     - The GPU's speed lead is the ARM's slot reload between trajectories, about 0.5 ms per round.
      - **Diffusion unit in RTL (W6, 2026-12-18; [voxel_lane.md](voxel_lane.md)).** The sampler was respecified in
        integers ([stage1/ssa_model/diffuse.py](../stage1/ssa_model/diffuse.py)): chunked alias draws below max(17, 10/p),
        else the table normal; one xoroshiro128** stream per (voxel, species). At ensemble scale it matches exact

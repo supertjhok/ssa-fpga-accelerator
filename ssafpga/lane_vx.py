@@ -1,4 +1,4 @@
-"""Model IR v2 lattice (compiler/lattice.py) -> a voxel-slot lane (docs/voxel_lane.md §6): the voxel's
+"""Model IR v2 lattice (compiler/lattice.py) -> a voxel-slot lane (docs/voxel_lane.md §5): the voxel's
 network in timeline mode, the barrier schedule and the diffusion unit's tables.
 
     job = compile_vx(ir, T, times, k_dt=0.05)      # raises lane_w5.Refused with the reason

@@ -1,4 +1,4 @@
-"""W6, R2 on the board (docs/voxel_lane.md §6): accuracy of the voxel-slot lane on growing lattices.
+"""W6, R2 on the board (docs/voxel_lane.md §5): accuracy of the voxel-slot lane on growing lattices.
 
 The lane's integer specification (stage1/ssa_model/voxel.py, bit-exact with the RTL and the board) runs
 ensembles of jobs compiled by ssafpga/lane_vx.py: diffusion barriers at equal steps of

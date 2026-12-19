@@ -15,7 +15,8 @@
  *                out_cap (words), values per batch (0: nsp; timeline: grid points x nsp), reserved[2]
  *   0x0100  result: out_words, records, err_code, err_pc, flagged, events_lo, events_hi, run_lo,
  *                   run_hi (global-timer ticks, 400 MHz, of the moment drain), job ticks lo, hi,
- *                   moments' byte offset (0x1000, or 0x10000 when they do not fit there)
+ *                   moments' byte offset (0x1000, or 0x10000 when they do not fit there), the job's
+ *                   start (global timer) lo, hi
  *   0x1000  moments: doubles [batch][value][5] = n, mean, M2, M3, M4 (central sums); a larger set
  *           goes to 0x10000 (the program's place: copied to DDR before the run)
  *   0x6000  output words (as ssarun's), up to out_cap: 10 Ki words, or 58 Ki words through the
@@ -36,6 +37,17 @@
  *              division stream (w5_dstream(dseed, first[lane] + slot), continued across the slot's
  *              trajectories), then RESUME loading the new counts. Pause records are copied in mode
  *              0 and not added in mode 2 -> 0x50 lane pauses[0..63] per lane in mask, at the end
+ *  11 mask nw mode GN NV nbar ntraj seed_lo seed_hi first[16] nxw x0[64 nxw]
+ *              voxel-slot lanes (docs/voxel_lane.md): an ensemble, one trajectory per lane at a
+ *              time (the 64 slots of a lane are the voxels of one trajectory). The tables, the
+ *              timeline and the diffusion jobs' RNG states are loaded by the program before; for
+ *              trajectory n of lane l (index first[l] + n) every slot k is loaded with counts x0[k]
+ *              and RNG state w5_dstream(seed, 64 (first[l] + n) + k); the diffusion jobs' RNGs carry
+ *              on from the lane's previous trajectory. Run, drain (mode 0: copy the records; 2:
+ *              moments of slots k < NV, value (g NV + k) nsp + i for grid index g, GN at T, batch
+ *              (first[l] + n) mod batches), stop; then the lane's VX_ST must show nbar barriers and
+ *              no error.  -> 0x56 lane trajectories bad dcycles_lo dcycles_hi draws_lo draws_hi
+ *              per lane in mask, at the end
  */
 #include <stdint.h>
 #include <setjmp.h>
@@ -51,7 +63,8 @@
 #define OUT_ADDR    0x08000000u
 #define JOB_MAGIC   0x4A4F4231u          /* "JOB1" */
 #define BOOT_MAGIC  0x55A0B007u
-#define VERSION     2u              /* 2: timeline drain (op 10), moments offset in the result */
+#define VERSION     3u              /* 2: timeline drain (op 10), moments offset in the result; 3: voxel
+                                      * ensembles (op 11) */
 #define ST_IDLE     0u
 #define ST_RUNNING  1u
 #define ST_DONE     0x600Du
@@ -91,6 +104,13 @@
 #define A_DMA_RD    0x00Du
 #define A_DMA_WR    0x00Eu
 #define A_DMA_ST    0x00Fu
+#define A_RUN       0x004u
+#define A_IDLE      0x006u
+#define A_STG_RNG   0x020u
+#define A_VX_ST     0x090u
+#define A_VX_DCYC   0x091u
+#define A_VX_DRAWS  0x092u
+#define OP_LOAD_SLOT 1u
 #define RING_ATTR   0x14DE6u             /* inner write-back, outer non-cacheable (see ssarun.c) */
 #define PF          32u
 #define TIMEOUT_S   1200.0
@@ -212,8 +232,12 @@ static void tl_resume(const uint32_t *w, uint32_t lane, uint32_t pc)
     tl_pauses[lane][slot]++;
 }
 
+/* Voxel ensembles (op 11): slots of the lattice, each lane's batch */
+static uint32_t vx_nv, vx_batch[16];
+
 /* Consume the DMA ring until every lane in mask is done, the DMA is idle and all is read.
- * mode 0: copy records to the output; 1: hash them; 2: moments. */
+ * mode 0: copy records to the output; 1: hash them; 2: moments; 3, 4: timeline copy, moments;
+ * 5, 6: voxel copy, moments (cnt is kept across calls: op 11 clears it). */
 static uint32_t cnt[16][64];
 static uint64_t hsum[16];
 
@@ -228,7 +252,8 @@ static void dma_drain(uint32_t mask, uint32_t nw, int mode, uint32_t pc)
         for (uint32_t a = base; a < base + (rb << 3); a += 0x100000u) Xil_SetTlbAttributes(a, RING_ATTR);
         mapped_base = base; mapped_lg = lg;
     }
-    for (int l = 0; l < 16; ++l) { hsum[l] = 0; for (int k = 0; k < 64; ++k) cnt[l][k] = 0; }
+    if (mode < 5)
+        for (int l = 0; l < 16; ++l) { hsum[l] = 0; for (int k = 0; k < 64; ++k) cnt[l][k] = 0; }
     uint32_t rdp = REG[A_DMA_RD];
     uint32_t w[66];
     const uint64_t tmax = (uint64_t)(TIMEOUT_S * (XPAR_CPU_CORE_CLOCK_FREQ_HZ / 2.0));
@@ -249,7 +274,16 @@ static void dma_drain(uint32_t mask, uint32_t nw, int mode, uint32_t pc)
                     w[2 * b] = (uint32_t)v; w[2 * b + 1] = (uint32_t)(v >> 32);
                 }
                 uint32_t lane = (w[0] >> 12) & 15u;
-                if (mode >= 3) {                 /* timeline: 3 copy, 4 moments */
+                if (mode == 6) {                 /* voxel moments: a lane's slots are one trajectory */
+                    const uint32_t kind = (w[0] >> 9) & 3u, slot = w[0] & 63u, g = kind == 0 ? tl_gn : w[0] >> 16;
+                    if (kind == 2 || g > tl_gn) fail(11, pc);
+                    if (slot < vx_nv) fold(w, vx_batch[lane], (g * vx_nv + slot) * nsp);
+                    if (kind == 0) { tally(w, nw); cnt[lane][slot]++; }
+                } else if (mode == 5) {
+                    put(0x51, pc); put(lane, pc);
+                    for (uint32_t i = 0; i < nw; ++i) put(w[i], pc);
+                    if (((w[0] >> 9) & 3u) == 0) cnt[lane][w[0] & 63u]++;
+                } else if (mode >= 3) {          /* timeline: 3 copy, 4 moments */
                     const uint32_t kind = (w[0] >> 9) & 3u;
                     if (kind == 2) tl_resume(w, lane, pc);
                     if (mode == 3) {
@@ -293,7 +327,7 @@ static void dma_drain(uint32_t mask, uint32_t nw, int mode, uint32_t pc)
             put(0x43, pc); put(l, pc);
             for (int k = 0; k < 64; ++k) put(cnt[l][k], pc);
         }
-    if (mode >= 3)
+    if (mode == 3 || mode == 4)
         for (uint32_t l = 0; l < 16; ++l) {
             if (!(mask >> l & 1)) continue;
             put(0x50, pc); put(l, pc);
@@ -379,6 +413,62 @@ static void run_program(const uint32_t *prog, uint32_t prog_words)
                 }
             dma_drain(mask, nw, 3 + mode / 2, pc);
             pc = q;
+        } else if (op == 11) {
+            const uint32_t mask = prog[pc + 1], nw = prog[pc + 2], mode = prog[pc + 3], nbar = prog[pc + 6];
+            const uint32_t ntraj = prog[pc + 7];
+            const uint64_t seed = prog[pc + 8] | ((uint64_t)prog[pc + 9] << 32);
+            const uint32_t *first = &prog[pc + 10];
+            const uint32_t nxw = prog[pc + 26], *x0 = &prog[pc + 27];
+            const uint32_t q = pc + 27 + 64 * nxw;
+            tl_gn = prog[pc + 4];
+            vx_nv = prog[pc + 5];
+            if (q > prog_words || (mode != 0 && mode != 2) || nxw == 0 || nxw > MAX_SP || vx_nv == 0 || vx_nv > 64
+                || (mask >> 16) != 0) fail(12, pc);
+            if (mode == 2 && (nsp == 0 || (tl_gn + 1) * vx_nv * nsp != nval)) fail(11, pc);
+            uint32_t bad[16] = {0};
+            uint64_t dcyc[16] = {0}, draws[16] = {0};
+            for (int l = 0; l < 16; ++l) for (int k = 0; k < 64; ++k) cnt[l][k] = 0;
+            for (uint32_t n = 0; n < ntraj; ++n) {
+                REG[A_RUN] = 0;
+                const uint64_t t0 = ticks();
+                while ((REG[A_IDLE] & mask) != mask)
+                    if (ticks() - t0 > tmax) fail(3, pc);
+                for (uint32_t l = 0; l < 16; ++l) {
+                    if (!(mask >> l & 1)) continue;
+                    const uint64_t traj = (uint64_t)first[l] + n;
+                    vx_batch[l] = nbatch ? (uint32_t)(traj % nbatch) : 0;
+                    REG[A_SEL] = 1u << l;
+                    for (uint32_t k = 0; k < 64; ++k) {
+                        const uint32_t *x = x0 + k * nxw;
+                        if (k == 0 || x[0] != x[-nxw] || nxw > 1)
+                            for (uint32_t i = 0; i < nxw; ++i) REG[A_STG_X + i] = x[i];
+                        const W5Rng r = w5_dstream(seed, 64 * traj + k);
+                        REG[A_STG_RNG + 0] = (uint32_t)r.s0; REG[A_STG_RNG + 1] = (uint32_t)(r.s0 >> 32);
+                        REG[A_STG_RNG + 2] = (uint32_t)r.s1; REG[A_STG_RNG + 3] = (uint32_t)(r.s1 >> 32);
+                        REG[A_CMD] = (OP_LOAD_SLOT << 28) | k;
+                    }
+                }
+                REG[A_RUN] = mask;
+                dma_drain(mask, nw, mode == 0 ? 5 : 6, pc);
+                REG[A_RUN] = 0;
+                for (uint32_t l = 0; l < 16; ++l) {
+                    if (!(mask >> l & 1)) continue;
+                    REG[A_RDSEL] = l << 8;
+                    const uint32_t st = REG[A_VX_ST];
+                    if ((st & 0xFFFFu) != nbar || (st >> 16 & 1u)) bad[l]++;
+                    dcyc[l] += REG[A_VX_DCYC];
+                    draws[l] += REG[A_VX_DRAWS];
+                }
+            }
+            for (uint32_t l = 0; l < 16; ++l) {
+                if (!(mask >> l & 1)) continue;
+                put(0x56, pc); put(l, pc); put(ntraj, pc); put(bad[l], pc);
+                put((uint32_t)dcyc[l], pc); put((uint32_t)(dcyc[l] >> 32), pc);
+                put((uint32_t)draws[l], pc); put((uint32_t)(draws[l] >> 32), pc);
+                put(0x43, pc); put(l, pc);
+                for (int k = 0; k < 64; ++k) put(cnt[l][k], pc);
+            }
+            pc = q;
         } else {
             fail(5, pc);
         }
@@ -436,6 +526,7 @@ int main(void)
         mb_put64(W_RES + 7, drain_ticks);
         mb_put64(W_RES + 9, ticks() - tj);
         MB[W_RES + 11] = 4 * mom_at;
+        mb_put64(W_RES + 12, tj);         /* the job's start (global timer): windows for the power log */
         MB[W_STATUS] = status;
         __asm__ volatile("dsb" ::: "memory");
         MB[W_DONE_SEQ] = seq;

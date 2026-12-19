@@ -117,7 +117,7 @@ def test_capabilities():
                       "lane_c", "board", "tauleap_gpu"):                                         # W5: timeline; W6
             assert e.capable(plain) is None and e.capable(grown) is None and e.capable(grid) is None
             continue
-        assert e.name in ("split_cpu", "split_gpu")                     # lattices only (W6)
+        assert e.name in ("split_cpu", "split_gpu", "board_vx")         # lattices only (W6)
         assert all("lattice" in e.capable(q) for q in (plain, grown, grid))
 
 

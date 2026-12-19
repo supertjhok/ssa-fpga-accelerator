@@ -12,6 +12,7 @@ and returns merge-ready moments (ssafpga/moments.py).
 | split_gpu   | gpu    | operator-split RDME, CUDA (IR lattices)  | no    |
 | tauleap_gpu | gpu    | tau-leaping, CUDA (model IR)             | no    |
 | board       | board  | Design A lanes on the ZC706              | yes   |
+| board_vx    | board  | operator-split RDME, voxel-slot lanes    | no    |
 | ir_ref      | cpu    | direct method + exact thinning, model IR | yes   |
 
 * float32 propensity sums: the algorithm is exact, the rounding (about 1e-7 relative in the
@@ -1066,6 +1067,168 @@ class Board(Engine):
         return 64 * self.lanes(p)
 
 
+class BoardVx(Engine):
+    """IR lattices on the ZC706's voxel-slot lanes (W6; docs/voxel_lane.md, image img_vx4x16x16_net): a
+    lane's 64 slots are the voxels of one trajectory, the diffusion unit runs the Strang half steps at the
+    barriers (k dt 0.05, the split engines' schedule) and the divisions' thin passes. Each lane runs its
+    trajectories one after another (stage3/arm/ssajob.c op 11, ssafpga/board_vx.py); the model is loaded once
+    per session (timeline and tables), each chunk then loads only the jobs' RNG states. Mass action in the
+    voxels, growth and division, time events that change parameters; rational laws stay on the CPU and GPU
+    (by decision), and so do state events, species assignments, observables and moves."""
+    name, device, method, exact = "board_vx", "board", "operator-split RDME, voxel-slot lanes (k dt 0.05)", False
+    kdt = 0.05
+    lanes_n = 4
+    grid = True
+    supports = frozenset({"mass_action", "parameter_scales", "volume_exponential", "volume_linear", "division",
+                          "time_event", "lattice"})
+    image = config.ROOT / "stage3" / "build" / "img_vx4x16x16_net"
+    image_id = 0x55A10410
+    MIN_BATCHES = 8
+    _jobs: dict = {}                  # (problem key) -> VxJob or the reason it was refused
+    _setup = None                     # the problem key whose model the lanes hold
+
+    @staticmethod
+    def _key(p):
+        return (id(p.ir), p.T, tuple(p.times))
+
+    def job(self, p):
+        """The compiled voxel job of p, or the reason it does not compile (a string)."""
+        key = self._key(p)
+        if key not in BoardVx._jobs:
+            from .lane_vx import compile_vx, Refused
+            from ssa_model.lane_a import LaneConfig
+            try:
+                BoardVx._jobs[key] = compile_vx(p.ir, p.T, p.times, k_dt=self.kdt, cfg=LaneConfig(count_bits=17))
+            except Refused as e:
+                BoardVx._jobs[key] = str(e)
+        return BoardVx._jobs[key]
+
+    def batches(self, p) -> int:
+        G = len([t for t in p.times if 0 < t < p.times[-1]]) + 1
+        return min(BATCHES, Board.MOM_W // (10 * G * p.N))
+
+    def capable(self, p):
+        if p.lattice is not None or p.ir is None or "lattice" not in p.ir.features:
+            return "not a lattice problem in the model IR"
+        why = super().capable(p)
+        if why:
+            return why
+        if p.ir.observables:
+            return "observables (the board reports the voxels' counts)"
+        j = self.job(p)
+        if isinstance(j, str):
+            return j
+        if self.batches(p) < self.MIN_BATCHES:
+            return "grid times x voxels x species too many for the job server's moment memory"
+        return None
+
+    def __init__(self, allow: bool = True):
+        self.allow = allow
+
+    def eligible(self, p):
+        if not self.allow:
+            return "board not allowed for this job"
+        elf = config.arm_work() / "ws" / "ssajob" / "build" / "ssajob.elf"
+        if not (self.image / "ssa_zc706.bit").exists() or not elf.exists():
+            return f"no image {self.image.name} (or no ssajob.elf)"
+        busy = foreign_board_tools()
+        if busy and not self.probe(p):
+            return "JTAG tools already running (" + ", ".join(busy) + "): the board may be in use"
+        return None
+
+    def probe(self, p=None) -> bool:
+        """Is the board serving the voxel image with a job server that runs voxel ensembles?"""
+        from . import net
+        link = Board.link or net.Link(timeout=0.2, tries=2)
+        try:
+            ok = (link.info()["image_id"] == self.image_id and net.serving(link)
+                  and link.words(0x18, 1)[0] >= 3)
+        except net.NetError:
+            ok = False
+        if ok:
+            Board.loaded, Board.link = "vx", link
+            link.tries = 8
+        elif link is not Board.link:
+            link.close()
+        return ok
+
+    def streams(self, p) -> int:
+        return self.lanes_n
+
+    # a lane's time per barrier (PL cycles): 913 (10^3 copies per voxel and species) .. 1,941 (10^5) on the
+    # 4^3 harness, measured in XSIM (docs/voxel_lane.md §4); the larger, for a cost before any pilot
+    CYC_PER_BARRIER = 2000
+
+    def estimate_tps(self, p) -> float:
+        j = self.job(p)
+        return self.lanes_n * 200e6 / (j.nbar * self.CYC_PER_BARRIER)
+
+    def prepare(self, p, threads: int = 20) -> bool:
+        """The voxel image serving (loaded over JTAG if not) and p's model on the lanes. True if the image
+        was loaded."""
+        from . import board_vx as BV, net
+        import host
+        from ssa_model.lane_a import LaneConfig
+        programmed = False
+        if Board.link is None:
+            Board.link = net.Link()
+        if Board.loaded != "vx" and not self.probe(p):
+            busy = foreign_board_tools()
+            if busy:
+                raise RuntimeError("JTAG tools already running (" + ", ".join(busy) + ")")
+            net.bring_up(self.image, Board.link, program=True)
+            Board.loaded, programmed, BoardVx._setup = "vx", True, None
+        if BoardVx._setup != self._key(p):
+            j = self.job(p)
+            g, cfg, L = host.Geometry(16, 16), LaneConfig(count_bits=17), self.lanes_n
+            for piece in BV.pieces(net.encode, BV.setup_program(j, g, cfg, L, (1 << L) - 1).ops, net.PROG_MAX_W):
+                r = net.run_job(Board.link, piece, timeout=600.0)
+                if r.status != net.ST_DONE:
+                    raise RuntimeError(f"board_vx set-up failed: error {r.err[0]} at program word {r.err[1]}")
+            BoardVx._setup = self._key(p)
+        return programmed
+
+    def run(self, p, n, seed, first=None, threads=20, timeout=None):
+        from . import board_vx as BV, net
+        import host
+        j = self.job(p)
+        if isinstance(j, str):
+            raise RuntimeError(f"board_vx cannot run this problem: {j}")
+        L, t0 = self.lanes_n, time.perf_counter()
+        programmed = self.prepare(p)
+        g = host.Geometry(16, 16)
+        ntraj = max(1, -(-n // L))
+        f0 = first or 0
+        firsts = [f0 + l * ntraj for l in range(L)]
+        B = self.batches(p)
+        nval = (j.tl.GN + 1) * p.N
+        r = net.run_job(Board.link, net.encode(BV.ensemble_program(j, g, L, ntraj, seed, firsts, 2).ops), nsp=len(j.species),
+                        cb=g.CB, batches=B, nval=nval, timeout=timeout or 3600.0)
+        if r.status != net.ST_DONE:
+            raise RuntimeError(f"board_vx job failed: error {r.err[0]} at program word {r.err[1]}")
+        lanes = {}
+        i = 0
+        while i < len(r.out):
+            if r.out[i] == 0x56:
+                lanes[r.out[i + 1]] = r.out[i + 2:i + 8]
+                i += 8
+            elif r.out[i] == 0x43:
+                i += 66
+            else:
+                raise RuntimeError(f"board_vx: bad output tag {r.out[i]:#x}")
+        bad = sum(v[1] for v in lanes.values())
+        if len(lanes) != L or bad or any(v[0] != ntraj for v in lanes.values()):
+            raise RuntimeError(f"board_vx: {bad} trajectories missed their barriers or flagged an error")
+        parts = [Moments(float(b[0, 0]), b[:, 1].copy(), b[:, 2].copy(), b[:, 3].copy(), b[:, 4].copy())
+                 for b in r.mom if b[0, 0] > 0]
+        parts = tl_parts_from(parts, j.grid, p.ir.x0)
+        draws = sum(v[4] | v[5] << 32 for v in lanes.values())
+        return Chunk(self.name, ntraj * L, seed, first, parts, float(r.events + draws), time.perf_counter() - t0,
+                     dict(path="10G", programmed=programmed, lanes=L, per_lane=ntraj, barriers=j.nbar, batches=B,
+                          events=r.events, binomial_draws=draws, drain_s=r.drain_s, job_s=r.job_s, wall_s=r.wall_s,
+                          sim_wall_s=r.job_s, flagged=r.flagged, udp=r.udp, start_ticks=r.start_ticks))
+
+
 class IrRef(Engine):
     """The model IR v2 reference engine (ssafpga/ir_engine.py) in a pool of worker processes, one
     per thread, kept for the session. Exact; about 1e5 events/s per process."""
@@ -1135,4 +1298,4 @@ def _ir_batch(js, times, n, seed, first):
     return Moments.from_samples(X).to_dict(), ev
 
 
-ALL = [LaneC, RssaCpu, JumpCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, SplitGpu, TauLeapGpu, Board, IrRef]
+ALL = [LaneC, RssaCpu, JumpCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, SplitGpu, TauLeapGpu, Board, BoardVx, IrRef]

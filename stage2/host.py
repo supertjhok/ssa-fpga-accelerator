@@ -114,6 +114,17 @@ class Program:
                  len(aoff), *aoff, len(blob), *blob]
         self.ops.append("T " + " ".join(f"{w:x}" for w in words))
 
+    def arm_vx_ensemble(self, lanes: int, nwords: int, mode: int, GN: int, NV: int, nbar: int, ntraj: int,
+                        seed: int, firsts: list[int], nxw: int, x0_words: list[int]) -> None:
+        """The ARM job server's voxel ensemble (stage3/arm/ssajob.c op 11; ssafpga/board_vx.py): ntraj
+        trajectories per lane, slots loaded with x0_words (64 x nxw) and RNG states from seed; mode 0 copy,
+        2 moments. Not for tb_top."""
+        assert len(x0_words) == 64 * nxw
+        firsts = (list(firsts) + [0] * 16)[:16]
+        words = [lanes, nwords, mode, GN, NV, nbar, ntraj, seed & 0xFFFFFFFF, seed >> 32 & 0xFFFFFFFF, *firsts,
+                 nxw, *x0_words]
+        self.ops.append("X " + " ".join(f"{w:x}" for w in words))
+
     def dma_drain(self, lanes: int, nwords: int, mode: int = 0) -> None:
         """Consume the record DMA ring until every lane in the mask is done and all is written.
         mode 0: copy the records out; 1 (board only): fold them into per-lane hashes and per-slot
