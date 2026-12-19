@@ -1,0 +1,58 @@
+[
+ {
+  "model": "vilar_oscillator",
+  "M": 16,
+  "N": 9,
+  "T": 50.0,
+  "copasi_ms_per_traj": 14.4376,
+  "copasi_trajectories": 20,
+  "rssa_cpu_ms_per_traj": 0.7348,
+  "rssa_cpu_speedup": 19.6,
+  "events_per_traj": 144603,
+  "rssa_cpu_speedup_per_core": 1.0,
+  "dm_gpu_ms_per_traj": 0.29292,
+  "dm_gpu_speedup": 49.3
+ },
+ {
+  "model": "multistate",
+  "M": 18,
+  "N": 9,
+  "T": 50.0,
+  "copasi_ms_per_traj": 9.1149,
+  "copasi_trajectories": 20,
+  "rssa_cpu_ms_per_traj": 0.34337,
+  "rssa_cpu_speedup": 26.5,
+  "events_per_traj": 70102.2,
+  "rssa_cpu_speedup_per_core": 1.3,
+  "dm_gpu_ms_per_traj": 0.1223,
+  "dm_gpu_speedup": 74.5
+ },
+ {
+  "model": "two_stage",
+  "M": 4,
+  "N": 2,
+  "T": 50.0,
+  "copasi_ms_per_traj": 0.4724,
+  "copasi_trajectories": 20,
+  "rssa_cpu_ms_per_traj": 0.0255,
+  "rssa_cpu_speedup": 18.5,
+  "events_per_traj": 4997,
+  "rssa_cpu_speedup_per_core": 0.9,
+  "dm_gpu_ms_per_traj": 0.00903,
+  "dm_gpu_speedup": 52.3
+ },
+ {
+  "model": "dimerisation_big",
+  "M": 2,
+  "N": 2,
+  "T": 10.0,
+  "copasi_ms_per_traj": 1.3581,
+  "copasi_trajectories": 20,
+  "rssa_cpu_ms_per_traj": 0.10235,
+  "rssa_cpu_speedup": 13.3,
+  "events_per_traj": 25135.7,
+  "rssa_cpu_speedup_per_core": 0.7,
+  "dm_gpu_ms_per_traj": 0.02622,
+  "dm_gpu_speedup": 51.8
+ }
+]

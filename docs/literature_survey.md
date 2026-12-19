@@ -409,6 +409,31 @@ reaction–diffusion), but its stochastic source is Gaussian by construction (Zh
 Langevin-like statistics, not samples of the CME. Checked 2026-12-18 (DOIs via Crossref/PubMed; full
 text read for Woo 2018, Medley 2020, Zhao 2023, Beahm 2021, Green 2026; the others abstract only).
 
+### 5.1 Quantitative comparison with this project (2026-12-18)
+
+The analog papers report speed as a multiple of COPASI (and of MATLAB Gillespie code); none reports events
+per second or energy per trajectory. So COPASI's direct method was timed here on our models
+([study/copasi_speed.py](../study/copasi_speed.py), basico, one process, the same SBML written by
+compiler/sbml_export.py; results in study/results/copasi_speed.json). COPASI runs about 10⁷ events/s on one core
+(Vilar oscillator: 144,603 events per trajectory at T = 50 in 14.4 ms).
+
+| | Cytomorphic chips (reported) | This project (measured) |
+|---|---|---|
+| What is sampled | Langevin-like dynamics: amplified thermal noise, Gaussian by design (Zhao 2023), mean-tracking variance; not CME samples | Exact CME samples (direct method / RSSA); approximate engines (tau-leap, hybrid, splitting) carry a measured bias check |
+| Precision | About 10 bits (Medley 2020); mismatch σ 1 % (bipolar) to 3.6 % (MOS); correlation with software 0.627–0.999, oscillation-period error 1.7–17.6 % (Woo 2018) | 24-bit propensity mantissas, 32-bit uniforms, 17-bit counts; board bit-exact against its C copy; ensembles agree with exact references to two-sample z rms ≈ 1 |
+| Network size | 20 blocks, ≤ 60 reactions per chip (Woo 2018); up to 1,400 reactions over several chips and FPGAs (Woo 2016) | Board lanes ≤ 32 reactions × 16 species; CPU/GPU engines any size (egfr_net 3,749 reactions, BCR 24,388) |
+| Speed vs COPASI | 311× for an 80-reaction network (Kim 2018); 700× (Woo 2016, Medley 2020). One emulated trajectory per chip, in real time scaled by the circuit time constant | Vilar (16 reactions), per trajectory of an ensemble on one device against COPASI on one core: CPU 20 threads 20×, GPU 49×, board 98× (5 × 32×16 W5 image, 9.8 × 10⁸ events/s) to 199× (10-lane pre-W5 image, 1.99 × 10⁹ events/s). Three other models: CPU 13–27×, GPU 52–75× |
+| Scaling with network size | Wall clock independent of the number of reactions (all run at once) | Time per event grows slowly with M (RSSA), events per trajectory grow with the network |
+| Power, energy | About 30 mW per chip (Woo 2018) | Board PL rails 4.6 nJ/event (about 0.67 mJ per Vilar trajectory), about 8–9 nJ/event whole board; GPU 51 nJ/event |
+| Space | Reaction–diffusion on 4 units, deterministic (noise off) (Green 2026) | Lattice RDME in the model IR: exact, or operator splitting on CPU and GPU (4³ voxels at 10⁵ molecules: 0.74 ms per trajectory on the GPU); board lane modelled |
+| Replay, calibration | Runs cannot be replayed; noise calibration −31 % to +40 % across corners (Zhao 2023) | Seeded and reproducible; no calibration |
+
+Reading the speed row: both sides use COPASI as the baseline, but the analog figures are per emulated
+trajectory and grow with network size, while ours are ensemble throughput and roughly constant per event. At
+the 16-reaction size measured here the board is within 1.6–3.2× of the 311× figure, with exact statistics;
+an 80-reaction network does not fit one board lane today (W7). Board figures for Vilar are the measured event
+rates divided into the events per trajectory, not a separate per-trajectory run.
+
 ---
 
 ## 6. Standard benchmark models
