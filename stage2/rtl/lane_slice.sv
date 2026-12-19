@@ -73,7 +73,7 @@ module lane_slice
     logic [6:0]         ft_r;
     logic [63:0]        tint_r;
     logic sel_me, run_me;
-    logic ld_we, ld_dwe;
+    logic ld_we, ld_dwe, ld_keep;
     logic [5:0] ld_slot, rd_slot;
     logic [7:0] ld_daddr;
     logic [6:0] dc;                                // drain counter
@@ -152,7 +152,7 @@ module lane_slice
         end else if (is_cmd) begin
             if (!idle) err <= 1'b1;
             else case (op)
-                OP_LOAD_SLOT:   begin ld_we <= 1'b1; ld_slot <= idx[5:0]; end
+                OP_LOAD_SLOT:   begin ld_we <= 1'b1; ld_slot <= idx[5:0]; ld_keep <= b_wdata[8]; end
                 OP_LOAD_STOICH: begin ld_dwe <= 1'b1; ld_daddr <= idx; end
                 OP_SET_REACT: begin
                     ct_we <= 1'b1; ct_j <= idx;               // window STG_W (CONFIG lanes read these)
@@ -221,7 +221,7 @@ module lane_slice
             .rec_valid, .rec_slot, .rec_absorbed, .rec_x, .rec_t, .rec_stats,
             .cfg_c(c_r), .cfg_ce(ce_r), .cfg_rt(rt_r), .cfg_ra(ra_r), .cfg_rb(rb_r),
             .cfg_ft(ft_r), .cfg_tint(tint_r),
-            .ld_we, .ld_slot, .ld_x(stg_x[N*CB-1:0]), .ld_rng(stg_rng),
+            .ld_we, .ld_slot, .ld_x(stg_x[N*CB-1:0]), .ld_rng(stg_rng), .ld_keep,
             .ld_dwe, .ld_daddr, .ld_ddata(stg_d[N*8-1:0]),
             .rd_slot, .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed, .all_done,
             .tl_mode(tl_r), .cfg_g0(g0_r), .cfg_dg(dg_r), .cfg_gn(gn_r), .cfg_wrap0(wrap_r),
@@ -242,7 +242,7 @@ module lane_slice
             .rec_valid, .rec_slot, .rec_absorbed, .rec_x, .rec_t, .rec_stats,
             .cfg_c(c_r), .cfg_ce(ce_r), .cfg_rt(rt_r), .cfg_ra(ra_r), .cfg_rb(rb_r),
             .cfg_ft(ft_r), .cfg_tint(tint_r),
-            .ld_we, .ld_slot, .ld_x(stg_x[N*CB-1:0]), .ld_rng(stg_rng),
+            .ld_we, .ld_slot, .ld_x(stg_x[N*CB-1:0]), .ld_rng(stg_rng), .ld_keep,
             .ld_dwe, .ld_daddr, .ld_ddata(stg_d[N*8-1:0]),
             .rd_slot, .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed, .all_done,
             .tl_mode(tl_r), .cfg_g0(g0_r), .cfg_dg(dg_r), .cfg_gn(gn_r), .cfg_wrap0(wrap_r),

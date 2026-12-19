@@ -6,7 +6,9 @@ or folded into moments per grid time, voxel and species) and checks each lane's 
 diffusion unit's tables, the timeline and the jobs' RNG states are loaded once by the bus program.
 
 Streams (the ensemble's random numbers):
-- slot k of trajectory n: arm_w5.dstream_state(seed, 64 n + k), computed on the ARM;
+- slot k of the lane whose first trajectory is f: arm_w5.dstream_state(seed, 64 f + k), loaded by the ARM at
+  the lane's first trajectory; after that each slot's stream carries on (LOAD_SLOT with bit 8: the RNG is
+  kept), so a later trajectory costs only the slots' counts, broadcast to every lane;
 - the diffusion and thin-pass jobs of the lane whose first trajectory is f: dstream_state(seed ^ JTAG,
   1024 f + j), loaded with the tables; they carry on from one trajectory of the lane to the next.
 Lanes run disjoint trajectory ranges, so no two lanes share a stream.
@@ -134,7 +136,9 @@ def pieces(words_of, ops: list[str], cap: int) -> list[list[int]]:
 
 def reference(job, cfg, ntraj: int, seed: int, first: int) -> list[list[list]]:
     """voxel.py's records of one lane's trajectories first .. first + ntraj - 1: [trajectory][slot] ->
-    records (GRID and FINAL), with the board's streams."""
+    records (GRID and FINAL), with the board's streams: the slots' seeded for the first trajectory and carried
+    on after (LOAD_SLOT keeping the RNG), the jobs' carried on too."""
+    from ssa_model.xoroshiro import Stream
     hs = hopping(job)
     H = len(hs)
     jobs = [D.Rng(*s) for s in job_states(seed, first, njobs(job))]
@@ -142,9 +146,10 @@ def reference(job, cfg, ntraj: int, seed: int, first: int) -> list[list[list]]:
     dr = [[jobs[v * H + hs.index(i)] if i in hs else D.Rng(1, 2) for i in range(ns)] for v in range(K)]
     x0 = x0_slots(job)
     nbr = job.nbr + [[] for _ in range(K - len(job.nbr))]
+    streams = [Stream(*s) for s in slot_states(seed, first)]
     out = []
     for n in range(ntraj):
-        out.append(VX.simulate(job.cm, cfg, job.tl, job.barriers[-1], x0, slot_states(seed, first + n), job.nbar,
+        out.append(VX.simulate(job.cm, cfg, job.tl, job.barriers[-1], x0, streams, job.nbar,
                                nbr, job.hop, job.leave, job.split, dr, kinds=job.kinds, div_masks=job.div_masks,
                                jobs=jobs, thin_t=job.thin))
     return out

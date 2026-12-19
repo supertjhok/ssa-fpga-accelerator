@@ -295,20 +295,30 @@ op 11; PC side [ssafpga/board_vx.py](../ssafpga/board_vx.py)):
   the barrier kinds, broadcast to every lane. Lanes keep them across jobs.
 - **Per job:** the diffusion and thin-pass jobs' RNG states, a stream range of their own per lane
   (`dstream_state(seed ^ JTAG, 1024 f + j)`, f the lane's first trajectory), and op 11.
-- **Per trajectory, on the ARM:** load every slot's counts and a fresh RNG state
-  (`w5_dstream(seed, 64 n + k)`, as the W5 division streams), run, drain the record DMA (records copied, or
+- **Per trajectory, on the ARM:** load every slot's counts, run, drain the record DMA (records copied, or
   folded into moments per grid time, voxel and species, one jackknife batch per trajectory), stop, and check
-  the lane's barrier count and error flag. The jobs' RNGs carry on from one trajectory to the next.
+  the lane's barrier count and error flag.
+  - At a job's first trajectory each lane's slots are loaded one lane at a time, with seeded RNG states
+    (`w5_dstream(seed, 64 f + k)`, as the W5 division streams).
+  - After that the counts go to every lane at once (SEL = all lanes), and LOAD_SLOT keeps each slot's RNG
+    (command bit 8; lane_a skips the RNG write). In timeline mode a finished slot's RNG memory holds the
+    state after its last draw, so its stream simply carries on, as the jobs' RNGs do.
+  - That is about 64 bus writes per trajectory round, against about 2,000 when every slot got a fresh state
+    (the first version, below).
 - The image: `img_vx4x16x16_net`, the 4 voxel lanes plus the 10G block (stage3/README.md).
+- Checked in XSIM before the board ([stage2/sim_vens.py](../stage2/sim_vens.py)): op 11's loop written out as
+  bus operations, 2 lanes × 2 trajectories. Every record is bit-exact against the reference with carried-on
+  streams on a growing and a dividing lattice.
 
 **Bit-exact check** ([stage3/net_vx_check.py](../stage3/net_vx_check.py), 4 lanes, against voxel.py run
-trajectory by trajectory with the same streams; results in stage3/results_vx_ensemble.json):
+trajectory by trajectory with the same streams; results in stage3/results_vx_ensemble.json; the kept-RNG
+image, job server version 4; the first version passed the same checks):
 
 | Case | Copy job: every GRID and FINAL record of every slot | Moment job (24 trajectories per lane) |
 |---|---|---|
-| 4³ harness, 10³ copies (321 barriers) | 3 trajectories per lane, all equal; barriers all there | equal to 1.8·10⁻¹³; events 79,440 = 79,440 |
-| 4³, exponential growth, two divisions (grid of 4) | 2 per lane, all equal | equal to 7·10⁻¹⁴; events equal |
-| 8×8, linear growth, crowded voxel (grid of 4) | 2 per lane, all equal | equal to 1.9·10⁻¹²; events equal |
+| 4³ harness, 10³ copies (321 barriers) | 3 trajectories per lane, all equal; barriers all there | equal to 1.8·10⁻¹³; events 79,583 = 79,583 |
+| 4³, exponential growth, two divisions (grid of 4) | 2 per lane, all equal | equal to 1.0·10⁻¹³; events equal |
+| 8×8, linear growth, crowded voxel (grid of 4) | 2 per lane, all equal | equal to 1.3·10⁻¹³; events equal |
 
 **The W6 exit test** ([study/w6_board_check.py](../study/w6_board_check.py) → study/w6_board_check.jsonl): the
 split harness of study/w6_check.py (A + B ⇌ C on 4³ voxels, T = 1, k dt = 0.05, so 320 Strang steps on every
@@ -328,19 +338,35 @@ the ARM's job, set-up excluded). Energy: each device's own meter, gross and net 
 | split_gpu | 0.93 | 0.035 | 0.74 | 49.4 (46.4) | GPU board |
 | board_vx | 0.95 | 0.033 | 0.89 | 7.1 (2.2) | PL rails |
 
+The tables above are the first version, where the ARM reloaded every slot's RNG between trajectories. With
+the kept RNG (the rerun below), the board matches the GPU's speed.
+
+| Rerun, kept RNG (all engines again) | z rms | var err | ms / trajectory | mJ / trajectory gross (net) |
+|---|---|---|---|---|
+| 10³: split_cpu | 0.97 | 0.014 | 1.21 | 151 (115) |
+| 10³: split_gpu | 0.98 | 0.013 | 0.41 | 28.2 (23.9) |
+| 10³: board_vx | 1.03 | 0.013 | **0.40** | **3.3 (1.2)** |
+| 10⁵: split_cpu | 0.96 | 0.033 | 5.00 | 496 (348) |
+| 10⁵: split_gpu | 0.93 | 0.035 | 0.76 | 52.6 (44.6) |
+| 10⁵: board_vx | 0.95 | 0.035 | **0.78** | **6.5 (2.3)** |
+
+- **The PC was busier during the rerun** (CPU package idle 29.5 W, against 16.4 W in the first run). The CPU's
+  and GPU's times are 4–13 % above the first run's. The board's times do not depend on the PC.
 - All three engines have the same accuracy: they run the same splitting.
-- **The exit criterion holds:** the GPU and the board both beat the CPU. The board is 2.1× and 5.0× faster
-  than split_cpu, and uses 36× and 67× less energy gross.
-- **Against the GPU:** the GPU is 1.3× and 1.2× faster. The board uses 6.5× and 7.0× less energy gross, 21×
-  net. The PL draws 7.7–7.9 W running and 5.4 W idle.
+- **The exit criterion holds:** the GPU and the board both beat the CPU. In the rerun the board is 3.0× and
+  6.4× faster than split_cpu (2.1× and 5.0× against the first run's CPU figures), and uses 45× and 77× less
+  energy gross.
+- **Against the GPU:** level in speed (0.40 against 0.41 ms at 10³, 0.78 against 0.76 at 10⁵). The board uses
+  8.5× and 8.1× less energy gross, about 20× net. The PL draws 8.3 W running and 5.4 W idle.
 - **Caveat on the board's energy:** the PS rails (ARM cores, PS DDR) have no meter. A whole-board figure needs
   the 12 V meter (paper E1).
-- **Where the board's time goes.** 2.04 / 3.57 ms per trajectory per lane, against the PL's own 1.46 / 3.11 ms
-  (XSIM, §4). The rest, about 0.5 ms per trajectory round, is the ARM reloading 4 lanes × 64 slots (counts
-  and four RNG words each, about 2,000 bus writes) between trajectories, while every lane waits.
-  - A LOAD_SLOT that keeps the slot's RNG (the stream carries on, as the jobs' do), with the counts
-    broadcast to all lanes, would cut that to about 64 writes. It would bring the board to about 0.37 /
-    0.78 ms per trajectory: level with the GPU.
+- **Where the board's time goes.** In the first version: 2.04 / 3.57 ms per trajectory per lane, against the
+  PL's own 1.46 / 3.11 ms (XSIM, §4). The rest, about 0.5 ms per trajectory round, was the ARM reloading
+  4 lanes × 64 slots (counts and four RNG words each, about 2,000 bus writes) while every lane waited.
+  - With the kept RNG and the counts broadcast: 1.60 / 3.13 ms per lane, so 0.14 / 0.02 ms per round is left
+    for the reload and the drain.
+  - Beyond this, the speed comes from the lanes themselves: more samplers, or more voxel lanes in a larger
+    device.
 
 **The supervisor's route** (engines.BoardVx, `board_vx`, device "board"):
 - **What it takes:** IR lattices that lane_vx compiles: mass action, growth, division, time events that
@@ -369,7 +395,7 @@ the ARM's job, set-up excluded). Energy: each device's own meter, gross and net 
 | R2 on the lattice: growth (lane_vx, no RTL change) | done (§5): bit-exact in XSIM through ssa_top and on the board; accuracy at split_cpu's on 3 cases |
 | R2 on the lattice: division (the unit's thin pass, barrier kinds) | done (§5): RTL, XSIM, image rebuilt (WNS +0.048 ns, 160.2 k LUTs), bit-exact on the board (divide, dividelin); accuracy at split_cpu's on 2 cases |
 | R3 rational laws on the lattice | not on the board, by decision (CPU and GPU) |
-| Ensembles on the board (10G image, ARM loop op 11) | done (§6): img_vx4x16x16_net (200 MHz, WNS +0.032 ns, 165.7 k LUTs, 426 BRAM tiles); bit-exact on 3 cases, records and moments |
-| W6 exit test (accuracy, time, energy against split_cpu / split_gpu) | done (§6): same accuracy; board 2.1–5.0× split_cpu's speed, 0.8× split_gpu's; 6.5–7.0× less energy than the GPU (PL rails, gross) |
+| Ensembles on the board (10G image, ARM loop op 11) | done (§6): img_vx4x16x16_net (200 MHz, WNS +0.001 ns, 169.6 k LUTs, 414 BRAM tiles, with the kept-RNG load); bit-exact on 3 cases, records and moments |
+| W6 exit test (accuracy, time, energy against split_cpu / split_gpu) | done (§6): same accuracy; the board level with split_gpu in speed and 3.0–6.4× split_cpu's; 8.1–8.5× less energy than the GPU (PL rails, gross) |
 | The supervisor's board route for lattices | done (§6): engines.BoardVx, planned and run end to end with its bias check |
-| Per-trajectory reload on the ARM (~0.5 ms per round) | open: a LOAD_SLOT that keeps the RNG, counts broadcast (§6) |
+| Per-trajectory reload on the ARM | done (§6): LOAD_SLOT keeps the RNG (bit 8), counts broadcast; ~0.5 → 0.02–0.14 ms per round; XSIM (sim_vens.py) and board bit-exact |

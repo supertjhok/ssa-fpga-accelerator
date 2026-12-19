@@ -41,9 +41,10 @@
  *              voxel-slot lanes (docs/voxel_lane.md): an ensemble, one trajectory per lane at a
  *              time (the 64 slots of a lane are the voxels of one trajectory). The tables, the
  *              timeline and the diffusion jobs' RNG states are loaded by the program before; for
- *              trajectory n of lane l (index first[l] + n) every slot k is loaded with counts x0[k]
- *              and RNG state w5_dstream(seed, 64 (first[l] + n) + k); the diffusion jobs' RNGs carry
- *              on from the lane's previous trajectory. Run, drain (mode 0: copy the records; 2:
+ *              trajectory n of lane l (index first[l] + n) every slot k is loaded with counts x0[k];
+ *              at n = 0 lane by lane, with RNG state w5_dstream(seed, 64 first[l] + k); after that the
+ *              counts to every lane at once (SEL = mask) and LOAD_SLOT keeps the RNG (bit 8), so each
+ *              slot's stream carries on, as the diffusion jobs' RNGs do. Run, drain (mode 0: copy the records; 2:
  *              moments of slots k < NV, value (g NV + k) nsp + i for grid index g, GN at T, batch
  *              (first[l] + n) mod batches), stop; then the lane's VX_ST must show nbar barriers and
  *              no error.  -> 0x56 lane trajectories bad dcycles_lo dcycles_hi draws_lo draws_hi
@@ -63,7 +64,7 @@
 #define OUT_ADDR    0x08000000u
 #define JOB_MAGIC   0x4A4F4231u          /* "JOB1" */
 #define BOOT_MAGIC  0x55A0B007u
-#define VERSION     3u              /* 2: timeline drain (op 10), moments offset in the result; 3: voxel
+#define VERSION     4u              /* 2: timeline drain (op 10), moments offset in the result; 3: voxel
                                       * ensembles (op 11) */
 #define ST_IDLE     0u
 #define ST_RUNNING  1u
@@ -433,19 +434,28 @@ static void run_program(const uint32_t *prog, uint32_t prog_words)
                 const uint64_t t0 = ticks();
                 while ((REG[A_IDLE] & mask) != mask)
                     if (ticks() - t0 > tmax) fail(3, pc);
-                for (uint32_t l = 0; l < 16; ++l) {
-                    if (!(mask >> l & 1)) continue;
-                    const uint64_t traj = (uint64_t)first[l] + n;
-                    vx_batch[l] = nbatch ? (uint32_t)(traj % nbatch) : 0;
-                    REG[A_SEL] = 1u << l;
+                for (uint32_t l = 0; l < 16; ++l)
+                    if (mask >> l & 1) vx_batch[l] = nbatch ? (uint32_t)(((uint64_t)first[l] + n) % nbatch) : 0;
+                if (n == 0) {                    /* each lane's slots: counts and their seeded streams */
+                    for (uint32_t l = 0; l < 16; ++l) {
+                        if (!(mask >> l & 1)) continue;
+                        REG[A_SEL] = 1u << l;
+                        for (uint32_t k = 0; k < 64; ++k) {
+                            const uint32_t *x = x0 + k * nxw;
+                            for (uint32_t i = 0; i < nxw; ++i) REG[A_STG_X + i] = x[i];
+                            const W5Rng r = w5_dstream(seed, 64 * (uint64_t)first[l] + k);
+                            REG[A_STG_RNG + 0] = (uint32_t)r.s0; REG[A_STG_RNG + 1] = (uint32_t)(r.s0 >> 32);
+                            REG[A_STG_RNG + 2] = (uint32_t)r.s1; REG[A_STG_RNG + 3] = (uint32_t)(r.s1 >> 32);
+                            REG[A_CMD] = (OP_LOAD_SLOT << 28) | k;
+                        }
+                    }
+                } else {                         /* the counts to every lane at once; the streams carry on */
+                    REG[A_SEL] = mask;
                     for (uint32_t k = 0; k < 64; ++k) {
                         const uint32_t *x = x0 + k * nxw;
-                        if (k == 0 || x[0] != x[-nxw] || nxw > 1)
-                            for (uint32_t i = 0; i < nxw; ++i) REG[A_STG_X + i] = x[i];
-                        const W5Rng r = w5_dstream(seed, 64 * traj + k);
-                        REG[A_STG_RNG + 0] = (uint32_t)r.s0; REG[A_STG_RNG + 1] = (uint32_t)(r.s0 >> 32);
-                        REG[A_STG_RNG + 2] = (uint32_t)r.s1; REG[A_STG_RNG + 3] = (uint32_t)(r.s1 >> 32);
-                        REG[A_CMD] = (OP_LOAD_SLOT << 28) | k;
+                        for (uint32_t i = 0; i < nxw; ++i)
+                            if (k == 0 || x[i] != x[(int)i - (int)nxw]) REG[A_STG_X + i] = x[i];
+                        REG[A_CMD] = (OP_LOAD_SLOT << 28) | 0x100u | k;
                     }
                 }
                 REG[A_RUN] = mask;

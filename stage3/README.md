@@ -269,7 +269,8 @@ S = 4, HM = 4, 32 tables; [../docs/voxel_lane.md](../docs/voxel_lane.md)), JTAG 
 |---|---:|---:|---:|---:|---:|---:|
 | `img_vx4x16x16` (with the thin pass, 2026-12-19) | 4 voxel | +0.048 / +0.035 ns | 160.2 k (73 %) | 132.1 k (30 %) | 347 (64 %) | 372 (41 %) |
 | (before division, same day) | 4 voxel | +0.036 / +0.021 ns | 162.1 k (74 %) | 128.6 k (29 %) | 345 (63 %) | 372 (41 %) |
-| `img_vx4x16x16_net` (+ 10G block, 2026-12-19) | 4 voxel | +0.032 / +0.008 ns | 165.7 k (76 %) | 137.4 k (31 %) | 426 (78 %) | 372 (41 %) |
+| `img_vx4x16x16_net` (+ 10G block, kept-RNG load, 2026-12-19) | 4 voxel | +0.001 / +0.043 ns | 169.6 k (78 %) | 136.2 k (31 %) | 414 (76 %) | 372 (41 %) |
+| (first 10G build, same day) | 4 voxel | +0.032 / +0.008 ns | 165.7 k (76 %) | 137.4 k (31 %) | 426 (78 %) | 372 (41 %) |
 
 **Check** ([run_vboard.py](run_vboard.py)): the four cases of stage2/sim_vtop.py, one per lane, at once
 (a crowded corner, 4³ binding at 10³ and 10⁵ copies, a line of 7). They are loaded through the register
@@ -283,11 +284,12 @@ are compiled by ssafpga/lane_vx.py: barriers at equal steps of volume-scaled tim
 diffusion unit's thin pass. All four are bit-exact on the board, 2.41 ms of PL time.
 
 **Ensembles over 10G** (`img_vx4x16x16_net`, built as the other 10G images with `-tclargs 4 2 1 16 0xF`):
-the ARM job server loops trajectories on the voxel lanes (arm/ssajob.c op 11, version 3; PC side
+the ARM job server loops trajectories on the voxel lanes (arm/ssajob.c op 11, version 4: after a job's
+first trajectory the counts go to every lane at once and LOAD_SLOT keeps each slot's RNG; PC side
 ssafpga/board_vx.py). [net_vx_check.py](net_vx_check.py) checks the records of every trajectory and the
 moments against voxel.py on 3 cases: bit-exact ([results_vx_ensemble.json](results_vx_ensemble.json)).
 The W6 exit test (study/w6_board_check.py) logs the PL rails during the jobs with pwrmon1 on core 1 next to
-the job server ([net_power.py](net_power.py)): 7.7–7.9 W running, 5.4 W idle; results in voxel_lane.md §6.
+the job server ([net_power.py](net_power.py)): 8.3 W running, 5.4 W idle; results in voxel_lane.md §6.
 
 Two earlier builds of this image met timing and passed every XSIM check, but were wrong on the board.
 Both causes were Vivado 2026.1 mis-synthesizing correct RTL; see the traps below and voxel_lane.md §4.2.

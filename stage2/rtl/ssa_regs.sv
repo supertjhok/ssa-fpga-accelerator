@@ -43,7 +43,8 @@
 //   RSP      0x03F  RO  bit l: lane l holds a RESUME not yet applied
 // Commands, to the lanes in SEL
 //   CMD      0x040  WO  {op at 31:28, idx at 7:0}
-//              op 1 LOAD_SLOT   slot idx <- STG_X, STG_RNG; clears its time, statistics and done flag
+//              op 1 LOAD_SLOT   slot idx <- STG_X, STG_RNG (data bit 8: keep the slot's RNG state, its stream
+//                               carries on); clears its time, statistics and done flag
 //              op 2 LOAD_STOICH stoichiometry row idx <- STG_D
 //              op 3 SET_REACT   reaction idx <- STG_C, STG_RC
 //              op 4 SET_TIME    Ft, T_end <- STG_FT, STG_TL/TH

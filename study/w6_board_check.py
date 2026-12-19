@@ -39,10 +39,13 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--levels", nargs="+", default=["1e3", "1e5"])
 ap.add_argument("--program", action="store_true", help="load the voxel image first")
 ap.add_argument("--idle", type=float, default=10.0, help="seconds of idle power before the board's runs")
+ap.add_argument("--tag", default="", help="a label written into every row (e.g. the image's version)")
 a = ap.parse_args()
 
 
 def emit(row):
+    if a.tag:
+        row = dict(row, tag=a.tag)
     print(json.dumps(row), flush=True)
     with OUT.open("a") as f:
         f.write(json.dumps(row) + "\n")

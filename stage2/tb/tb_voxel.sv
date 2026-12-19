@@ -52,7 +52,7 @@ module tb_voxel #(parameter int S = 4, C = 24, NT = 32, parameter string CMD = "
         .clk, .run, .gate(1'b1), .rf_mode(1'b0), .rf_x0('0), .rf_set(1'b0), .rf_n(32'd0), .rf_left(),
         .rec_valid, .rec_slot, .rec_absorbed, .rec_x, .rec_t, .rec_stats,
         .cfg_c, .cfg_ce, .cfg_rt, .cfg_ra, .cfg_rb, .cfg_ft(7'(FT_DEFAULT)), .cfg_tint(64'(TINT_DEFAULT)),
-        .ld_we, .ld_slot, .ld_x, .ld_rng, .ld_dwe, .ld_daddr, .ld_ddata,
+        .ld_we, .ld_slot, .ld_x, .ld_rng, .ld_keep(1'b0), .ld_dwe, .ld_daddr, .ld_ddata,
         .rd_slot, .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed, .all_done,
         .tl_mode(1'b1), .cfg_g0(g0), .cfg_dg(dg), .cfg_gn(gn), .cfg_wrap0(wrap0),
         .ct_we, .ct_wa, .ct_j, .ct_d, .dt_we, .dt_wa, .dt_d,

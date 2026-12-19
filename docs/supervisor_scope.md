@@ -246,10 +246,9 @@ checked by a build.
    - **Built and measured (W6, 2026-12-19; voxel_lane.md §4–6):** 4 voxel lanes in one 200 MHz image, bit-exact on
      the board, with growth and division (R2), ensembles looped by the ARM, and a route in the supervisor
      (engines.BoardVx).
-     - On the harness: 0.51 / 0.89 ms per trajectory at split_cpu's accuracy, against split_cpu's 1.07 / 4.44 ms and
-       split_gpu's 0.39 / 0.74 ms.
-     - Energy: 3.9 / 7.1 mJ per trajectory on the PL rails, gross, against the GPU's 25 / 49 mJ.
-     - The GPU's speed lead is the ARM's slot reload between trajectories, about 0.5 ms per round.
+     - On the harness, after the kept-RNG reload: 0.40 / 0.78 ms per trajectory at split_cpu's accuracy, against
+       split_gpu's 0.41 / 0.76 ms and split_cpu's 1.21 / 5.00 ms (same run).
+     - Energy: 3.3 / 6.5 mJ per trajectory on the PL rails, gross, against the GPU's 28 / 53 mJ.
      - **Diffusion unit in RTL (W6, 2026-12-18; [voxel_lane.md](voxel_lane.md)).** The sampler was respecified in
        integers ([stage1/ssa_model/diffuse.py](../stage1/ssa_model/diffuse.py)): chunked alias draws below max(17, 10/p),
        else the table normal; one xoroshiro128** stream per (voxel, species). At ensemble scale it matches exact

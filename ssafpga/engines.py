@@ -1142,7 +1142,7 @@ class BoardVx(Engine):
         link = Board.link or net.Link(timeout=0.2, tries=2)
         try:
             ok = (link.info()["image_id"] == self.image_id and net.serving(link)
-                  and link.words(0x18, 1)[0] >= 3)
+                  and link.words(0x18, 1)[0] >= 4)
         except net.NetError:
             ok = False
         if ok:

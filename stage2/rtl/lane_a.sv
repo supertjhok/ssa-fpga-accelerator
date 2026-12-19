@@ -57,6 +57,7 @@ module lane_a
     input  wire  [5:0]       ld_slot,
     input  wire  [N*CB-1:0]  ld_x,
     input  wire  [127:0]     ld_rng,
+    input  wire              ld_keep,          // keep the slot's RNG state (its stream carries on)
     // CONFIG = 1 only: stoichiometry table, one reaction (N signed bytes) per write
     input  wire              ld_dwe,
     input  wire  [7:0]       ld_daddr,
@@ -715,7 +716,7 @@ module lane_a
         end
         if (ld_we) begin
             x_mem[ld_slot] <= ld_x;
-            rng_mem[ld_slot] <= ld_rng;
+            if (!ld_keep) rng_mem[ld_slot] <= ld_rng;
             t_we <= 1'b1; t_wa <= ld_slot; t_wd <= 0;
             s_we <= 1'b1; s_wa <= ld_slot; s_wd <= 0;
             done[ld_slot] <= 1'b0;

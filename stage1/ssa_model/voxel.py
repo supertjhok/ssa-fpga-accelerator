@@ -34,7 +34,9 @@ def simulate(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: float, 
     index; jobs[v H + r] must be drngs[v][hs[r]] for the diffusion's H hopping species hs). Windows not in
     kinds: (None, False)."""
     V = len(x0)
-    gens = [tl_slot(model, cfg, tl, Stream(*streams[v]), T_end, x0[v]) for v in range(V)]
+    # a slot's stream: a seed (s0, s1), or a Stream that carries on (LOAD_SLOT keeping the RNG)
+    gens = [tl_slot(model, cfg, tl, streams[v] if isinstance(streams[v], Stream) else Stream(*streams[v]), T_end, x0[v])
+            for v in range(V)]
     recs: list[list] = [[] for _ in range(V)]
     pend = [next(g) for g in gens]
     for b in range(nbar):

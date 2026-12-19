@@ -47,6 +47,7 @@ module voxel_lane
     input  wire  [5:0]       ld_slot,
     input  wire  [N*CB-1:0]  ld_x,
     input  wire  [127:0]     ld_rng,
+    input  wire              ld_keep,          // keep the slot's RNG state (its stream carries on)
     // CONFIG = 1 only: stoichiometry table, one reaction (N signed bytes) per write
     input  wire              ld_dwe,
     input  wire  [7:0]       ld_daddr,

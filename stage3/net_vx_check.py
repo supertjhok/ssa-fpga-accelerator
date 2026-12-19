@@ -6,7 +6,7 @@
 Per case, every voxel lane on the case's lattice (lane l: trajectories l n .. l n + n - 1):
 - copy (mode 0), --ntraj trajectories per lane: every GRID and FINAL record of every slot of every
   trajectory (kind, index, time, statistics, counts) must equal stage1/ssa_model/voxel.py's with the
-  same streams (the slots' from the ARM, the jobs' carried on from one trajectory to the next), and every
+  same streams (seeded at a lane's first trajectory, the slots' and the jobs' carried on after), and every
   trajectory must show its barriers and no error;
 - moments (mode 2), --ntraj-mom per lane: the moments per grid time, voxel and species must equal those
   of the reference's records (relative 1e-9), and the job's event count theirs.
@@ -123,8 +123,9 @@ def main() -> int:
     info = link.info()
     ver = link.words(0x18, 1)[0]
     print("image", hex(info["image_id"]), "lanes", info["lanes"], "job server version", ver)
-    if ver < 3:
-        raise SystemExit("the job server predates voxel ensembles (version 3): rebuild it (stage3/arm/mk_ssarun.py)")
+    if ver < 4:
+        raise SystemExit("the job server predates voxel ensembles with kept slot streams (version 4): rebuild it "
+                         "(stage3/arm/mk_ssarun.py)")
     used = (1 << L) - 1
     bad, rows = 0, []
     pool = ProcessPoolExecutor(L)

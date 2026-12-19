@@ -25,7 +25,7 @@ module tb_lane_a;
     // timeline mode off; window 0's constants (CONFIG lanes read them from the window table)
     logic ct_we = 0; logic [7:0] ct_j = 0; logic [MC+9:0] ct_d = 0;
     lane_a dut (.clk, .run, .cfg_c, .cfg_ce, .cfg_rt, .cfg_ra, .cfg_rb, .ld_dwe, .ld_daddr, .ld_ddata, .cfg_ft(7'(FT_DEFAULT)), .cfg_tint(64'(TINT_DEFAULT)),
-                .ld_we, .ld_slot, .ld_x, .ld_rng, .rd_slot, .gate(1'b1), .rf_mode(1'b0), .rf_x0('0), .rf_set(1'b0),
+                .ld_we, .ld_slot, .ld_x, .ld_rng, .ld_keep(1'b0), .rd_slot, .gate(1'b1), .rf_mode(1'b0), .rf_x0('0), .rf_set(1'b0),
                 .rf_n(32'd0), .rf_left(), .rec_valid(), .rec_slot(), .rec_absorbed(), .rec_x(), .rec_t(), .rec_stats(), .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed,
                 .all_done,
                 .tl_mode(1'b0), .cfg_g0(64'd0), .cfg_dg(64'd0), .cfg_gn(16'd0), .cfg_wrap0(9'd0),
