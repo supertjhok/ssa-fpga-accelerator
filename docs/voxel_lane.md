@@ -81,9 +81,13 @@ At S = 4, an image needs about 4 voxel lanes to tie the GPU and 8 to beat it by 
 
 ## 3. Architecture of the diffusion unit
 
-- **Counts.** Each sampler keeps a replica of the count memory; writes are broadcast to every replica. Job
-  j = v·N + i belongs to sampler j mod S, which walks its jobs with (voxel, species) counters and does not
-  divide.
+- **Counts.** Each sampler keeps a replica of the count memory; writes are broadcast to every replica.
+- **Jobs.** Only species that hop have jobs. With H of them and r the rank of species i among them, job
+  j = v·H + r belongs to sampler j mod S. Each sampler walks its jobs with (voxel, rank) counters and a
+  rank → species table, and does not divide. So a 3-species model costs the same on a 16-species lane as
+  on a 4-species one (XSIM: within 4 cycles over 257 barriers). The job memories are sized by HM, the
+  most species that may hop (4 in the voxel lane). With more, `hop_err` is set and barriers resume without
+  diffusing.
 - **Draw phase.** Each sampler runs its jobs through C = 24 contexts, issuing round-robin, one issue per
   cycle (a LOAD per job, then one per draw).
   - A context holds one job: its stream, the BIN in progress (count, chunk position, partial sum), the
@@ -94,29 +98,72 @@ At S = 4, an image needs about 4 voxel lanes to tie the GPU and 8 to beat it by 
     is no flow), and its stream state is written back.
 - **Flow memories.** There are S × 6 banks; bank (s, d) holds the flows towards direction d of sampler s's
   jobs. Each job writes exactly once per bank per half step, so no read-modify-write is needed.
-- **Merge (V·⌈N / min(N, S)⌉ cycles).** x'[v][i] = x[v][i] − Σ_d out_d[v][i] + Σ_d out_{opp d}[nb_d(v)][i]. Each
-  bank answers the own-job read on port A and the neighbour read on port B. min(N, S) species are merged per
-  cycle: their jobs differ by less than S, so they are in different samplers, and so are their neighbours'
-  jobs. The counts are written back per voxel.
-- **Measured** (out of context, xc7z045-2, S = 4, 64 voxels, 3 species, 32 tables). 200 MHz met
-  (WNS +0.066 ns, fmax 202.7 MHz), 14.1 k LUTs, 9.6 k FFs, 84 BRAM tiles, 40 DSPs, 1.36 W dynamic (vectorless).
-  - Per sampler: 3.1–3.8 k LUTs, 2.2 k FFs, 19 RAMB36 + 4 RAMB18, 10 DSPs.
-  - The block RAM is mostly the alias tables: 32 tables × 512 entries × 33 bits, one copy per sampler. If 84
-    tiles per lane is too many: two samplers can share one copy through its second port (halves it), or NT
-    can be cut to the tables a model uses (3 species × 4 neighbour counts + 5 splits = 17).
-  - The first placement missed by 0.83 ns. The cause was the job index's division by N on the path to the
-    count read; it is now walked with counters.
+- **Merge (V·⌈H / min(HM, S)⌉ cycles).** x'[v][i] = x[v][i] − Σ_d out_d[v][i] + Σ_d out_{opp d}[nb_d(v)][i] for the
+  hopping species; the others are copied. Each bank answers the own-job read on port A and the neighbour
+  read on port B. min(HM, S) ranks are merged per cycle: their jobs differ by less than S, so they are in
+  different samplers, and so are their neighbours' jobs. The counts are written back per voxel.
+- **Alias tables.** One block RAM per pair of samplers: port A takes the configuration writes (only while
+  idle) and the even sampler's reads, port B the odd sampler's.
+- **Measured, the unit alone** (first version: one table copy per sampler, every species a job; out of
+  context, xc7z045-2, S = 4, 64 voxels, 3 species, 32 tables). 200 MHz met (WNS +0.066 ns), 14.1 k LUTs,
+  9.6 k FFs, 84 BRAM tiles, 40 DSPs. The first placement missed by 0.83 ns: the job index's division by N
+  on the path to the count read, since replaced by counters.
+- **Measured, the voxel lane** (§4; lane_a configurable at 16 reactions × 16 species, 64 slots, + the unit
+  with S = 4, HM = 4): see §4.
 - **Configuration** (loaded while idle): the neighbour table nb_d(v) by direction (any graph with ≤ 6
   neighbours per voxel and ≤ 64 voxels), the leave-table map (i, m) → t, the split map r → t, the alias
   rows, the table parameters and the job streams. The ZT and SQ tables are ROMs.
 
-## 4. Integration with the lane (after the unit is bit-exact on its own)
+## 4. Integration with the lane
 
-- The lane runs R(h) in timeline mode with a window end, flagged to pause, at each step boundary.
-- When every slot has paused, the unit runs D(h/2) twice around the step boundary through a port into
-  the count memory, and then resumes every slot itself, without the ARM.
-- The ARM is only involved where W5 already involves it (division, events, grid records) and when h
-  changes, because it rewrites the leave tables.
+[stage2/rtl/voxel_lane.sv](../stage2/rtl/voxel_lane.sv) = lane_a + the unit + the barrier logic; reference
+[stage1/ssa_model/voxel.py](../stage1/ssa_model/voxel.py).
+
+- **Timeline.** lane_a runs in timeline mode. Window 0 has length 0 and pauses, so the first barrier is
+  at t = 0. Window 1 has length h, pauses and wraps to itself (cfg_wrap0 = 1). T_end is a multiple of h,
+  so the last barrier is at T_end and each slot's FINAL record carries the diffused counts.
+- **Barrier.** Each slot's PAUSE record writes its counts into the unit (these records are not passed
+  on). When all K slots have paused, the unit runs one half step at the first and the last barrier
+  (Strang: D(h/2) R(h) D(h/2) per step) and two at the others.
+- **Resume.** lane_a gained a bulk RESUME (`ra_set`). Every paused slot resumes at its next write-back,
+  loading its new counts from the unit's count read port, addressed by the write-back slot. All 64 slots
+  resume within one round, without the ARM. The existing per-slot RESUME is unchanged.
+- **The ARM** is involved only where W5 already involves it (grid records go out as before) and when h or
+  the hop rates change: it rewrites the leave tables between trajectories. One trajectory per lane run:
+  the host loads every slot (counts, stream) and the job streams, then runs. Slots beyond the lattice
+  hold zeros and no neighbours.
+- **Checked** ([stage2/sim_voxel.py](../stage2/sim_voxel.py), XSIM against voxel.py, bit for bit): every
+  GRID and FINAL record of every slot (kind, index, time, counts, statistics, absorbed flag), every
+  diffusion job's RNG state, and the barrier count.
+  - Cases: a 4³ lattice with one crowded corner; 4³ at 10³ and 10⁵ copies with grid records; a line of 7
+    with one species that does not hop and 57 empty slots.
+  - The full harness (4³, T = 1, h = 2⁻⁸, 257 barriers) at 10³ and 10⁵ copies, on 4- and 16-species
+    lanes.
+  - Regression: lane_a's own checks still pass (sim.py 64/64 slots; sim_tl.py 4 timeline lanes with
+    pauses and resumes).
+- **Cycles** (the full harness, 256 steps, S = 4): 234.6 k (10³) and 497.6 k (10⁵) per trajectory. That is
+  **1.17 ms and 2.49 ms per trajectory per lane at 200 MHz**, 913 and 1,941 cycles per step. The C model
+  (voxel_lane.c, calibrated to the unit) gives 895 and 1,865; the rest is the resume round and waiting
+  for the slowest slot at each barrier. At the 320 steps of the GPU harness (dt = 1/320): 1.46 and
+  3.11 ms, so 4 voxel lanes tie split_gpu (0.39 / 0.74 ms per trajectory).
+- **Implemented out of context** ([stage2/synth_voxel.tcl](../stage2/synth_voxel.tcl); xc7z045-2; lane_a
+  16 × 16 × 64 slots + the unit, S = 4, HM = 4, 32 tables): **200 MHz met** (WNS +0.160 ns, fmax
+  206.6 MHz). 36.3 k LUTs (16.6 %), 27.9 k FFs, 73.5 BRAM tiles (13.5 %), 93 DSPs; the RAM write check is
+  clean.
+  - The unit: 16.2 k LUTs, 42 RAMB36 + 12 RAMB18, 40 DSPs.
+  - lane_a: 20.1 k LUTs, 12 RAMB36 + 27 RAMB18, 53 DSPs.
+  - So 4 voxel lanes take about 66 % of the LUTs and 54 % of the block RAM, and 5 take 83 % and 67 %, before
+    the top level's own logic.
+- **Timing closure, in steps.**
+  - The first joined build missed by 0.64 ns: at 16 species, the merge's species-indexed write was a 16-way
+    select, a subtract and a decode in one stage. The merge now has a stage that selects the old count and a
+    stage that computes the new one.
+  - Then -0.081 ns in the samplers' return stage. The context now keeps rem − acc, so the end of a split
+    needs one subtraction.
+  - Then -0.049 ns. What the return stage needs from the context alone (neighbour count, the next split
+    direction and index, whether it is the last, the leave and split tables) is now computed earlier and
+    delayed with the context.
+  - Before the compaction, HM and the table sharing, the unit at 16 species took 31.0 k LUTs and 84 tiles.
 
 ## 5. Status
 
@@ -126,6 +173,6 @@ At S = 4, an image needs about 4 voxel lanes to tie the GPU and 8 to beat it by 
 | Integer specification (Python), C copy bit-exact | done (4 lattices, 1–3-D, alias and normal paths; tests/test_w6_lattice.py) |
 | Accuracy of the specification at ensemble scale | done (§2) |
 | diffuse_unit RTL, XSIM bit-exact against the Python specification | done: [stage2/sim_diffuse.py](../stage2/sim_diffuse.py), 5 cases (4³ at 10³ and 10⁵, 5×3, a line of 7, a skewed 4×4×2 with one crowded corner), 2–6 half steps each, counts, every job's RNG state and the draw counts identical, at S = 2, 4 and 8 |
-| Out-of-context synthesis (resources, 200 MHz) | done ([stage2/synth_diffuse.tcl](../stage2/synth_diffuse.tcl); §3) |
-| Integration with lane_a timeline mode, XSIM | – |
-| Image and board check | – |
+| Out-of-context synthesis (resources, 200 MHz) | done for the unit ([stage2/synth_diffuse.tcl](../stage2/synth_diffuse.tcl); §3) and the voxel lane ([stage2/synth_voxel.tcl](../stage2/synth_voxel.tcl); §4) |
+| Integration with lane_a timeline mode, XSIM | done (§4): bit-exact against voxel.py, 6 cases incl. the full T = 1 harness |
+| Register bus (lane_slice ops for the unit's configuration), image, board check | – |

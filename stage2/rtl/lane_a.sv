@@ -92,6 +92,10 @@ module lane_a
     input  wire              rs_ld,            //   loading counts rs_x first if rs_ld
     input  wire  [N*CB-1:0]  rs_x,
     output logic             rs_busy,
+    input  wire              ra_set,           // bulk RESUME (voxel lane, stage2/rtl/voxel_lane.sv): every slot
+    input  wire  [N*CB-1:0]  ra_x,             //   that is paused resumes at its next write-back, loading ra_x,
+    output logic [5:0]       ra_slot,          //   which must be the counts of slot ra_slot (the write-back slot)
+    output logic             ra_busy,
     output logic [1:0]       rec_kind,         // 0 final, 1 grid, 2 pause
     output logic [15:0]      rec_k,            // grid index (final, grid) or the window that ended (pause)
     output logic             rd_paused
@@ -690,6 +694,14 @@ module lane_a
     logic [5:0]       rs_slot_r;
     logic [N*CB-1:0]  rs_x_r;
     assign rs_busy = rs_pend;
+    // pending bulk RESUME: one bit per slot, cleared at the slot's next write-back
+    logic [K-1:0]     ra_pend = '0;
+    assign ra_busy = |ra_pend;
+    assign ra_slot = slot_wb;
+    always_ff @(posedge clk) begin
+        if (ra_set) ra_pend <= '1;
+        else if (v_wb) ra_pend[slot_wb] <= 1'b0;
+    end
 
     always_ff @(posedge clk) begin
         rec_valid <= 1'b0;
@@ -716,6 +728,9 @@ module lane_a
                 if (rs_ld_r) x_mem[slot_wb] <= rs_x_r;
                 paused[slot_wb] <= 1'b0;
                 rs_pend <= 1'b0;
+            end else if (ra_pend[slot_wb]) begin
+                x_mem[slot_wb] <= ra_x;
+                paused[slot_wb] <= 1'b0;
             end
         end else if (v_wb && !done_wb) begin
             automatic logic [39:0] ev = st_rd[39:0];

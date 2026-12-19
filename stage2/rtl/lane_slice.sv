@@ -197,7 +197,7 @@ module lane_slice
         .rd_slot, .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed, .all_done,
         .tl_mode(tl_r), .cfg_g0(g0_r), .cfg_dg(dg_r), .cfg_gn(gn_r), .cfg_wrap0(wrap_r),
         .ct_we, .ct_wa(stg_w), .ct_j, .ct_d(stg_c[MC+9:0]), .dt_we, .dt_wa(stg_w), .dt_d({stg_wf, stg_dw}),
-        .rs_req, .rs_slot, .rs_ld, .rs_x(stg_x[N*CB-1:0]), .rs_busy, .rec_kind, .rec_k, .rd_paused);
+        .rs_req, .rs_slot, .rs_ld, .rs_x(stg_x[N*CB-1:0]), .rs_busy, .ra_set(1'b0), .ra_x('0), .ra_slot(), .ra_busy(), .rec_kind, .rec_k, .rd_paused);
 
     // ---- record FIFO (block RAM) with a head register ---------------------------------------------
     // The head is fetched two cycles after it becomes available; REC_CNT reads 0 until it is in

@@ -17,6 +17,7 @@ BRAM and clock figures.
 | [sim_tl.py](sim_tl.py) | Timeline mode (W5) through the top: every record of every slot against the C copy, pauses answered as the ARM does |
 | [rtl/rat_unit.sv](rtl/rat_unit.sv), [synth_rat.tcl](synth_rat.tcl) | R3 cost study: one rational propensity unit (Hill n ≤ 4, Michaelis–Menten), out of context |
 | [rtl/diffuse_unit.sv](rtl/diffuse_unit.sv), [tb/tb_diffuse.sv](tb/tb_diffuse.sv), [sim_diffuse.py](sim_diffuse.py), [synth_diffuse.tcl](synth_diffuse.tcl) | W6: the voxel-slot lane's diffusion unit ([docs/voxel_lane.md](../docs/voxel_lane.md)); XSIM bit-exact against stage1/ssa_model/diffuse.py (`python stage2/sim_diffuse.py [--S 4]`), out-of-context synthesis |
+| [rtl/voxel_lane.sv](rtl/voxel_lane.sv), [tb/tb_voxel.sv](tb/tb_voxel.sv), [sim_voxel.py](sim_voxel.py), [synth_voxel.tcl](synth_voxel.tcl) | W6: the voxel-slot lane = lane_a (timeline mode, bulk RESUME) + the diffusion unit + barriers; XSIM bit-exact against stage1/ssa_model/voxel.py (`python stage2/sim_voxel.py [--full] [--size 16 16]`), out-of-context synthesis |
 
 Run: `python stage2/sim.py MODEL.net T`. Synthesis: generate the package into a build directory, then
 `vivado -mode batch -source ../../synth_ooc.tcl -tclargs 5.0 impl` from there.

@@ -41,6 +41,39 @@ def pkg_text() -> str:
             "endpackage\n")
 
 
+def config_cmds(shape, leave: dict, split: dict) -> list[str]:
+    """Commands 0-4 (tb_diffuse.sv, tb_voxel.sv): neighbours by direction, leave and split maps, tables."""
+    import itertools
+    tabs, idx = [], {}
+    for key, t in list(leave.items()) + [(("s", r), t) for r, t in split.items()]:
+        idx[key] = len(tabs)
+        tabs.append(t)
+    assert len(tabs) <= 32
+    cmd = []
+    cells = [tuple(c) for c in itertools.product(*[range(n) for n in shape])]
+    index = {c: i for i, c in enumerate(cells)}
+    for v, c in enumerate(cells):                      # 6 x {valid, voxel}
+        w = 0
+        for d in range(6):
+            dim, sgn = d // 2, (-1 if d % 2 == 0 else 1)
+            if dim < len(shape):
+                qq = list(c)
+                qq[dim] += sgn
+                if 0 <= qq[dim] < shape[dim]:
+                    w |= (64 | index[tuple(qq)]) << (7 * d)
+        cmd.append(f"0 {v:x} {w:x}")
+    for (i, m), t in leave.items():
+        cmd.append(f"1 {i * 16 + m:x} {idx[(i, m)]:x}")
+    for r in range(2, 7):
+        cmd.append(f"2 {r:x} {idx[('s', r)]:x}")
+    for k, t in enumerate(tabs):
+        cmd.append(f"3 {k:x} {(t['n_norm'] << 65) | (t['v_fix'] << 33) | t['p_fix']:x}")
+        for c in range(16):
+            for col, (thr, al) in enumerate(t["rows"][c]):
+                cmd.append(f"4 {(k << 9) | (c << 5) | col:x} {(thr << 5) | al:x}")
+    return cmd
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--case", default=None)
@@ -70,39 +103,16 @@ def main() -> int:
         h = kdt / max(hop) / 2
         q = [1 - math.exp(-k * h) if k else 0.0 for k in hop]
         leave, split = D.leave_tables(q, [len(b) for b in nbr]), D.split_tables()
-        tabs, idx = [], {}
-        for key, t in list(leave.items()) + [(("s", r), t) for r, t in split.items()]:
-            idx[key] = len(tabs)
-            tabs.append(t)
-        assert len(tabs) <= 32
         seeds = [(rnd.getrandbits(64), rnd.getrandbits(64)) for _ in range(V * NS)]
-        cmd = []
-        # neighbours by direction: 6 x {valid, voxel}
-        cells = [tuple(c) for c in __import__("itertools").product(*[range(n) for n in shape])]
-        index = {c: i for i, c in enumerate(cells)}
-        for v, c in enumerate(cells):
-            w = 0
-            for d in range(6):
-                dim, sgn = d // 2, (-1 if d % 2 == 0 else 1)
-                if dim < len(shape):
-                    qq = list(c)
-                    qq[dim] += sgn
-                    if 0 <= qq[dim] < shape[dim]:
-                        w |= (64 | index[tuple(qq)]) << (7 * d)
-            cmd.append(f"0 {v:x} {w:x}")
-        for (i, m), t in leave.items():
-            cmd.append(f"1 {i * 16 + m:x} {idx[(i, m)]:x}")
-        for r in range(2, 7):
-            cmd.append(f"2 {r:x} {idx[('s', r)]:x}")
-        for k, t in enumerate(tabs):
-            cmd.append(f"3 {k:x} {(t['n_norm'] << 65) | (t['v_fix'] << 33) | t['p_fix']:x}")
-            for c in range(16):
-                for col, (thr, al) in enumerate(t["rows"][c]):
-                    cmd.append(f"4 {(k << 9) | (c << 5) | col:x} {(thr << 5) | al:x}")
+        cmd = config_cmds(shape, leave, split)
         for v in range(V):
             cmd.append(f"5 {v:x} {sum(x[v][i] << (CB * i) for i in range(NS)):x}")
-        for j, (s0, s1) in enumerate(seeds):
-            cmd.append(f"6 {j:x} {(s1 << 64) | s0:x}")
+        hs = [i for i in range(NS) if hop[i]]                 # jobs j = v H + rank: only species that hop
+        H = len(hs)
+        for v in range(V):
+            for r, i in enumerate(hs):
+                s0, s1 = seeds[v * NS + i]
+                cmd.append(f"6 {v * H + r:x} {(s1 << 64) | s0:x}")
         cmd.append(f"7 0 {sum(1 << i for i in range(NS) if hop[i]):x}")
         # specification
         rngs = [[D.Rng(*seeds[v * NS + i]) for i in range(NS)] for v in range(V)]
@@ -124,10 +134,10 @@ def main() -> int:
         run([tool("xsim"), f"tb_{name}", "--runall"], build)
         lines = out.read_text().split("\n")
         hx = {int(l.split()[1]): int(l.split()[2], 16) for l in lines if l.startswith("x ")}
-        hr = {int(l.split()[1]): int(l.split()[2], 16) for l in lines if l.startswith("r ")}
+        hr = {int(l.split()[1]): int(l.split()[2], 16) for l in lines if l.startswith("r ") and "x" not in l.split()[2]}
         steps_l = [l for l in lines if l.startswith("step")]
         ok_x = all(hx[v] == sum(x[v][i] << (CB * i) for i in range(NS)) for v in range(V))
-        ok_r = all(hr[v * NS + i] == ((rngs[v][i].s1 << 64) | rngs[v][i].s0) for v in range(V) for i in range(NS))
+        ok_r = all(hr[v * H + r] == ((rngs[v][i].s1 << 64) | rngs[v][i].s0) for v in range(V) for r, i in enumerate(hs))
         dr = [int(l.split()[5]) for l in steps_l]
         nr = [int(l.split()[7]) for l in steps_l]
         ok_d = dr == [c.get("alias", 0) + c.get("normal", 0) for c in cnt_runs] and nr == [c.get("normal", 0) for c in cnt_runs]

@@ -30,7 +30,7 @@ module tb_lane_a;
                 .all_done,
                 .tl_mode(1'b0), .cfg_g0(64'd0), .cfg_dg(64'd0), .cfg_gn(16'd0), .cfg_wrap0(9'd0),
                 .ct_we, .ct_wa(9'd0), .ct_j, .ct_d, .dt_we(1'b0), .dt_wa(9'd0), .dt_d(66'd0),
-                .rs_req(1'b0), .rs_slot(6'd0), .rs_ld(1'b0), .rs_x('0), .rs_busy(), .rec_kind(), .rec_k(), .rd_paused());
+                .rs_req(1'b0), .rs_slot(6'd0), .rs_ld(1'b0), .rs_x('0), .rs_busy(), .ra_set(1'b0), .ra_x('0), .ra_slot(), .ra_busy(), .rec_kind(), .rec_k(), .rd_paused());
 
     initial begin
         string init_f, out_f;

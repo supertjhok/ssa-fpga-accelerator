@@ -250,7 +250,15 @@ checked by a build.
        [stage2/rtl/diffuse_unit.sv](../stage2/rtl/diffuse_unit.sv) is XSIM bit-exact against it on 5 lattices at
        S = 2, 4 and 8. Out of context at S = 4: 200 MHz, 14.1 k LUTs, 84 BRAM tiles (alias tables, one copy per
        sampler; halvable), 40 DSPs. With the cycle model calibrated to XSIM: 1.43 ms (10³) and 2.98 ms (10⁵) per
-       trajectory per lane. Next: join it to lane_a's timeline mode, then an image.
+       trajectory per lane.
+     - **Joined to lane_a (W6, 2026-12-18; voxel_lane.md §4).** stage2/rtl/voxel_lane.sv:
+       - timeline pauses at every step boundary feed the unit;
+       - all slots paused → 1 or 2 half steps → a bulk RESUME, with no ARM in the loop.
+       XSIM bit-exact against stage1/ssa_model/voxel.py, including the full harness. **1.17 ms (10³) and
+       2.49 ms (10⁵) per trajectory per lane** at 200 MHz with 256 steps. At the GPU harness's 320 steps
+       that is 1.46 and 3.11 ms, so 4 lanes tie split_gpu (0.39 / 0.74 ms). 200 MHz out of context, with
+       36.3 k LUTs and 73.5 BRAM tiles per voxel lane (lane_a 16 × 16 × 64 slots), so 4 lanes take about
+       66 % of the LUTs. Next: register bus, image, board.
 8. **Design B (RSSA/SRSSA) lane.** Already planned (design_space.md §4; study recommendation 2), with its slow path on
    the ARM. It runs exact lattice ensembles too: a lattice is a large CME, and RSSA needs only 0.002 bound updates per
    hop at high copy numbers. *Next step unchanged:* a bit-accurate C model including the counts-port schedule.

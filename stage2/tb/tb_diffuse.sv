@@ -28,7 +28,7 @@ module tb_diffuse #(parameter int NV = 64, NS = 3, S = 4, C = 32, NT = 32, param
         .sm_we(sm_we), .sm_wa(sm_wa), .sm_wd(sm_wd), .tp_we(tp_we), .tp_wa(tp_wa), .tp_wd(tp_wd),
         .ta_we(ta_we), .ta_wa(ta_wa), .ta_wd(ta_wd), .xl_we(xl_we), .xl_wa(xl_wa), .xl_wd(xl_wd),
         .x_ra(x_ra), .x_rd(x_rd), .rl_we(rl_we), .rl_wa(rl_wa), .rl_wd(rl_wd), .r_ra(r_ra), .r_rd(r_rd),
-        .cycles(cycles), .draws(draws), .normals(normals));
+        .cycles(cycles), .draws(draws), .normals(normals), .hop_err());
     integer fd, fo, op, k;
     initial begin #20ms; $fatal(1, "timeout: the half step never finished"); end
     logic [255:0] a, d;

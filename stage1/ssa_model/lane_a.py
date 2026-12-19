@@ -360,12 +360,31 @@ def simulate_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, stream: Str
     depend on when the ARM resumes it). `stream` is left where the slot's next trajectory starts,
     `dstream` where its next division draws."""
     from .arm_w5 import apply_actions
+    cmax = (1 << cfg.count_bits) - 1
+    gen = tl_slot(model, cfg, tl, stream, T_end, list(model.x0))
+    rec = next(gen)
+    while True:
+        out.append(rec)
+        if rec.kind == FINAL:
+            gen.close()
+            return
+        if rec.kind == PAUSE:
+            x = list(rec.x)
+            apply_actions(tl.actions.get(rec.k, []), x, dstream, cmax)
+            rec = gen.send(x)
+        else:
+            rec = next(gen)
+
+
+def tl_slot(model: CompiledModel, cfg: LaneConfig, tl: Timeline, stream: Stream, T_end: float, x: list[int]):
+    """One slot in timeline mode as a generator of its records. After a PAUSE record the caller sends
+    the counts the slot resumes with (the RESUME's load); after GRID it calls next(); FINAL ends it."""
     Ft = cfg.Ft if cfg.Ft is not None else 62 - max(1, math.ceil(math.log2(T_end + 1)))
     T_int = int(round(T_end * (1 << Ft)))
     W, FL, FR = cfg.W, cfg.neglog.F, cfg.recip.F
     M = len(model.C)
     cmax = (1 << cfg.count_bits) - 1
-    x = list(model.x0)
+    x = list(x)
     t = 0
     st = TrajStats()
     g, k = (tl.G0 if tl.GN > 0 else NEVER), 0
@@ -410,17 +429,16 @@ def simulate_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, stream: Str
             _finish(stream, s_att)
             t = stop
             if kind == K_GRID:
-                out.append(Record(GRID, k, tuple(x), t, _stats_tuple(st), absorbed))
+                yield Record(GRID, k, tuple(x), t, _stats_tuple(st), absorbed)
                 k += 1
                 g = NEVER if k >= tl.GN else sat_add(g, tl.DG)
             elif kind == K_WIN:
                 if tl.pause[w]:
-                    out.append(Record(PAUSE, w, tuple(x), t, _stats_tuple(st), absorbed))
-                    apply_actions(tl.actions.get(w, []), x, dstream, cmax)
+                    x = list((yield Record(PAUSE, w, tuple(x), t, _stats_tuple(st), absorbed)))
                 w = tl.WRAP0 if tl.wrap[w] else w + 1
                 nb = sat_add(nb, tl.D[w])
             else:
-                out.append(Record(FINAL, k, tuple(x), t, _stats_tuple(st), absorbed))
+                yield Record(FINAL, k, tuple(x), t, _stats_tuple(st), absorbed)
                 return
             continue
         if tau == 0:

@@ -1,7 +1,8 @@
 // Diffusion unit of the voxel-slot lane (docs/voxel_lane.md): one Strang half step of operator-split RDME
 // on NV voxels x NS species, bit-exact with stage1/ssa_model/diffuse.py `half_step`.
 //
-// Jobs j = v*NS + i belong to sampler j mod S (S a power of two). Each sampler runs its jobs through C
+// Only species that hop have jobs: with H of them and rank r of species i among them (hs[r] = i), job
+// j = v*H + r belongs to sampler j mod S (S a power of two). Each sampler runs its jobs through C
 // contexts that issue round-robin, one operation per cycle into one pipeline of fixed latency:
 //   LOAD    start a job: its count, neighbours and RNG state come in, nothing is drawn;
 //   ALIAS   one chunk draw: Bin(c, p) for c <= 16 by a 32-column alias table;
@@ -10,7 +11,8 @@
 // along: leavers, then the splits among the neighbours in direction order; at the end of a job it writes
 // the job's six directional flows (one write per flow bank) and its RNG state. A context's result is
 // back before its next turn (RET < C), so there are no hazards.
-// Merge: x'[v][i] = x[v][i] - sum_d out_d[v][i] + sum_d out_{opp d}[nb_d(v)][i], one (v, i) per cycle.
+// Merge: x'[v][i] = x[v][i] - sum_d out_d[v][i] + sum_d out_{opp d}[nb_d(v)][i] for the hopping species,
+// min(NS, S) of them per cycle; the others are copied.
 //
 // Memories are written through registered we/wa/wd signals only (the Vivado write-every-cycle trap,
 // stage2/check_ram_we.tcl).
@@ -19,18 +21,21 @@
 module dsampler
     import diffuse_pkg::*;
 #(
-    parameter int NV = 64, NS = 3, CB = 17, S = 4, SI = 0, C = 32, NT = 32
+    parameter int NV = 64, NS = 3, CB = 17, S = 4, SI = 0, C = 32, NT = 32, HM = NS
 ) (
     input  wire               clk,
     input  wire               go,              // pulse: start the draw phase (job pointer to 0)
     output logic              idle,            // no job left, every context idle, pipeline empty
     // shared configuration (broadcast writes)
-    input  wire  [NS-1:0]     cfg_hop,
+    input  wire  [4:0]        cfg_nh,          // H: species that hop
+    input  wire  [4*NS-1:0]   cfg_hs,          // hs[r]: the species of rank r (r < H)
     input  wire               nb_we, input wire [5:0] nb_wa, input wire [41:0] nb_wd,   // 6 x {valid, voxel}
     input  wire               lm_we, input wire [7:0] lm_wa, input wire [6:0] lm_wd,    // leave map [i*16+m]
     input  wire               sm_we, input wire [2:0] sm_wa, input wire [6:0] sm_wd,    // split map [r]
     input  wire               tp_we, input wire [6:0] tp_wa, input wire [82:0] tp_wd,   // {nn 18, v 32, p 33}
-    input  wire               ta_we, input wire [$clog2(NT)+8:0] ta_wa, input wire [32:0] ta_wd,
+    // alias tables (in diffuse_unit, one block RAM per sampler pair): address out, registered entry back
+    output logic [$clog2(NT)+8:0] tb_ra,
+    input  wire  [32:0]       tb_rd,
     // counts (x replica, broadcast writes)
     input  wire               x_we, input wire [5:0] x_wa, input wire [NS*CB-1:0] x_wd,
     // RNG states of this sampler's jobs (local index), load and readback
@@ -45,7 +50,7 @@ module dsampler
     output logic [31:0]       n_normal
 );
     import ssa_fn::*;
-    localparam int NJ  = NV * NS;
+    localparam int NJ  = NV * HM;                          // HM: at most this many species hop
     localparam int JD  = (NJ + S - 1) / S;                 // jobs of this sampler (upper bound)
     localparam int TW  = $clog2(NT);
     localparam int LN  = 18;                               // normal path latency (stage after issue I2)
@@ -68,6 +73,7 @@ module dsampler
         logic [CB-1:0]    left;       // items not yet drawn (chunked BIN)
         logic [CB-1:0]    acc;        // partial sum (chunked BIN)
         logic [CB-1:0]    rem;        // leavers not yet assigned
+        logic [CB-1:0]    ra;         // rem - acc (a split BIN): its end needs one subtraction, not two
         logic [6:0]       t;          // table of the BIN in progress
         logic [6*CB-1:0]  fl;         // flows by direction
         logic [127:0]     rng;
@@ -79,7 +85,6 @@ module dsampler
     logic [6:0]   lmap [256];
     logic [6:0]   smap [8];
     logic [82:0]  tpar [NT];
-    (* ram_style = "block" *) logic [32:0] tab [NT * 512];
     logic [NS*CB-1:0] xr [NV];
     logic [127:0] rmem [JD];
     always_ff @(posedge clk) begin
@@ -87,7 +92,6 @@ module dsampler
         if (lm_we) lmap[lm_wa] <= lm_wd;
         if (sm_we) smap[sm_wa] <= sm_wd;
         if (tp_we) tpar[tp_wa[TW-1:0]] <= tp_wd;
-        if (ta_we) tab[ta_wa] <= ta_wd;
         if (x_we) xr[x_wa] <= x_wd;
     end
     // RNG memory: one write port (configuration or job end, never at once: configuration only while idle)
@@ -111,18 +115,25 @@ module dsampler
     // ---- I0: read the context; take a job if it is idle ----------------------------------------
     ctx_t        c0;
     assign c0 = cmem[cc];
-    // the next job j = jp S + SI as (voxel, species) counters, advanced by S per job (no division on the
-    // path from the job pointer to the count read)
+    // the next job j = jp S + SI as (voxel, rank) counters, advanced by S per job (no division on the
+    // path from the job pointer to the count read), and the rank's species
     logic        jl_r = 1'b0;                              // a job is left
     logic [6:0]  jv;                                       // 7 bits: it reaches NV = 64 at the end
-    logic [3:0]  ji;
+    logic [4:0]  jr;                                       // rank
+    logic [3:0]  ji;                                       // species hs[jr]
     wire         jobs_left = running && jl_r;
-    logic [6:0]  jv_n;
-    logic [4:0]  ji_n;
+    logic [6:0]  jv_n, jv_0;
+    logic [4:0]  jr_n, jr_0;
     always_comb begin
-        jv_n = jv; ji_n = 5'(ji) + 5'(S);
-        for (int q = 0; q < S; q++) if (ji_n >= 5'(NS)) begin ji_n = ji_n - 5'(NS); jv_n = jv_n + 7'd1; end
+        jv_n = jv; jr_n = jr + 5'(S);
+        for (int q = 0; q < S; q++) if (jr_n >= cfg_nh) begin jr_n = jr_n - cfg_nh; jv_n = jv_n + 7'd1; end
+        jv_0 = '0; jr_0 = 5'(SI);
+        for (int q = 0; q < S; q++) if (jr_0 >= cfg_nh) begin jr_0 = jr_0 - cfg_nh; jv_0 = jv_0 + 7'd1; end
     end
+    function automatic logic [3:0] hs_of(input logic [4*NS-1:0] hs, input logic [4:0] r);
+        hs_of = '0;
+        for (int q = 0; q < NS; q++) if (r == 5'(q)) hs_of = hs[q * 4 +: 4];
+    endfunction
     logic [1:0]  op1 = 2'd0;
     ctx_t        k1;                                       // context (or the loaded job, for LOAD)
     logic [4:0]  cid1;
@@ -147,12 +158,12 @@ module dsampler
     always_ff @(posedge clk) begin
         if (go) begin
             running <= 1'b1; jp <= '0; cc <= '0;
-            jv <= 7'(SI / NS); ji <= 4'(SI % NS); jl_r <= (SI < NJ);
+            jv <= jv_0; jr <= jr_0; ji <= hs_of(cfg_hs, jr_0); jl_r <= (cfg_nh != 0) && (int'(jv_0) < NV);
         end else if (running) begin
             cc <= (cc == 5'(C - 1)) ? 5'd0 : cc + 5'd1;
             if (!c0.busy && jobs_left) begin
                 jp <= jp + 11'd1;
-                jv <= jv_n; ji <= 4'(ji_n);
+                jv <= jv_n; jr <= jr_n; ji <= hs_of(cfg_hs, jr_n);
                 jl_r <= (int'(jv_n) < NV);
             end
             if (!jobs_left && idle) running <= 1'b0;
@@ -205,6 +216,33 @@ module dsampler
     end
     assign op_r = op_sr[LN];
     dly #(.W(CW),  .N(LN + 1)) d_k   (.clk(clk), .d(k2),    .q(k_r));
+    function automatic logic [2:0] first_dir(input logic [5:0] nbv, input logic [2:0] after, input logic any);
+        first_dir = 3'd7;
+        for (int d = 5; d >= 0; d--) if (nbv[d] && (!any || 3'(d) > after)) first_dir = 3'(d);
+    endfunction
+    // what the return stage needs from the context alone, computed here and delayed with it: neighbour
+    // count, the first and the next split direction, the next split index, whether that split is the
+    // last, and the tables (leave table at LOAD, split tables)
+    typedef struct packed {
+        logic [2:0] mc;          // neighbours
+        logic [2:0] dc0, dcn;    // first split direction; the one after dc
+        logic [2:0] un;          // u + 1
+        logic       last0, lastn;// the first / the next split is the last (its share is the remainder)
+        logic [6:0] lt, t0, tn;  // leave table (LOAD); split tables for the first / the next split
+    } pre_t;
+    pre_t pre2, pre_r;
+    always_comb begin
+        pre2.mc = 3'($countones(k2.nbv));
+        pre2.dc0 = first_dir(k2.nbv, 3'd0, 1'b0);
+        pre2.dcn = first_dir(k2.nbv, k2.dc, 1'b1);
+        pre2.un = k2.u + 3'd1;
+        pre2.last0 = (pre2.mc == 3'd1);
+        pre2.lastn = (pre2.mc - pre2.un == 3'd1);
+        pre2.lt = lmap[{k2.i, 1'b0, pre2.mc}];
+        pre2.t0 = smap[pre2.mc];
+        pre2.tn = smap[pre2.mc - pre2.un];
+    end
+    dly #(.W($bits(pre_t)), .N(LN + 1)) d_pre (.clk(clk), .d(pre2), .q(pre_r));
     dly #(.W(5),   .N(LN + 1)) d_cid (.clk(clk), .d(cid2),  .q(cid_r));
     dly #(.W(5),   .N(LN + 1)) d_row (.clk(clk), .d(row2),  .q(row_r));
     dly #(.W(CB),  .N(LN + 1)) d_n   (.clk(clk), .d(n2),    .q(n_r));
@@ -219,15 +257,14 @@ module dsampler
         nd3 <= k2.nd; p3 <= p2; vf3 <= vf2; t3 <= k2.t; row3 <= row2;
     end
 
-    // ---- alias path: a3 address -> a5 entry -> result at a6, delayed to LN ---------------------
+    // ---- alias path: a3 address -> a5 entry (the shared RAM's read register is a4) -> result at a6 --
     logic [32:0] ent5;
-    logic [32:0] ent4;
     logic [4:0]  col4, col5;
     logic [26:0] f4, f5;
+    assign tb_ra = {t3[TW-1:0], 4'(row3 - 5'd1), u3[31:27]};
     always_ff @(posedge clk) begin
-        ent4 <= tab[{t3[TW-1:0], 4'(row3 - 5'd1), u3[31:27]}];
         col4 <= u3[31:27]; f4 <= u3[26:0];
-        ent5 <= ent4; col5 <= col4; f5 <= f4;
+        ent5 <= tb_rd; col5 <= col4; f5 <= f4;
     end
     wire [4:0] ka5 = ({1'b0, f5} < ent5[32:5]) ? col5 : ent5[4:0];
     logic [4:0] ka_r;
@@ -334,36 +371,32 @@ module dsampler
     // at LN after I2 the normal result is kn18 (I2 + 18 = return stage input)
 
     // ---- return stage --------------------------------------------------------------------------
-    function automatic logic [2:0] first_dir(input logic [5:0] nbv, input logic [2:0] after, input logic any);
-        first_dir = 3'd7;
-        for (int d = 5; d >= 0; d--) if (nbv[d] && (!any || 3'(d) > after)) first_dir = 3'(d);
-    endfunction
     ctx_t        nx;
     logic        jend;
     logic [CB-1:0] K;
     logic        bin_done;
-    logic        hop_i;
     always_comb begin
         nx = k_r;
         jend = 1'b0;
         bin_done = 1'b0;
         K = '0;
-        hop_i = cfg_hop[k_r.i];
         case (op_r)
             OP_LOAD: begin
                 nx.busy = 1'b1;
-                nx.m = 3'($countones(k_r.nbv));
-                if (!hop_i || n_r == 0 || $countones(k_r.nbv) == 0) begin
+                nx.m = pre_r.mc;
+                if (n_r == 0 || pre_r.mc == 0) begin
                     jend = 1'b1;
                 end else begin
                     nx.split = 1'b0; nx.nd = n_r; nx.left = n_r; nx.acc = '0;
-                    nx.t = lmap[{k_r.i, 1'b0, 3'($countones(k_r.nbv))}];
+                    nx.t = pre_r.lt;
                 end
             end
             OP_ALIAS: begin
                 nx.rng = rnew_r;
                 if (k_r.left == CB'(row_r)) begin bin_done = 1'b1; K = k_r.acc + CB'(ka_r); end
-                else begin nx.acc = k_r.acc + CB'(ka_r); nx.left = k_r.left - CB'(row_r); end
+                else begin
+                    nx.acc = k_r.acc + CB'(ka_r); nx.left = k_r.left - CB'(row_r); nx.ra = k_r.ra - CB'(ka_r);
+                end
             end
             OP_NORM: begin
                 nx.rng = rnew_r;
@@ -374,24 +407,26 @@ module dsampler
         if (bin_done) begin
             logic [CB-1:0] rem;
             logic [2:0]    u, dc;
-            logic          go_split;
+            logic [6:0]    tt;
+            logic          go_split, last;
             go_split = 1'b0;
-            rem = '0; u = '0; dc = '0;
+            rem = '0; u = '0; dc = '0; tt = '0; last = 1'b0;
             if (!k_r.split) begin
                 if (K == 0) jend = 1'b1;
-                else begin rem = K; u = 3'd0; dc = first_dir(k_r.nbv, 3'd0, 1'b0); go_split = 1'b1; end
+                else begin rem = K; u = 3'd0; dc = pre_r.dc0; last = pre_r.last0; tt = pre_r.t0; go_split = 1'b1; end
             end else begin
                 nx.fl[k_r.dc * CB +: CB] = K;
-                rem = k_r.rem - K; u = k_r.u + 3'd1; dc = first_dir(k_r.nbv, k_r.dc, 1'b1); go_split = 1'b1;
+                rem = (op_r == OP_ALIAS) ? k_r.ra - CB'(ka_r) : k_r.rem - K;   // = rem - K either way
+                u = pre_r.un; dc = pre_r.dcn; last = pre_r.lastn; tt = pre_r.tn; go_split = 1'b1;
             end
             if (go_split) begin
-                if (k_r.m - u == 3'd1) begin
+                if (last) begin
                     nx.fl[dc * CB +: CB] = rem; jend = 1'b1;
                 end else if (rem == 0) begin
                     jend = 1'b1;
                 end else begin
-                    nx.split = 1'b1; nx.nd = rem; nx.left = rem; nx.acc = '0; nx.rem = rem; nx.u = u; nx.dc = dc;
-                    nx.t = smap[k_r.m - u];
+                    nx.split = 1'b1; nx.nd = rem; nx.left = rem; nx.acc = '0; nx.rem = rem; nx.ra = rem; nx.u = u; nx.dc = dc;
+                    nx.t = tt;
                 end
             end
         end
@@ -434,7 +469,8 @@ endmodule
 module diffuse_unit
     import diffuse_pkg::*;
 #(
-    parameter int NV = 64, NS = 3, CB = 17, S = 4, C = 24, NT = 32
+    parameter int NV = 64, NS = 3, CB = 17, S = 4, C = 24, NT = 32,
+    parameter int HM = NS                                // the most species that may hop (sizes the job memories)
 ) (
     input  wire               clk,
     input  wire               start,           // pulse: one half step
@@ -452,11 +488,11 @@ module diffuse_unit
     input  wire  [10:0]       r_ra,  output logic [127:0] r_rd,
     output logic [31:0]       cycles,          // of the last half step
     output logic [31:0]       draws,
-    output logic [31:0]       normals
+    output logic [31:0]       normals,
+    output logic              hop_err          // more species hop than HM: the unit must not be started
 );
     localparam int SB = $clog2(S);
-    localparam int NJ = NV * NS;
-    localparam int P  = (NS < S) ? NS : S;               // species merged per cycle
+    localparam int P  = (HM < S) ? HM : S;               // species merged per cycle
     if ((1 << SB) != S) begin : g_chk_s
         $error("S must be a power of two");
     end
@@ -469,6 +505,15 @@ module diffuse_unit
     assign x_rd = xm[x_ra];
     logic [41:0] nbt [NV];
     always_ff @(posedge clk) if (nb_we) nbt[nb_wa] <= nb_wd;
+    // the hopping species in rank order (from the static hop mask, registered)
+    logic [4:0]      hn = '0;
+    logic [4*NS-1:0] hs = '0;
+    always_ff @(posedge clk) begin
+        automatic logic [4:0] c = '0;
+        for (int i = 0; i < NS; i++) if (cfg_hop[i]) begin hs[int'(c) * 4 +: 4] <= 4'(i); c = c + 5'd1; end
+        hn <= c;
+    end
+    assign hop_err = (hn > 5'(HM));
 
     // phases
     typedef enum logic [2:0] {IDLE, CLR, DRAW, MERGE, FIN} ph_t;
@@ -477,7 +522,7 @@ module diffuse_unit
     logic        go;
     logic [5:0]  clr;
     logic [5:0]  mv;                                  // merge voxel
-    logic [3:0]  mi;                                  // merge species
+    logic [4:0]  mi;                                  // merge rank
     logic        mrun;
     logic [3:0]  mdrain;
 
@@ -488,12 +533,32 @@ module diffuse_unit
     logic [6*CB-1:0]  fb_rd [S];
     logic [127:0]     rr_rd [S];
     logic [31:0]      nd_s [S], nn_s [S];
+    // alias tables: one block RAM per sampler pair; port A takes the configuration writes (only while idle)
+    // and sampler 2k's reads, port B sampler 2k+1's reads
+    localparam int TW = $clog2(NT);
+    logic [TW+8:0] tb_ra [S];
+    logic [32:0]   tb_rd [S];
+    for (genvar k = 0; k < S / 2; k++) begin : g_tab
+        (* ram_style = "block" *) logic [32:0] tab [NT * 512];
+        wire  [TW+8:0] aa = ta_we ? ta_wa : tb_ra[2 * k];
+        logic [32:0]   ra, rb;
+        always_ff @(posedge clk) begin
+            if (ta_we) tab[aa] <= ta_wd;
+            ra <= tab[aa];
+        end
+        always_ff @(posedge clk) rb <= tab[tb_ra[2 * k + 1]];
+        assign tb_rd[2 * k] = ra;
+        assign tb_rd[2 * k + 1] = rb;
+    end
+    if (S < 2) begin : g_chk_s2
+        $error("S must be at least 2 (samplers share alias-table RAMs in pairs)");
+    end
     for (genvar s = 0; s < S; s++) begin : g_s
-        dsampler #(.NV(NV), .NS(NS), .CB(CB), .S(S), .SI(s), .C(C), .NT(NT)) u_s (
-            .clk(clk), .go(go), .idle(sidle[s]), .cfg_hop(cfg_hop),
+        dsampler #(.NV(NV), .NS(NS), .CB(CB), .S(S), .SI(s), .C(C), .NT(NT), .HM(HM)) u_s (
+            .clk(clk), .go(go), .idle(sidle[s]), .cfg_nh(hn), .cfg_hs(hs),
             .nb_we(nb_we), .nb_wa(nb_wa), .nb_wd(nb_wd), .lm_we(lm_we), .lm_wa(lm_wa), .lm_wd(lm_wd),
             .sm_we(sm_we), .sm_wa(sm_wa), .sm_wd(sm_wd), .tp_we(tp_we), .tp_wa(tp_wa), .tp_wd(tp_wd),
-            .ta_we(ta_we), .ta_wa(ta_wa), .ta_wd(ta_wd),
+            .tb_ra(tb_ra[s]), .tb_rd(tb_rd[s]),
             .x_we(x_we), .x_wa(x_wa), .x_wd(x_wd),
             .r_we(rl_we && (rl_wa[SB-1:0] == SB'(s))), .r_wa(10'(rl_wa >> SB)), .r_wd(rl_wd),
             .r_ra(10'(r_ra >> SB)), .r_rd(rr_rd[s]),
@@ -502,21 +567,35 @@ module diffuse_unit
     end
     assign r_rd = rr_rd[r_ra[SB-1:0]];
 
-    // ---- merge pipeline: M0 addresses, M1 reads, M2 sums and the new counts -----------------------
-    // P = min(NS, S) species per cycle: the jobs v NS + i of one group differ by less than S, so they sit in
-    // different samplers, and so do their neighbours' jobs w NS + i: no two lanes read the same bank.
-    // M0: own job j_p = v NS + i_p and, per direction d, the neighbour's job nb_d(v) NS + i_p
-    wire [41:0] nb0 = nbt[mv];
+    // ---- merge pipeline: MA table read, MB job bases, M0 addresses, M1 reads, M2 sums and new counts --
+    // In rank space: lanes p = 0..P-1 take ranks r = mi + p < H, P = min(NS, S) per cycle. Their jobs
+    // v H + r differ by less than S, so they sit in different samplers, and so do their neighbours' jobs
+    // w H + r: no two lanes read the same bank. Species that do not hop are copied.
+    logic        va, vb;
+    logic [5:0]  mva, mvb;
+    logic [4:0]  mia, mib;
+    logic [41:0] nba;
+    logic [10:0] mba, mbb;                            // v H
+    logic [10:0] nbh [6];                             // nb_d(v) H
+    logic [5:0]  nvb;
+    logic [10:0] mbase;                               // mv H, kept by the controller
+    always_ff @(posedge clk) begin
+        va <= mrun; mva <= mv; mia <= mi; nba <= nbt[mv]; mba <= mbase;
+        vb <= va; mvb <= mva; mib <= mia; mbb <= mba;
+        for (int d = 0; d < 6; d++) begin
+            nbh[d] <= 11'(nba[d * 7 +: 6]) * 11'(hn);
+            nvb[d] <= nba[d * 7 + 6];
+        end
+    end
+    // M0
     logic [10:0] j0 [P];
     logic [10:0] jn0 [P][6];
     logic [P-1:0] lv0;
-    logic [5:0]  nv0;
     always_comb begin
-        for (int d = 0; d < 6; d++) nv0[d] = nb0[d * 7 + 6];
         for (int p = 0; p < P; p++) begin
-            lv0[p] = (int'(mi) + p < NS);
-            j0[p] = 11'(mv) * 11'(NS) + 11'(mi) + 11'(p);
-            for (int d = 0; d < 6; d++) jn0[p][d] = 11'(nb0[d * 7 +: 6]) * 11'(NS) + 11'(mi) + 11'(p);
+            lv0[p] = (5'(mib) + 5'(p) < hn);
+            j0[p] = mbb + 11'(mib) + 11'(p);
+            for (int d = 0; d < 6; d++) jn0[p][d] = nbh[d] + 11'(mib) + 11'(p);
         end
     end
     // bank addresses: sampler s serves the lane whose job is in s (port A), and for direction bank e the lane
@@ -536,47 +615,72 @@ module diffuse_unit
     logic [NS*CB-1:0] xw1;
     logic          v1, last1;
     logic [5:0]    mv1;
-    logic [3:0]    mi1;
+    logic [4:0]    mi1;
     logic [P-1:0]  lv1;
-    wire  [NS*CB-1:0] xw0 = xm[mv];
+    logic [3:0]    sp1 [P];                           // the lanes' species
+    wire  [NS*CB-1:0] xw0 = xm[mvb];
     always_ff @(posedge clk) begin
-        v1 <= mrun; mv1 <= mv; mi1 <= mi; last1 <= (int'(mi) + P >= NS); lv1 <= lv0;
+        v1 <= vb; mv1 <= mvb; mi1 <= mib; last1 <= (5'(mib) + 5'(P) >= hn); lv1 <= lv0;
         xw1 <= xw0;
-        for (int p = 0; p < P; p++)
+        for (int p = 0; p < P; p++) begin
+            sp1[p] <= hs[(int'(mib) + p) % NS * 4 +: 4];
             for (int d = 0; d < 6; d++) begin
                 own1[p][d] <= fa_rd[j0[p][SB-1:0]][d * CB +: CB];
-                inn1[p][d] <= nv0[d] ? fb_rd[jn0[p][d][SB-1:0]][(d ^ 1) * CB +: CB] : '0;
+                inn1[p][d] <= nvb[d] ? fb_rd[jn0[p][d][SB-1:0]][(d ^ 1) * CB +: CB] : '0;
             end
+        end
     end
+    // M2: the sums, and each lane's old count (selected by species)
     logic [CB+2:0] out2 [P], in2 [P];
+    logic [CB-1:0] c2 [P];
     logic [NS*CB-1:0] xw2;
     logic          v2, last2;
     logic [5:0]    mv2;
-    logic [3:0]    mi2;
+    logic [4:0]    mi2;
     logic [P-1:0]  lv2;
+    logic [3:0]    sp2 [P];
     always_ff @(posedge clk) begin
         for (int p = 0; p < P; p++) begin
             out2[p] <= (CB+3)'(own1[p][0]) + own1[p][1] + own1[p][2] + own1[p][3] + own1[p][4] + own1[p][5];
             in2[p]  <= (CB+3)'(inn1[p][0]) + inn1[p][1] + inn1[p][2] + inn1[p][3] + inn1[p][4] + inn1[p][5];
+            c2[p]   <= xw1[int'(sp1[p]) % NS * CB +: CB];
+            sp2[p]  <= sp1[p];
         end
         xw2 <= xw1; v2 <= v1; last2 <= last1; mv2 <= mv1; mi2 <= mi1; lv2 <= lv1;
     end
+    // M3: the new counts
+    logic [CB-1:0] n3 [P];
+    logic [NS*CB-1:0] xw3;
+    logic          v3, last3;
+    logic [5:0]    mv3;
+    logic [4:0]    mi3;
+    logic [P-1:0]  lv3;
+    logic [3:0]    sp3 [P];
+    always_ff @(posedge clk) begin
+        for (int p = 0; p < P; p++) begin
+            n3[p]  <= CB'(c2[p] - out2[p] + in2[p]);
+            sp3[p] <= sp2[p];
+        end
+        xw3 <= xw2; v3 <= v2; last3 <= last2; mv3 <= mv2; mi3 <= mi2; lv3 <= lv2;
+    end
+    // the voxel's word: its old counts, each lane's species replaced (a decode per species field)
     logic [NS*CB-1:0] wacc;
     logic [NS*CB-1:0] wnext;
     always_comb begin
-        wnext = (mi2 == 0) ? xw2 : wacc;
-        for (int p = 0; p < P; p++)
-            if (lv2[p]) wnext[(int'(mi2) + p) * CB +: CB] = CB'(xw2[(int'(mi2) + p) * CB +: CB] - out2[p] + in2[p]);
+        wnext = (mi3 == 0) ? xw3 : wacc;
+        for (int i = 0; i < NS; i++)
+            for (int p = 0; p < P; p++)
+                if (lv3[p] && sp3[p] == 4'(i)) wnext[i * CB +: CB] = n3[p];
     end
     always_ff @(posedge clk) begin
-        if (v2) wacc <= wnext;
+        if (v3) wacc <= wnext;
     end
 
     // x writes: load port while idle, merge write-back per voxel (registered)
     always_ff @(posedge clk) begin
         x_we <= 1'b0;
         if (xl_we) begin x_we <= 1'b1; x_wa <= xl_wa; x_wd <= xl_wd; end
-        else if (v2 && last2) begin x_we <= 1'b1; x_wa <= mv2; x_wd <= wnext; end
+        else if (v3 && last3) begin x_we <= 1'b1; x_wa <= mv3; x_wd <= wnext; end
     end
 
     // ---- control --------------------------------------------------------------------------------
@@ -594,16 +698,16 @@ module diffuse_unit
             DRAW: begin
                 cycles <= cycles + 1;
                 clr <= (clr == 6'd63) ? clr : clr + 6'd1;
-                if (clr > 6'd4 && &sidle) begin ph <= MERGE; mv <= '0; mi <= '0; mrun <= 1'b1; end
+                if (clr > 6'd4 && &sidle) begin ph <= MERGE; mv <= '0; mi <= '0; mbase <= '0; mrun <= 1'b1; end
             end
             MERGE: begin
                 cycles <= cycles + 1;
                 if (mrun) begin
-                    if (int'(mi) + P >= NS) begin
+                    if (5'(mi) + 5'(P) >= hn) begin
                         mi <= '0;
-                        if (mv == 6'(NV - 1)) begin mrun <= 1'b0; mdrain <= 4'd4; end
-                        else mv <= mv + 6'd1;
-                    end else mi <= mi + 4'(P);
+                        if (mv == 6'(NV - 1)) begin mrun <= 1'b0; mdrain <= 4'd7; end
+                        else begin mv <= mv + 6'd1; mbase <= mbase + 11'(hn); end
+                    end else mi <= mi + 5'(P);
                 end else if (mdrain != 0) mdrain <= mdrain - 4'd1;
                 else begin ph <= FIN; end
             end

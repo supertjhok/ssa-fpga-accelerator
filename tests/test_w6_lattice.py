@@ -143,3 +143,37 @@ def test_diffusion_spec_c_copy_bit_exact(tmp_path, n0, shape, steps):
     out = r.stdout.split("\n")
     assert list(map(int, out[0].split())) == [c for row in x for c in row]
     assert [tuple(map(int, l.split())) for l in out[1:1 + 3 * V]] == [(g.s0, g.s1) for row in rngs for g in row]
+
+
+def test_voxel_lane_reference_conserves_and_ends_together():
+    """stage1/ssa_model/voxel.py (the voxel-slot lane's reference): every slot ends at T_end with a FINAL
+    record, A + C and B + C are conserved by reactions and diffusion, and the barrier count is checked."""
+    import math
+    import random
+    sys.path.insert(0, str(config.ROOT / "stage1"))
+    from ssa_model import diffuse as D
+    from ssa_model import voxel as VX
+    from ssa_model.lane_a import FINAL, CompiledModel, LaneConfig
+    rx = lambda r, p, c, n: bngnet.Reaction(reactants=r, products=p, c=c, k_bng=c, rate_expr=repr(c), name=n)
+    net = bngnet.Network(name="b", species=["A", "B", "C"], x0=[0, 0, 0],
+                         reactions=[rx({0: 1, 1: 1}, {2: 1}, 0.064, "on"), rx({2: 1}, {0: 1, 1: 1}, 1.0, "off")], params={})
+    m, cfg = CompiledModel.from_network(net, LaneConfig.Mc), LaneConfig(count_bits=17)
+    T, steps = 0.0625, 16
+    Ft = 62 - max(1, math.ceil(math.log2(T + 1)))
+    h_int = (1 << Ft) // 256
+    nbr = D.neighbours((4, 4, 4))
+    q = [1 - math.exp(-k / 512) for k in (16.0, 16.0, 8.0)]
+    leave, split = D.leave_tables(q, [len(b) for b in nbr]), D.split_tables()
+    rnd = random.Random(5)
+    x0 = [[1000 if v == 0 else 5, 300 + v, 40] for v in range(64)]
+    streams = [(rnd.getrandbits(64), rnd.getrandbits(64)) for _ in range(64)]
+    dr = [[D.Rng(rnd.getrandbits(64), rnd.getrandbits(64)) for _ in range(3)] for _ in range(64)]
+    recs = VX.simulate(m, cfg, VX.timeline(m, h_int), T, x0, streams, steps + 1, nbr, [True] * 3, leave, split, dr)
+    fin = [r[-1] for r in recs]
+    assert all(r.kind == FINAL and r.t == h_int * steps for r in fin)
+    tot = lambda xs, i: sum(x[i] for x in xs)
+    assert tot([f.x for f in fin], 0) + tot([f.x for f in fin], 2) == tot(x0, 0) + tot(x0, 2)
+    assert tot([f.x for f in fin], 1) + tot([f.x for f in fin], 2) == tot(x0, 1) + tot(x0, 2)
+    assert sum(f.stats[0] for f in fin) > 0
+    with pytest.raises(ValueError):          # T_end not reached by the barriers: a slot ends early
+        VX.simulate(m, cfg, VX.timeline(m, h_int), T, x0, streams, steps + 3, nbr, [True] * 3, leave, split, dr)

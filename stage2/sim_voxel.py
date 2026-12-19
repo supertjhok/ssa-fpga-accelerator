@@ -1,0 +1,153 @@
+"""XSIM check of the voxel-slot lane (stage2/rtl/voxel_lane.sv: lane_a + the diffusion unit + barriers)
+against stage1/ssa_model/voxel.py, bit for bit: every GRID and FINAL record of every slot (kind, index,
+time, counts, statistics, absorbed flag) and every diffusion job's RNG state at the end.
+
+    python stage2/sim_voxel.py [--case NAME] [--full] [--S 4] [--C 24]
+"""
+from __future__ import annotations
+
+import argparse
+import math
+import random
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "stage1"), str(ROOT / "stage2"), str(ROOT / "stage0")]
+import bngnet  # noqa: E402
+from gen_model import package  # noqa: E402
+from sim import run, tool  # noqa: E402
+from sim_diffuse import config_cmds, pkg_text  # noqa: E402
+from ssa_model import diffuse as D  # noqa: E402
+from ssa_model import voxel as VX  # noqa: E402
+from ssa_model.lane_a import FINAL, NEVER, CompiledModel, LaneConfig  # noqa: E402
+
+RTL = [ROOT / "stage2" / "rtl" / f for f in ("ssa_common.sv", "lane_a.sv", "diffuse_unit.sv", "voxel_lane.sv")]
+TB = ROOT / "stage2" / "tb" / "tb_voxel.sv"
+MMAX, NMAX, K = 4, 4, 64
+
+
+def rx(r, p, c, n):
+    return bngnet.Reaction(reactants=r, products=p, c=c, k_bng=c, rate_expr=repr(c), name=n)
+
+
+# name: shape, per-voxel x0 maker, (c_on, c_off) per voxel, hop rates, log2 h, steps, grid (dg in steps, n) or None
+CASES = {
+    "corner":  ((4, 4, 4), lambda v, r: [1000 if v == 0 else 5, 300 + v, 40], (0.064, 1.0), (16.0, 16.0, 8.0), -8, 16, None),
+    "bind1e3": ((4, 4, 4), lambda v, r: [16, 16, 0], (0.064, 1.0), (16.0, 16.0, 8.0), -8, 24, (4, 6)),
+    "bind1e5": ((4, 4, 4), lambda v, r: [1562, 1562, 300], (6.4e-4, 1.0), (16.0, 16.0, 8.0), -8, 8, None),
+    "line7":   ((7,), lambda v, r: [r.randrange(0, 900), 30, 5], (0.01, 0.5), (1.0, 0.0, 0.5), -5, 12, (3, 4)),
+    # the sizing harness (study/voxel_lane_check.py: 10^3 and 10^5 copies of A and B, k dt ~ 0.06, T = 1)
+    "full1e3": ((4, 4, 4), lambda v, r: [16, 16, 0], (0.064, 1.0), (16.0, 16.0, 8.0), -8, 256, None),
+    "full1e5": ((4, 4, 4), lambda v, r: [1562, 1562, 0], (6.4e-4, 1.0), (16.0, 16.0, 8.0), -8, 256, None),
+}
+QUICK = ("corner", "bind1e3", "bind1e5", "line7")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--case", default=None)
+    ap.add_argument("--S", type=int, default=4)
+    ap.add_argument("--C", type=int, default=24)
+    ap.add_argument("--full", action="store_true", help="also the two T = 1 harness cases")
+    ap.add_argument("--size", type=int, nargs=2, default=(MMAX, NMAX), metavar=("M", "N"),
+                    help="the configurable lane's reactions and species (default 4 4)")
+    a = ap.parse_args()
+    mmax, nmax = a.size
+    fails = 0
+    for name, (shape, mk, (con, coff), hop, lh, steps, grid) in CASES.items():
+        if (a.case and name != a.case) or (not a.case and not a.full and name not in QUICK):
+            continue
+        build = ROOT / "stage2" / "build" / "voxel" / f"{name}_{a.size[0]}x{a.size[1]}"
+        build.mkdir(parents=True, exist_ok=True)
+        rnd = random.Random(sum(map(ord, name)))
+        net = bngnet.Network(name=name, species=["A", "B", "C"], x0=[0, 0, 0],
+                             reactions=[rx({0: 1, 1: 1}, {2: 1}, con, "on"), rx({2: 1}, {0: 1, 1: 1}, coff, "off")],
+                             params={})
+        m = CompiledModel.from_network(net, LaneConfig.Mc)
+        cfg = LaneConfig(count_bits=17)
+        h = 2.0 ** lh
+        T = steps * h
+        Ft = 62 - max(1, math.ceil(math.log2(T + 1)))
+        h_int = int(h * (1 << Ft))
+        assert h_int * steps == int(round(T * (1 << Ft)))
+        G0, DG, GN = (h_int // 2, grid[0] * h_int, grid[1]) if grid else (NEVER, 0, 0)
+        tl = VX.timeline(m, h_int, G0, DG, GN)
+        nbar = steps + 1
+        nbr = D.neighbours(shape)
+        V = len(nbr)
+        q = [1 - math.exp(-k * h / 2) if k else 0.0 for k in hop]
+        leave, split = D.leave_tables(q, [len(b) for b in nbr]), D.split_tables()
+        x0 = [mk(v, rnd) for v in range(V)] + [[0, 0, 0] for _ in range(K - V)]
+        nbr_k = nbr + [[] for _ in range(K - V)]                 # slots beyond the lattice: no neighbours
+        streams = [(rnd.getrandbits(64), rnd.getrandbits(64)) for _ in range(K)]
+        dseeds = [[(rnd.getrandbits(64), rnd.getrandbits(64)) for i in range(NMAX)] for v in range(K)]
+        # the reference
+        t0 = time.time()
+        dr = [[D.Rng(*dseeds[v][i]) for i in range(3)] for v in range(K)]
+        recs = VX.simulate(m, cfg, tl, T, x0, streams, nbar, nbr_k, [k > 0 for k in hop], leave, split, dr)
+        t_py = time.time() - t0
+        # the commands
+        (build / "lane_model_pkg.sv").write_text(package(m, cfg, T, K, mmax, nmax))
+        (build / "diffuse_pkg.sv").write_text(pkg_text())
+        cmd = config_cmds(shape, leave, split)
+        cmd += [f"0 {v:x} 0" for v in range(V, K)]               # slots beyond the lattice: no neighbours
+        hs = [i for i in range(3) if hop[i]]                  # diffusion jobs j = v H + rank
+        H = len(hs)
+        for v in range(K):
+            for r, i in enumerate(hs):
+                s0, s1 = dseeds[v][i]
+                cmd.append(f"6 {v * H + r:x} {(s1 << 64) | s0:x}")
+        cmd.append(f"7 0 {sum(1 << i for i in range(3) if hop[i]):x}")
+        cmd.append(f"9 0 {(0 << 65) | (1 << 64) | 0:x}")          # window 0: length 0, pause
+        cmd.append(f"9 1 {(1 << 65) | (1 << 64) | h_int:x}")      # window 1: length h, pause, wrap
+        cmd.append(f"11 0 {nbar:x}")
+        cmd.append("11 1 1")
+        if grid:
+            cmd += [f"11 2 {G0:x}", f"11 3 {DG:x}", f"11 4 {GN:x}"]
+        for v in range(K):
+            xs = sum(x0[v][i] << (17 * i) for i in range(3))
+            s0, s1 = streams[v]
+            cmd.append(f"10 {v:x} {(((s1 << 64) | s0) << (nmax * 17)) | xs:x}")
+        cmd.append("12 0 0")
+        (build / "case.cmd").write_text("\n".join(cmd) + "\n")
+        (build / "top.sv").write_text(f'module top; tb_voxel #(.S({a.S}), .C({a.C}), .CMD("case.cmd"), .OUT("case.out")) tb(); endmodule\n')
+        run([tool("xvlog"), "-sv", str(build / "lane_model_pkg.sv"), str(build / "diffuse_pkg.sv"), *map(str, RTL), str(TB),
+             str(build / "top.sv")], build)
+        run([tool("xelab"), "-debug", "off", "-O3", "top", "-s", "tb"], build)
+        t0 = time.time()
+        run([tool("xsim"), "tb", "--runall"], build)
+        t_sim = time.time() - t0
+        # compare
+        lines = (build / "case.out").read_text().split("\n")
+        hw = [[] for _ in range(K)]
+        for l in lines:
+            if l.startswith("rec "):
+                f = l.split()
+                slot, kind, k, t = int(f[1]), int(f[2]), int(f[3]), int(f[4])
+                xv, sv = int(f[5], 16), int(f[6], 16)
+                x = tuple((xv >> (17 * i)) & 0x1FFFF for i in range(3))
+                st = (sv & (2**40 - 1), (sv >> 40) & (2**32 - 1), (sv >> 72) & (2**32 - 1), (sv >> 104) & 0xFFFF,
+                      (sv >> 120) & 0xFFFF, (sv >> 136) & (2**32 - 1))
+                hw[slot].append((kind, k, t, x, st, bool(int(f[7]))))
+        sw = [[(r.kind, r.k, r.t, tuple(r.x), tuple(r.stats), bool(r.absorbed)) for r in rs] for rs in recs]
+        ok_rec = hw == sw
+        hr = {int(l.split()[1]): int(l.split()[2], 16) for l in lines if l.startswith("r ") and "x" not in l.split()[2]}
+        ok_r = all(hr[v * H + r] == ((dr[v][i].s1 << 64) | dr[v][i].s0) for v in range(K) for r, i in enumerate(hs))
+        vx = [l for l in lines if l.startswith("vx ")][0].split()
+        bar, dcyc, draws, cyc = map(int, vx[1:])
+        ev = sum(rs[-1].stats[0] for rs in recs)
+        ok = ok_rec and ok_r and bar == nbar
+        fails += not ok
+        if not ok_rec:
+            bad = next(v for v in range(K) if hw[v] != sw[v])
+            print(f"  first mismatching slot {bad}:\n    rtl {hw[bad][:3]}\n    ref {sw[bad][:3]}")
+        print(f"{name:8s} V={V:2d} S={a.S}: {'bit-exact' if ok else 'MISMATCH'} (records {ok_rec}, rng {ok_r}, "
+              f"barriers {bar}/{nbar}); events {ev}, draws {draws}, cycles {cyc} (diffusion {dcyc}), "
+              f"{sum(len(r) for r in recs)} records; python {t_py:.1f} s, xsim {t_sim:.0f} s", flush=True)
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

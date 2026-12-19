@@ -211,19 +211,23 @@ static void spec_diffuse(int64_t *x, int64_t *mv, Rng *gv, Cnt *c) {
     memset(mv, 0, sizeof(int64_t) * V * N);
     long long cs[64] = {0}, cl[64] = {0}, cf[64][24];
     memset(cf, 0, sizeof(cf));
+    int H = 0;                                            /* hardware jobs: v H + rank, hopping species only */
+    for (int i = 0; i < N; ++i) H += hop[i] > 0;
     for (int v = 0; v < V; ++v) {
-        int m = nnb[v];
+        int m = nnb[v], r = 0;
         for (int i = 0; i < N; ++i) {
+            if (hop[i] <= 0) continue;
             int64_t n = x[(size_t)v * N + i];
             long long cyc = 0;
-            int j = v * N + i;
-            if (hop[i] > 0 && n && m) {
-                int64_t L = spec_binom(n, &TABS[LMAP[i * 7 + m]], &gv[j], c, &cyc);
+            int j = v * H + r++;
+            Rng *gj = &gv[v * N + i];
+            if (n && m) {
+                int64_t L = spec_binom(n, &TABS[LMAP[i * 7 + m]], gj, c, &cyc);
                 if (L) {
                     mv[(size_t)v * N + i] -= L;
                     int64_t rem = L;
                     for (int u = 0; u < m; ++u) {
-                        int64_t k = u == m - 1 ? rem : spec_binom(rem, &TABS[SMAP[m - u]], &gv[j], c, &cyc);
+                        int64_t k = u == m - 1 ? rem : spec_binom(rem, &TABS[SMAP[m - u]], gj, c, &cyc);
                         mv[(size_t)nbr[v * 6 + u] * N + i] += k; rem -= k;
                     }
                 }
@@ -240,7 +244,7 @@ static void spec_diffuse(int64_t *x, int64_t *mv, Rng *gv, Cnt *c) {
     long long mx = 0;
     for (int q = 0; q < S && q < 64; ++q) { long long t = cs[q] > cl[q] ? cs[q] : cl[q]; if (t > mx) mx = t; }
     int P = N < S ? N : S;
-    c->dcyc += mx + RT + (long long)V * ((N + P - 1) / P) + 10;
+    c->dcyc += mx + RT + (long long)V * (H ? (H + P - 1) / P : 1) + 12;
     for (int q = 0; q < V * N; ++q) x[q] += mv[q];
 }
 

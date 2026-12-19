@@ -25,7 +25,7 @@ Fixed by the user. Nothing in this list is optional, and every status review lis
 | R8 | Approximate methods chosen automatically under an accuracy limit, checked against exact runs | 2026-12-15 |
 | R9 | Mass action of order 3 and up | model_interface §4 |
 
-## 2. Status by layer (updated 2026-12-18, W5 done, W6 CPU and GPU parts done)
+## 2. Status by layer (updated 2026-12-18, W5 done, W6 CPU and GPU parts done, voxel-slot lane RTL done)
 
 ✔ built; ◐ prototype or partial; ✘ not built; – not applicable.
 
@@ -40,7 +40,7 @@ model IR since W3; **jump** = jump_cpu (JumpProcesses, ssafpga/jump_ir.jl on the
 | R3 rational laws | ✔ stack programs | ✔ routed | rssa/hybrid ✔ (exact bounds by interval arithmetic, also for laws that read a growing volume); jump ✔ (bounded variable-rate jumps from the same intervals); tau ✔ (finite-difference elasticities for Cao's step); ref ✔ | ✔ (exact bounds by interval arithmetic) | ✘ — cost measured (W5): one Hill/Michaelis–Menten unit (n ≤ 4) is 951 LUT, 14 DSP, 2 BRAM at 272 MHz, about one reaction slot's LUTs; not in the lane: R3 stays on the CPU and GPU (user, 2026-12-18) |
 | R4 time events, forcing | ✔ time events, parameter scales, time-dependent programs | ✔ routed | rssa/hybrid ✔ time events and continuous forcing (time windows ≤ T/100); jump ✔; tau ✔ (exact steps thinned over the step, leaps at the midpoint); ref ✔ | ✔ | ◐ time events (species assignments run on the ARM: arithmetic, comparisons, piecewise; parameter changes as windows), parameter steps (W5); continuous forcing ✘ |
 | R5 state events, rules | ◐ state events (incl. triggers on t or a varying V, found by exact crossing search), cascades, assignment rules (observables), parameters with a constant rate rule (clocks), random draws in event assignments (SBML distrib, 12 families, truncation); rate rules on species or with non-constant rates ✘ | ✔ routed | rssa/hybrid ✔; jump ✔; tau ✔; ref ✔ (SBML suite 1–100: 100/100 on rssa_cpu and jump_cpu) | ✔ (SBML suite 1–100: 100/100) | ✘ |
-| R6 space | ✔ lattices in the IR (W6, compiler/lattice.py): one compartment as 1–3-D voxels that keep growth and division, rational and time-dependent laws, events, observables; hops as first-order reactions (V^(−2/D) when the volume grows), extra directed moves; ◐ several compartments still without transport between them except as `moves` on a lattice | ✔ routed by capability (`lattice`); analysis 35 s on an 832-reaction lattice (was 339 s: jump_cpu now builds mass action as one MassActionJump) | split_cpu ✔ hybrid.c mode 3 (Strang splitting, RSSA per voxel, every IR feature; spatial_os.c kept for plain Lattice problems); rssa/hybrid, jump, tau, ref ✔ exact or approximate on the expanded network | ✔ split_gpu (voxel-parallel kernel from 32 voxels, else a thread per trajectory, incl. state events; 2.7–6× split_cpu on the 4³ harness); dm_gpu ✔ exact on the expanded network | ◐ diffusion unit in RTL (stage2/rtl/diffuse_unit.sv): XSIM bit-exact against the integer spec, 200 MHz out of context, 14 k LUTs + 84 BRAM tiles at 4 samplers; 1.4–3.0 ms per trajectory per lane, 4 lanes tie the GPU; not yet joined to lane_a, no image ✘ (W6, next) |
+| R6 space | ✔ lattices in the IR (W6, compiler/lattice.py): one compartment as 1–3-D voxels that keep growth and division, rational and time-dependent laws, events, observables; hops as first-order reactions (V^(−2/D) when the volume grows), extra directed moves; ◐ several compartments still without transport between them except as `moves` on a lattice | ✔ routed by capability (`lattice`); analysis 35 s on an 832-reaction lattice (was 339 s: jump_cpu now builds mass action as one MassActionJump) | split_cpu ✔ hybrid.c mode 3 (Strang splitting, RSSA per voxel, every IR feature; spatial_os.c kept for plain Lattice problems); rssa/hybrid, jump, tau, ref ✔ exact or approximate on the expanded network | ✔ split_gpu (voxel-parallel kernel from 32 voxels, else a thread per trajectory, incl. state events; 2.7–6× split_cpu on the 4³ harness); dm_gpu ✔ exact on the expanded network | ◐ voxel-slot lane in RTL (stage2/rtl/voxel_lane.sv = lane_a + diffusion unit + barriers): XSIM bit-exact against stage1/ssa_model/voxel.py incl. the full T = 1 harness; 1.46 / 3.11 ms per trajectory per lane at the GPU harness's 320 steps (10³ / 10⁵), so 4 lanes tie split_gpu; 200 MHz out of context, 36 k LUTs + 74 BRAM tiles per lane (16 × 16, 64 slots); register bus, image, board ✘ (W6, next) |
 | R7 output grid | ✔ observables | ✔ moments per grid time, bias check per grid time | rssa/hybrid ✔, jump ✔, tau ✔, ref ✔; lane_c ✔ (W5) | ✔ | ✔ moments per grid time on the ARM (uniform inner grid, ≤ 65,535 times; W5); observables ✘ |
 | R8 approximations | – | ✔ plan + bias check (GPU approximations piloted from 1,024 trajectories) | ✔ hybrid, tau-leap and splitting, all with every IR feature | ✔ tauleap_gpu (hybrid.c mode 2 in CUDA, every IR feature; 1.3–2.2× tauleap_cpu at the same accuracy), split_gpu (W6); hybrid ✘ | ✘ (exact only; the sampler for splitting and leaping is modelled, W6) |
 | R9 order ≥ 3 | ✔ | ✔ routed | rssa/hybrid ✔ any order; jump ✔; tau ✔ (mode 2; tauleap.c still refuses k > 2); ref ✔ | ✔ (ssa_dm: ≤ 2 distinct reactants; ssa_ir: any order) | ✘ |
@@ -63,7 +63,7 @@ Each phase ends with a check. Effort figures are estimates.
 | **W5. Board tier 1** (supervisor_scope §5 tier 1) | Output-grid records; per-slot pause/resume for breakpoints; per-(compartment, order) volume scale registers; division and events on the ARM; propensity programs for rational laws (cost measured first, model_interface §8). lane_c and XSIM kept bit-exact. Rebuild the three images. | R2–R4, R7 on the board | W3 | Time courses and growth-with-division match hybrid.c's exact mode; bit-exact against lane_c; lane count per image reported. **Done 2026-12-18 (see log).** | 2–3 weeks |
 | **W3b. Rate rules on species** | Species driven by a rate rule (an ODE, or a rate that is not constant) integrated beside the stochastic part, on the CPU engines first (the hybrid's continuous machinery), then the GPU; importer stops refusing them. | R5 | W3, W4 | SBML Test Suite cases with species rate rules; closed-form ODE-driven cases against ir_ref. | 1 week, alongside |
 | **W5b. Board tier 1b** (supervisor_scope §5 tier 1 item 4, tier 2 item 9) | Continuous forcing by thinning (a null channel per lane, bound per window); state events by a threshold comparator per lane that pauses the slot for the ARM (W5's pause/resume); observables evaluated on the ARM at grid records. lane_c and XSIM kept bit-exact. Rebuild the three images. | R4 forcing, R5, R7 observables on the board | W5 | Forcing and state-event cases against hybrid.c's exact mode; bit-exact against lane_c; lane count per image reported. | 1–2 weeks |
-| **W6. Space and approximations off the CPU** — CPU and GPU parts done 2026-12-18; board next | Lattice and transport in the IR (so voxels keep growth, events, rational laws); CPU splitting on the IR; tau-leap and splitting on the GPU (supervisor_scope S4); binomial/Poisson sampler and voxel-slot image on the board (S3). | R6 (IR, GPU, board), R8 off the CPU | W4, W5 | IR lattices match the expanded exact network; GPU and board beat the CPU on the same harness at the same accuracy. | 3–5 weeks |
+| **W6. Space and approximations off the CPU** — CPU and GPU parts done 2026-12-18; voxel-slot lane RTL done (XSIM bit-exact, 200 MHz); register bus, image and board next | Lattice and transport in the IR (so voxels keep growth, events, rational laws); CPU splitting on the IR; tau-leap and splitting on the GPU (supervisor_scope S4); binomial/Poisson sampler and voxel-slot image on the board (S3). | R6 (IR, GPU, board), R8 off the CPU | W4, W5 | IR lattices match the expanded exact network; GPU and board beat the CPU on the same harness at the same accuracy. | 3–5 weeks |
 | **W7. Larger networks on the board** | Design B (RSSA/SRSSA lanes, supervisor_scope S2); order ≥ 3 count products. | R9; networks > 32 reactions | W5 | egfr_net class at the predicted rate ± 50 %. | later |
 | **W8. User interface** | CLI as in model_interface §7; CSV/HDF5 results; SED-ML/OMEX. | usability | W2 | Round trip with COPASI on the test models. | 3–4 days, any time after W2 |
 
@@ -132,7 +132,30 @@ through the supervisor).
     Out of context at S = 4 (64 voxels, 3 species, 32 tables): 200 MHz met (WNS +0.07 ns), 14.1 k LUTs, 9.6 k FFs,
     84 BRAM tiles (the alias tables, 19 RAMB36 per sampler copy), 40 DSPs.
     Per trajectory and lane: 1.43 ms (10³) and 2.98 ms (10⁵).
-  - Left in W6: join the unit to lane_a (timeline barrier: all slots paused, D(h/2) twice, resume), XSIM, an image
+  - Joined to lane_a ([stage2/rtl/voxel_lane.sv](../stage2/rtl/voxel_lane.sv); docs/voxel_lane.md §4).
+    - How a barrier works:
+      - lane_a runs in timeline mode with a pause at every step boundary, and the slots' PAUSE records
+        feed the unit;
+      - when all 64 slots have paused, the unit runs 1 half step (first and last barrier) or 2;
+      - a new bulk RESUME in lane_a reloads every slot within one round, without the ARM.
+    - Reference [stage1/ssa_model/voxel.py](../stage1/ssa_model/voxel.py). lane_a.simulate_tl now drives a
+      per-slot generator (tl_slot); its tests pass unchanged.
+    - XSIM ([stage2/sim_voxel.py](../stage2/sim_voxel.py)): bit-exact on every GRID and FINAL record of
+      every slot, every diffusion RNG state and the barrier count. 6 cases, including the full harness
+      (4³, T = 1, 257 barriers) at 10³ and 10⁵ copies, on 4- and 16-species lanes. lane_a's own checks still
+      pass.
+    - Per trajectory and lane at 200 MHz: 1.17 ms (10³) and 2.49 ms (10⁵) with 256 steps, within 2–4 % of the
+      C model per step. At the GPU harness's 320 steps that is 1.46 and 3.11 ms, so 4 lanes tie split_gpu.
+    - Changes to the unit on the way:
+      - only hopping species are jobs (j = v·H + rank), so lane width costs nothing;
+      - job memories are sized by HM = 4 hopping species;
+      - samplers share alias-table RAMs in pairs;
+      - the merge has two more stages, and the return stage keeps rem − acc.
+    - Out of context, implemented (lane_a 16 × 16 × 64 slots + the unit, S = 4): 200 MHz met (WNS +0.160 ns);
+      36.3 k LUTs, 73.5 BRAM tiles and 93 DSPs per voxel lane. So 4 lanes take about 66 % of the LUTs.
+      Closing timing took three steps: the merge split into more stages, rem − acc kept in the context,
+      and the context-only return logic computed earlier.
+  - Left in W6: the unit's configuration on the register bus (lane_slice ops), an image with voxel lanes,
     and a board check. R2, R3 on lattices: through the IR on the CPU and GPU (as everywhere); not on the board
     (R2 growth would ride on W5's windows; R3 stays off the board by decision).
 
