@@ -226,7 +226,66 @@ has a guard.
      - Wait out glbl's 100 ns GSR before configuring.
      - The XSIM BASIC licence caps a design at 50 k instances: the unit fits, the voxel lane does not.
 
-## 5. Status
+## 5. Time-varying volumes (R2): growth and division
+
+A growing compartment changes both operators. The reactions take it as W5 does (volume windows of 1 %,
+window-averaged constants; bimolecular constants scale as 1/V). The hops scale as
+k_s(t) = k_s (V(t)/V0)^(−2/D) (compiler/lattice.py). [ssafpga/lane_vx.py](../ssafpga/lane_vx.py) compiles a
+lattice IR model onto one voxel lane, with no change to the diffusion unit's tables:
+
+- **Barriers at equal steps of τ.** With τ(t) = ∫₀ᵗ (V/V0)^(−2/D) ds, every half step of a step from τ to
+  τ + h0 has hop exposure k_s h0 / 2. So the leave tables q_s = 1 − exp(−k_s h0 / 2) are exact over the
+  interval and stay fixed. The barrier times are τ⁻¹(j h0), in closed form:
+  - exponential law: τ = −expm1(−a r t)/(a r), with a = 2/D;
+  - linear law: τ = V0/(r b)·((1 + r t/V0)^b − 1), with b = 1 − a (a logarithm at D = 2).
+
+  The steps are as many as k_max τ(T) / k dt needs. Strang splitting in τ, so the reactions run in t
+  between the same barriers.
+- **Division** partitions every voxel's counts of the species that are not kept, binomially, and follows
+  one daughter. The volume law is deterministic, so every slot reaches a division at the same time. The
+  division is a barrier of its own kind:
+  - a table of 3 bits per window ({division, half steps}, written by VX_CFG target 6) says what the
+    barrier at that window's end runs;
+  - a division barrier runs no half step; it runs the unit's **thin pass**: per voxel and divided species,
+    L = BIN(n, 1/2) from a fixed table at the leave map's entry {i, 1, 1}, then x −= L, with no split and
+    no inflow;
+  - the divided species go in masks of at most HM (up to 4 passes, VX_SET's STG_V[64 + 16 k]);
+  - the pass is the half step's datapath with the neighbour vector forced to one and the inflows gated
+    off; its jobs draw from the same RNG memory (job v H + r of the pass).
+
+  τ stays continuous across a division: the volume, and so the hop rate, jumps, and the barriers keep
+  their equal τ steps. The step that holds a division is split at it; that is first order once per cell
+  cycle.
+
+Results (2026-12-19):
+- XSIM through ssa_top and on the board (image rebuilt with the thin pass: same ID, WNS +0.048 ns, WHS +0.035 ns,
+  160.2 k LUTs, 347 BRAM tiles, 372 DSPs): bit-exact against voxel.py on grow1e3, grow1e5, growlin, divide,
+  dividelin and the four earlier cases. Every record, every job's RNG
+  state, every barrier.
+- Ensemble accuracy against exact RSSA: [study/w6_growth_check.py](../study/w6_growth_check.py) (table below).
+
+z rms of the means at T (|z| of voxel-species with mean > 1; about 1 means no bias at these ensemble sizes).
+The control is the same lane jobs with the growth left out of the hops (barriers equal in t).
+
+| Case | Lattice, law | Lane spec | split_cpu (k dt 0.05) | Control | Constant-volume twin (lane / split_cpu) |
+|---|---|---:|---:|---:|---:|
+| exp1e3 | 4³, 10³ copies, exponential, V × 2 | 1.08 | 0.94 | 1.04 | 1.09 / 0.97 |
+| exp1e5 | 4³, 10⁵ copies, exponential | 0.96 | 0.96 | 0.95 | 1.08 / 1.01 |
+| lin2d | 8×8, all in voxel 0, linear, V × 3 | 23.9 | 24.4 | 218 | 17.4 / 17.4 |
+| div1e3 | exp1e3 dividing at V = 1.5, C kept | 0.95 | 1.03 | 1.08 | 1.09 / 0.97 |
+| div2d | lin2d dividing twice, all partitioned | 8.09 | 8.14 | 58.4 | 14.7 / 14.9 |
+
+- The lane equals split_cpu (the CPU splitting on the same IR) in every row.
+- The large z of the crowded starts is the splitting's own error at k dt 0.05. The constant-volume twins
+  show it too.
+- Only the crowded starts can see the hop scaling. A uniform start has nothing to diffuse, so the control
+  passes there.
+
+Not on the lane (refused by lane_vx): species assignments by events (the lane's pauses are its
+barriers), state events, volume laws given as programs, rate-law programs (R3 stays on the CPU and GPU by
+decision), `where`, `moves`, species outside the lattice, and more than 64 voxels.
+
+## 6. Status
 
 | Step | State |
 |---|---|
@@ -238,3 +297,6 @@ has a guard.
 | Integration with lane_a timeline mode, XSIM | done (§4): bit-exact against voxel.py, 6 cases incl. the full T = 1 harness |
 | Register bus (lane_slice ops for the unit's configuration), XSIM through ssa_top | done (§4.1): 4 voxel lanes at 16 × 16 bit-exact through the bus and the record DMA |
 | Board image (4 voxel lanes) and board check | done (§4, §4.2): image 0x55A10410, 200 MHz; [stage3/run_vboard.py](../stage3/run_vboard.py) bit-exact on all 4 lanes against voxel.py (corner, 10³, 10⁵, line of 7: every record, every job's RNG state, every barrier), and on the cases that exposed the two synthesis faults (a crowded corner over one step, 33 and 40 copies per voxel); 0.54 ms of PL time for the 4 trajectories |
+| R2 on the lattice: growth (lane_vx, no RTL change) | done (§5): bit-exact in XSIM through ssa_top and on the board; accuracy at split_cpu's on 3 cases |
+| R2 on the lattice: division (the unit's thin pass, barrier kinds) | done (§5): RTL, XSIM, image rebuilt (WNS +0.048 ns, 160.2 k LUTs), bit-exact on the board (divide, dividelin); accuracy at split_cpu's on 2 cases |
+| R3 rational laws on the lattice | not on the board, by decision (CPU and GPU) |

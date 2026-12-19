@@ -25,6 +25,7 @@ module dsampler
 ) (
     input  wire               clk,
     input  wire               go,              // pulse: start the draw phase (job pointer to 0)
+    input  wire               thin,            // a division's thin pass (held through the pass; see diffuse_unit)
     output logic              idle,            // no job left, every context idle, pipeline empty
     // shared configuration (broadcast writes)
     input  wire  [4:0]        cfg_nh,          // H: species that hop
@@ -155,7 +156,8 @@ module dsampler
             k1 <= '0;
             k1.jl <= 10'(jp);
             k1.i <= ji;
-            k1.nbv <= {nbt[jv[5:0]][41], nbt[jv[5:0]][34], nbt[jv[5:0]][27], nbt[jv[5:0]][20], nbt[jv[5:0]][13], nbt[jv[5:0]][6]};
+            k1.nbv <= thin ? 6'd1                 // thin: one "neighbour", so one draw and no split
+                           : {nbt[jv[5:0]][41], nbt[jv[5:0]][34], nbt[jv[5:0]][27], nbt[jv[5:0]][20], nbt[jv[5:0]][13], nbt[jv[5:0]][6]};
             k1.rng <= rmem[10'(jp)];
             n1 <= xr[jv[5:0]][ji * CB +: CB];
         end else begin
@@ -261,7 +263,7 @@ module dsampler
         pre2.acc0 = k2.acc == '0;
     end
     always_ff @(posedge clk) begin
-        lt3 <= lmap[{k2.i, 1'b0, pre2.mc}];
+        lt3 <= lmap[{k2.i, thin, pre2.mc}];               // thin: the division table at {i, 1, 1}
         t03 <= smap[pre2.mc];
         tn3 <= smap[pre2.mc - pre2.un];
     end
@@ -508,7 +510,9 @@ module diffuse_unit
     input  wire               start,           // pulse: one half step
     output logic              busy,
     output logic              done,            // pulse at the end of the half step
-    input  wire  [NS-1:0]     cfg_hop,
+    input  wire  [NS-1:0]     cfg_hop,         // the jobs' species (a thin pass: the species it divides)
+    input  wire               thin,            // a division's thin pass: L = BIN(n, lmap[{i, 1, 1}]) per job,
+                                               //   x' = x - L (no split, no inflow); set before start, held to done
     input  wire               nb_we, input wire [5:0] nb_wa, input wire [41:0] nb_wd,
     input  wire               lm_we, input wire [7:0] lm_wa, input wire [6:0] lm_wd,
     input  wire               sm_we, input wire [2:0] sm_wa, input wire [6:0] sm_wd,
@@ -587,7 +591,7 @@ module diffuse_unit
     end
     for (genvar s = 0; s < S; s++) begin : g_s
         dsampler #(.NV(NV), .NS(NS), .CB(CB), .S(S), .SI(s), .C(C), .NT(NT), .HM(HM)) u_s (
-            .clk(clk), .go(go), .idle(sidle[s]), .cfg_nh(hn), .cfg_hs(hs),
+            .clk(clk), .go(go), .thin(thin), .idle(sidle[s]), .cfg_nh(hn), .cfg_hs(hs),
             .nb_we(nb_we), .nb_wa(nb_wa), .nb_wd(nb_wd), .lm_we(lm_we), .lm_wa(lm_wa), .lm_wd(lm_wd),
             .sm_we(sm_we), .sm_wa(sm_wa), .sm_wd(sm_wd), .tp_we(tp_we), .tp_wa(tp_wa), .tp_wd(tp_wd),
             .tb_ra(tb_ra[s]), .tb_rd(tb_rd[s]),
@@ -662,7 +666,7 @@ module diffuse_unit
             sp1[p] <= hs[(int'(mib) + p) % NS * 4 +: 4];
             for (int d = 0; d < 6; d++) begin
                 own1[p][d] <= fa_rd[j0[p][SB-1:0]][d * CB +: CB];
-                inn1[p][d] <= nvb[d] ? fb_rd[jn0[p][d][SB-1:0]][(d ^ 1) * CB +: CB] : '0;
+                inn1[p][d] <= (nvb[d] && !thin) ? fb_rd[jn0[p][d][SB-1:0]][(d ^ 1) * CB +: CB] : '0;
             end
         end
     end

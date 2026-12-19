@@ -3,7 +3,8 @@
 //   0-4, 6, 7  the diffusion unit's configuration, as in tb_diffuse.sv (6: job RNG, global job index)
 //   9   window addr <- {wrap, pause, length 64}
 //   10  load slot addr: data = {rng {s1, s0} 128, counts N*CB}
-//   11  scalar addr <- data: 0 nbar, 1 wrap0, 2 g0, 3 dg, 4 gn
+//   11  scalar addr <- data: 0 nbar, 1 wrap0, 2 g0, 3 dg, 4 gn, 5 division masks (4 x N)
+//   13  barrier kind of window addr <- {div, nh 2} (default 3: the half-step rule)
 //   12  run until every slot is done
 // Window constants and the stoichiometry come from lane_model_pkg (both windows: the model's constants).
 // Output: "rec slot kind k t x stats absorbed" per record, then "vx bar dcycles draws cycles" and
@@ -35,6 +36,8 @@ module tb_voxel #(parameter int S = 4, C = 24, NT = 32, parameter string CMD = "
     logic [167:0] rec_stats; logic [1:0] rec_kind; logic [15:0] rec_k;
     // diffusion configuration
     logic [N-1:0] hop = '0;
+    logic [4*N-1:0] dmask = '0;
+    logic wk_we = 0; logic [8:0] wk_wa = 0; logic [2:0] wk_wd = 0;
     logic nb_we = 0, lm_we = 0, sm_we = 0, tp_we = 0, ta_we = 0, rl_we = 0;
     logic [5:0] nb_wa; logic [41:0] nb_wd;
     logic [7:0] lm_wa; logic [6:0] lm_wd;
@@ -54,7 +57,7 @@ module tb_voxel #(parameter int S = 4, C = 24, NT = 32, parameter string CMD = "
         .tl_mode(1'b1), .cfg_g0(g0), .cfg_dg(dg), .cfg_gn(gn), .cfg_wrap0(wrap0),
         .ct_we, .ct_wa, .ct_j, .ct_d, .dt_we, .dt_wa, .dt_d,
         .rs_req(1'b0), .rs_slot(6'd0), .rs_ld(1'b0), .rs_x('0), .rs_busy(), .rec_kind, .rec_k, .rd_paused,
-        .vx_mode(1'b1), .cfg_nbar(nbar), .cfg_hop(hop),
+        .vx_mode(1'b1), .cfg_nbar(nbar), .cfg_hop(hop), .cfg_div(dmask), .wk_we, .wk_wa, .wk_wd,
         .nb_we, .nb_wa, .nb_wd, .lm_we, .lm_wa, .lm_wd, .sm_we, .sm_wa, .sm_wd, .tp_we, .tp_wa, .tp_wd,
         .ta_we, .ta_wa, .ta_wd, .rl_we, .rl_wa, .rl_wd, .r_ra, .r_rd, .vx_bar, .vx_dcycles, .vx_draws, .vx_err());
 
@@ -116,16 +119,17 @@ module tb_voxel #(parameter int S = 4, C = 24, NT = 32, parameter string CMD = "
                     4: begin ta_we = 1; ta_wa = a; ta_wd = d; end
                     6: begin rl_we = 1; rl_wa = a; rl_wd = d; end
                     7: hop = d;
+                    13: begin wk_we = 1; wk_wa = a; wk_wd = d; end
                     9: begin dt_we = 1; dt_wa = a; dt_d = d; end
                     10: begin ld_we = 1; ld_slot = a; ld_x = d[N*CB-1:0]; ld_rng = d[N*CB +: 128]; end
                     11: case (a)
-                            0: nbar = d; 1: wrap0 = d; 2: g0 = d; 3: dg = d; 4: gn = d;
+                            0: nbar = d; 1: wrap0 = d; 2: g0 = d; 3: dg = d; 4: gn = d; 5: dmask = d;
                             default: $fatal(1, "bad scalar %0d", a);
                         endcase
                     default: $fatal(1, "bad command %0d", op);
                 endcase
                 @(negedge clk);
-                {nb_we, lm_we, sm_we, tp_we, ta_we, rl_we, dt_we, ld_we} = '0;
+                {nb_we, lm_we, sm_we, tp_we, ta_we, rl_we, dt_we, ld_we, wk_we} = '0;
             end
         end
         for (k = 0; k < K_SLOTS * N; k++) begin

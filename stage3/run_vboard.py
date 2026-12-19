@@ -23,12 +23,12 @@ sys.path[:0] = [str(HERE), str(ROOT / "stage2")]
 import host  # noqa: E402
 import run_board as RB  # noqa: E402
 import sim_vtop  # noqa: E402
-from sim_voxel import CASES, prepare  # noqa: E402
+from sim_voxel import CASES, IR_CASES, prepare  # noqa: E402
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("case", nargs="*", default=["corner", "bind1e3", "bind1e5", "line7"], choices=list(CASES))
+    ap.add_argument("case", nargs="*", default=["corner", "bind1e3", "bind1e5", "line7"], choices=list(CASES) + list(IR_CASES))
     ap.add_argument("--image", type=Path, default=HERE / "build" / "img_vx4x16x16")
     ap.add_argument("--lanes", type=int, default=4, help="lanes in the image")
     ap.add_argument("--vxmask", type=lambda v: int(v, 0), default=0xF, help="the image's voxel lanes")

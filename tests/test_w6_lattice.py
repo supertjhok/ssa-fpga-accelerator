@@ -1,4 +1,5 @@
 """W6 (docs/work_plan.md): lattices in the model IR (compiler/lattice.py) and the splitting engines on them."""
+import math
 import sys
 
 import numpy as np
@@ -186,3 +187,72 @@ def test_diffuse_pkg_matches_its_generator():
         sys.path.insert(0, str(config.ROOT / d))
     from sim_diffuse import pkg_text
     assert (config.ROOT / "stage2" / "rtl" / "diffuse_pkg.sv").read_text(encoding="utf-8") == pkg_text()
+
+
+def _vx_ir(law, div=None, shape=(4, 4, 4), hop=(16.0, 16.0, 8.0), n0=1024):
+    for d in ("stage1", "stage2"):
+        sys.path.insert(0, str(config.ROOT / d))
+    from sim_voxel import _bind_ir
+    return _bind_ir(n0, 1e-3, shape, hop, I.VolumeLaw(*law), div=div)
+
+
+def test_lane_vx_tau_barriers():
+    """R2 on voxel lanes (ssafpga/lane_vx.py): the diffusion barriers sit at equal steps of
+    tau = integral (V / V0)^(-2/D), so with fixed tables each half step's hop exposure is k h0 / 2."""
+    import math
+    from ssafpga.lane_vx import _tau_schedule, compile_vx
+    j = compile_vx(_vx_ir(("exponential", 0.7)), 1.0)
+    a = 2 / 3
+    tau = lambda t: -math.expm1(-a * 0.7 * t) / (a * 0.7)
+    gaps = [tau(b) - tau(a_) for a_, b in zip([0.0] + j.barriers[:-1], j.barriers)]
+    assert max(abs(g - j.h0) for g in gaps) < 1e-12
+    assert j.barriers[-1] == 1.0 and j.nbar == len(j.barriers) + 1 and not j.divisions
+    assert all(q == -math.expm1(-k * j.h0 / 2) for q, k in zip(j.q, j.k))
+    # constant volume: tau = t, barriers in equal t steps
+    j0 = compile_vx(_vx_ir(("constant", 0.0)), 1.0)
+    assert max(abs(b - (i + 1) * j0.h0) for i, b in enumerate(j0.barriers)) < 1e-12
+    # linear growth, D = 2 (the log closed form), across a division: tau continuous, inverse consistent
+    c = I.Compartment("c", 1.0, I.VolumeLaw("linear", 4.0), I.Division(2.0, 1.0))
+    tau2, tinv2, divs = _tau_schedule(c, 2, 0.6)
+    assert [round(d, 12) for d in divs] == [0.25, 0.5]
+    for t in (0.1, 0.25, 0.3, 0.55, 0.6):
+        assert abs(tinv2(tau2(t)) - t) < 1e-12
+    assert abs(tau2(0.25) - 0.25 * math.log(2)) < 1e-12           # integral of 1 / (1 + 4 t) over [0, 1/4]
+
+
+def test_lane_vx_division_kinds_and_masks():
+    """A dividing lattice: one division-only barrier per division, thin passes of the species not kept."""
+    from ssafpga.lane_vx import compile_vx
+    j = compile_vx(_vx_ir(("exponential", 8.0), div=(2.0, 1.0, [2])), 0.2)
+    assert len(j.divisions) == 2 and j.div_masks == [[0, 1]]
+    divk = [k for k in j.kinds.values() if k[1]]
+    assert len(divk) == 2 and all(nh == 0 for nh, _ in divk)
+    assert sum(1 for nh, _ in j.kinds.values() if nh) == len(j.barriers) + 1 == j.nbar - 2
+    assert compile_vx(_vx_ir(("linear", 16.0), div=(2.0, 1.0, []), shape=(8, 8), hop=(8.0, 0.0, 4.0)),
+                      3 / 32, div_pass=2).div_masks == [[0, 1], [2]]
+
+
+def test_lane_vx_refusals():
+    from ssafpga.lane_vx import compile_vx
+    from ssafpga.lane_w5 import Refused
+    with pytest.raises(Refused):                                   # nothing hops
+        compile_vx(_vx_ir(("constant", 0.0), hop=(0.0, 0.0, 0.0)), 1.0)
+    with pytest.raises(Refused):                                   # more voxels than slots
+        compile_vx(_vx_ir(("constant", 0.0), shape=(9, 9)), 1.0)
+
+
+def test_thin_pass_spec():
+    """diffuse.thin: Bin(n, 1/2) leavers per voxel and divided species, the rest untouched; its draws come
+    from the job memory by v H + r; mean and variance of the kept half."""
+    import random
+    from ssa_model import diffuse as D
+    t = D.thin_table()
+    rnd = random.Random(3)
+    x = [[400, 7, 90000] for _ in range(2000)]
+    jobs = [D.Rng(rnd.getrandbits(64) | 1, rnd.getrandbits(64)) for _ in range(2000 * 2)]
+    D.thin(x, jobs, [0, 2], t)
+    a = np.array([v[0] for v in x]); c = np.array([v[2] for v in x])
+    assert all(v[1] == 7 for v in x)
+    assert abs(a.mean() - 200) < 4 * math.sqrt(100 / 2000) and abs(a.var() / 100 - 1) < 0.15
+    assert abs(c.mean() - 45000) < 4 * math.sqrt(22500 / 2000) and abs(c.var() / 22500 - 1) < 0.15
+    assert all(g.draws == 1 for g in jobs[1::2])                   # n = 90000: one normal draw

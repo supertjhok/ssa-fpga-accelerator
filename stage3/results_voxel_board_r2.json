@@ -1,0 +1,30 @@
+{
+ "cases": [
+  "grow1e5",
+  "growlin",
+  "divide",
+  "dividelin"
+ ],
+ "image": "img_vx4x16x16",
+ "lanes": 4,
+ "vxmask": 15,
+ "size": [
+  16,
+  16
+ ],
+ "run_cycles": 482225,
+ "run_s": 0.002411125,
+ "pass_": true,
+ "ctrl": {
+  "magic": 1436598494,
+  "prog_addr": 33554432,
+  "prog_words": 231872,
+  "out_addr": 134217728,
+  "out_cap": 16777216,
+  "status": 24589,
+  "out_words": 23091,
+  "err_code": 0,
+  "err_pc": 0,
+  "records": 768
+ }
+}

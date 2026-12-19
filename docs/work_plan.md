@@ -36,11 +36,11 @@ model IR since W3; **jump** = jump_cpu (JumpProcesses, ssafpga/jump_ir.jl on the
 | # | Importer (SBML/.net → IR) | Supervisor | CPU engines | GPU (dm_gpu) | Board lanes / ARM |
 |---|---|---|---|---|---|
 | R1 | ✔ | ✔ | ✔ all | ✔ | ✔ |
-| R2 growth, division | ✔ IR v2: volume laws, division events (binomial or kept species), V scales | ✔ routed by capability | rssa/hybrid ✔ exponential and linear volume, division with kept (replicated) species; lane_c ✔ (W5, the board's bit-exact copy); tau ✔ (leaps lag a target that grows with V: ~0.7 SD at eps 0.03, 0.25 at 0.01, measured by the bias check); jump ✔ (not: volume laws given as programs, events that assign a compartment); ref ✔ | ✔ exponential and linear volume, division with kept species (W4: ssa_ir.cu, exact thinning) | ✔ exponential and linear volume as windows of ≤ 1 % volume change (window-average constants per reaction order, error ~10⁻⁴), division with kept species (binomial on the ARM); bit-exact with lane_c; not: volume laws given as programs (W5) |
+| R2 growth, division | ✔ IR v2: volume laws, division events (binomial or kept species), V scales | ✔ routed by capability | rssa/hybrid ✔ exponential and linear volume, division with kept (replicated) species; lane_c ✔ (W5, the board's bit-exact copy); tau ✔ (leaps lag a target that grows with V: ~0.7 SD at eps 0.03, 0.25 at 0.01, measured by the bias check); jump ✔ (not: volume laws given as programs, events that assign a compartment); ref ✔ | ✔ exponential and linear volume, division with kept species (W4: ssa_ir.cu, exact thinning) | ✔ exponential and linear volume as windows of ≤ 1 % volume change (window-average constants per reaction order, error ~10⁻⁴), division with kept species (binomial on the ARM); bit-exact with lane_c; not: volume laws given as programs (W5). Lattices (W6, 2026-12-19): growth and division on voxel-slot lanes, bit-exact on the board (lane_vx: τ barriers + the unit's thin pass; voxel_lane.md §5) |
 | R3 rational laws | ✔ stack programs | ✔ routed | rssa/hybrid ✔ (exact bounds by interval arithmetic, also for laws that read a growing volume); jump ✔ (bounded variable-rate jumps from the same intervals); tau ✔ (finite-difference elasticities for Cao's step); ref ✔ | ✔ (exact bounds by interval arithmetic) | ✘ — cost measured (W5): one Hill/Michaelis–Menten unit (n ≤ 4) is 951 LUT, 14 DSP, 2 BRAM at 272 MHz, about one reaction slot's LUTs; not in the lane: R3 stays on the CPU and GPU (user, 2026-12-18) |
 | R4 time events, forcing | ✔ time events, parameter scales, time-dependent programs | ✔ routed | rssa/hybrid ✔ time events and continuous forcing (time windows ≤ T/100); jump ✔; tau ✔ (exact steps thinned over the step, leaps at the midpoint); ref ✔ | ✔ | ◐ time events (species assignments run on the ARM: arithmetic, comparisons, piecewise; parameter changes as windows), parameter steps (W5); continuous forcing ✘ |
 | R5 state events, rules | ◐ state events (incl. triggers on t or a varying V, found by exact crossing search), cascades, assignment rules (observables), parameters with a constant rate rule (clocks), random draws in event assignments (SBML distrib, 12 families, truncation); rate rules on species or with non-constant rates ✘ | ✔ routed | rssa/hybrid ✔; jump ✔; tau ✔; ref ✔ (SBML suite 1–100: 100/100 on rssa_cpu and jump_cpu) | ✔ (SBML suite 1–100: 100/100) | ✘ |
-| R6 space | ✔ lattices in the IR (W6, compiler/lattice.py): one compartment as 1–3-D voxels that keep growth and division, rational and time-dependent laws, events, observables; hops as first-order reactions (V^(−2/D) when the volume grows), extra directed moves; ◐ several compartments still without transport between them except as `moves` on a lattice | ✔ routed by capability (`lattice`); analysis 35 s on an 832-reaction lattice (was 339 s: jump_cpu now builds mass action as one MassActionJump) | split_cpu ✔ hybrid.c mode 3 (Strang splitting, RSSA per voxel, every IR feature; spatial_os.c kept for plain Lattice problems); rssa/hybrid, jump, tau, ref ✔ exact or approximate on the expanded network | ✔ split_gpu (voxel-parallel kernel from 32 voxels, else a thread per trajectory, incl. state events; 2.7–6× split_cpu on the 4³ harness); dm_gpu ✔ exact on the expanded network | ◐ voxel-slot lanes on the board (stage2/rtl/voxel_lane.sv = lane_a + diffusion unit + barriers; image img_vx4x16x16, 4 lanes, 200 MHz, 39 k LUTs + 79 BRAM tiles per lane): bit-exact against stage1/ssa_model/voxel.py on all 4 lanes through the register bus and the record DMA (stage3/run_vboard.py, 2026-12-19); 1.46 / 3.11 ms per trajectory per lane at the GPU harness's 320 steps (10³ / 10⁵), so 4 lanes tie split_gpu; not yet: ensembles and the accuracy/energy comparison against split_cpu/split_gpu (W6 exit), the supervisor's board route for lattices, growth on lattices (hop rates fixed per table set), rational laws (CPU and GPU only, by decision) |
+| R6 space | ✔ lattices in the IR (W6, compiler/lattice.py): one compartment as 1–3-D voxels that keep growth and division, rational and time-dependent laws, events, observables; hops as first-order reactions (V^(−2/D) when the volume grows), extra directed moves; ◐ several compartments still without transport between them except as `moves` on a lattice | ✔ routed by capability (`lattice`); analysis 35 s on an 832-reaction lattice (was 339 s: jump_cpu now builds mass action as one MassActionJump) | split_cpu ✔ hybrid.c mode 3 (Strang splitting, RSSA per voxel, every IR feature; spatial_os.c kept for plain Lattice problems); rssa/hybrid, jump, tau, ref ✔ exact or approximate on the expanded network | ✔ split_gpu (voxel-parallel kernel from 32 voxels, else a thread per trajectory, incl. state events; 2.7–6× split_cpu on the 4³ harness); dm_gpu ✔ exact on the expanded network | ◐ voxel-slot lanes on the board (stage2/rtl/voxel_lane.sv = lane_a + diffusion unit + barriers; image img_vx4x16x16, 4 lanes, 200 MHz, 39 k LUTs + 79 BRAM tiles per lane): bit-exact against stage1/ssa_model/voxel.py on all 4 lanes through the register bus and the record DMA (stage3/run_vboard.py, 2026-12-19); 1.46 / 3.11 ms per trajectory per lane at the GPU harness's 320 steps (10³ / 10⁵), so 4 lanes tie split_gpu; growth and division on the lattice bit-exact on the board too (2026-12-19; voxel_lane.md §5); not yet: ensembles and the accuracy/energy comparison against split_cpu/split_gpu (W6 exit), the supervisor's board route for lattices, rational laws (CPU and GPU only, by decision) |
 | R7 output grid | ✔ observables | ✔ moments per grid time, bias check per grid time | rssa/hybrid ✔, jump ✔, tau ✔, ref ✔; lane_c ✔ (W5) | ✔ | ✔ moments per grid time on the ARM (uniform inner grid, ≤ 65,535 times; W5); observables ✘ |
 | R8 approximations | – | ✔ plan + bias check (GPU approximations piloted from 1,024 trajectories) | ✔ hybrid, tau-leap and splitting, all with every IR feature | ✔ tauleap_gpu (hybrid.c mode 2 in CUDA, every IR feature; 1.3–2.2× tauleap_cpu at the same accuracy), split_gpu (W6); hybrid ✘ | ✘ (exact only; the sampler for splitting and leaping is modelled, W6) |
 | R9 order ≥ 3 | ✔ | ✔ routed | rssa/hybrid ✔ any order; jump ✔; tau ✔ (mode 2; tauleap.c still refuses k > 2); ref ✔ | ✔ (ssa_dm: ≤ 2 distinct reactants; ssa_ir: any order) | ✘ |
@@ -91,6 +91,27 @@ through the supervisor).
 
 ## 5. Log
 
+- 2026-12-19: **W6, R2 on voxel lanes: growth and division** (voxel_lane.md §5).
+  - Growth needs no RTL. [ssafpga/lane_vx.py](../ssafpga/lane_vx.py) compiles a lattice IR model onto one
+    voxel lane:
+    - diffusion barriers at equal steps of τ = ∫(V/V0)^(−2/D) dt, so every half step has hop exposure
+      k h0/2 and the leave tables stay fixed;
+    - reactions in W5's volume windows.
+  - Division is a barrier of its own kind:
+    - the diffusion unit's thin pass (BIN(n, 1/2) per voxel and divided species, the leavers dropped);
+    - a per-window barrier-kind table;
+    - up to 4 masks of divided species.
+    It is in the specification (diffuse.thin, voxel.simulate), the RTL (diffuse_unit `thin`, voxel_lane)
+    and the register bus (VX_CFG target 6, VX_SET STG_V[127:64]).
+  - XSIM through ssa_top: bit-exact on 4 lanes at once. Cases: two divisions with C kept; one division in
+    two thin passes; exponential growth; the old corner case.
+  - Board: growth bit-exact on the previous image (grow1e3, grow1e5, growlin); division bit-exact on a rebuilt image (same ID 0x55A10410, WNS +0.048 ns, 160.2 k LUTs = 73 %, 347 BRAM tiles; divide,
+    dividelin, grow1e5, growlin and the four earlier cases, 2026-12-19).
+  - Accuracy against exact RSSA (study/w6_growth_check.py, z rms of the means): the lane matches split_cpu
+    on every case. Growth: 4³ exponential at 10³ and 10⁵, 1.08 / 0.96 (split_cpu 0.94 / 0.96). 8×8 linear
+    from a crowded voxel, 23.9 vs 24.4; that is splitting error, 17.4 at constant volume; leaving the growth
+    out of the hops gives 218. Division: 4³ with C kept, 0.95 (split_cpu 1.03).
+    8×8 from a crowded voxel dividing twice: 8.09 vs 8.14; growth left out of the hops gives 58.4.
 - 2026-12-19: **W6, voxel-slot lanes bit-exact on the board** (stage3/README.md, voxel_lane.md §4.1–4.2).
   - Register bus for the unit (STG_V, VX_CFG, VX_SET, VX_* reads; host.load_voxel / read_voxel), checked in
     XSIM through ssa_top (stage2/sim_vtop.py).
@@ -106,6 +127,7 @@ through the supervisor).
     split_gpu on the 4³ harness).
   - Still not on the board:
     - R2 on lattices: the hop tables are fixed per h, so a growing volume would need table sets per window.
+      *Superseded the same day (next entry): barriers at equal steps of τ keep the tables fixed.*
     - R3: by decision, CPU and GPU only.
 
 - 2026-12-18: **W6, CPU and GPU parts done; board sized in C** (checks: [study/w6_check.py](../study/w6_check.py) →

@@ -197,7 +197,9 @@ def _check(ir: I.ModelIR, times, max_size):
 
 
 def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: LaneConfig | None = None,
-               dseed: int = 0, max_size=(32, 16)) -> tuple[CompiledModel, Timeline, Grid]:
+               dseed: int = 0, max_size=(32, 16), barriers=None) -> tuple[CompiledModel, Timeline, Grid]:
+    """barriers (the voxel-slot lane, ssafpga/lane_vx.py): times in (0, T] where every slot must pause with
+    no ARM action (the lane's diffusion runs there), plus a pause at 0: window 0 then has length 0."""
     cfg = cfg or LaneConfig(count_bits=17)
     times = tuple(times or (T,))
     _check(ir, times, max_size)
@@ -270,6 +272,8 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
         bset.add(fix(t))
     for t, _ in par_steps[1:]:
         bset.add(fix(t))
+    bar_int = {fix(t) for t in (barriers or ())}
+    bset |= bar_int
 
     # grid on the lane: G0 + k DG for the points strictly inside (0, T); boundaries snapped onto it
     inner = [t for t in times if 0 < t < T]
@@ -285,16 +289,19 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
     if snap:
         bset = {snap.get(b, b) for b in bset}
         div_at = {snap.get(b, b): v for b, v in div_at.items()}
+        bar_int = {snap.get(b, b) for b in bar_int}
     ev_int: dict[int, list] = {}
     for t, acts in ev_at.items():
         ev_int.setdefault(snap.get(fix(t), fix(t)), []).extend(acts)
 
     bounds = sorted(b for b in bset if 0 < b <= T_int)
     edges = [0] + bounds                                 # window w = [edges[w], edges[w+1])
+    if barriers is not None:
+        edges = [0] + edges                              # window 0: length 0, pauses (the barrier at t = 0)
     NW = len(edges)
     if NW > WMAX:
         if eps < 0.05:
-            return compile_tl(ir, T, times, min(0.05, eps * 2), cfg, dseed, max_size)
+            return compile_tl(ir, T, times, min(0.05, eps * 2), cfg, dseed, max_size, barriers)
         raise Refused(f"{NW} windows (divisions, events and volume steps) exceed the lane's {WMAX}")
 
     psteps = [(0 if ts <= 0 else snap.get(fix(ts), fix(ts)), p) for ts, p in par_steps]
@@ -344,7 +351,9 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
         D.append(edges[w + 1] - edges[w] if w + 1 < NW else NEVER)
         end = edges[w + 1] if w + 1 < NW else None
         al = (div_at.get(end, []) + ev_int.get(end, [])) if end is not None else []
-        pause.append(bool(al))
+        if barriers is not None and any(not isinstance(x, Divide) for x in al):
+            raise Refused("species assignments by events on a voxel lane (its pauses are its barriers)")
+        pause.append(bool(al) or (barriers is not None and end is not None and (w == 0 or end in bar_int)))
         if al:
             acts[w] = al
 

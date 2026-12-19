@@ -76,9 +76,11 @@
 //                     0 neighbours (voxel; 6 x {valid, voxel 6}), 1 leave map (species x 16 + neighbours),
 //                     2 split map (r), 3 table parameters {n_norm, v_fix 32, p_fix 33}, 4 alias entry
 //                     {table, column 4, entry 5} <- {threshold 28, alias 5}, 5 job RNG (j = v H + rank of the
-//                     hopping species) <- {s1, s0}
+//                     hopping species) <- {s1, s0}, 6 barrier kind of window addr <- {division, half steps 2}
+//                     (3: 1 at the first and the last barrier, else 2; all windows start at 3)
 //   CMD op 12 VX_SET  idx bit 0: voxel mode; hop mask <- STG_V[N-1:0], barriers <- STG_V[47:32]
-//                     (T_end / h + 1). Load the slots after it (LOAD_SLOT restarts the barrier count).
+//                     (T_end / h + 1), a division's thin-pass masks <- STG_V[64 + 16 k +: N] (k < 4; 0 ends).
+//                     Load the slots after it (LOAD_SLOT restarts the barrier count).
 //   VX_RA    0x0A4  WO  job index of the RNG readback (any lane; VX_R holds it 8 cycles later)
 //   VX_ST    0x090  RO  {err at 16 (more species hop than the unit holds: no diffusion), barriers 15:0}
 //   VX_DCYC  0x091  RO  cycles in barriers;  VX_DRAWS 0x092  RO  diffusion draws (this trajectory)

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "stage1"), str(ROOT / "stage2"), str(ROOT / "stage0")]
+sys.path[:0] = [str(ROOT / "stage1"), str(ROOT / "stage2"), str(ROOT / "stage0"), str(ROOT)]
 import bngnet  # noqa: E402
 from gen_model import package  # noqa: E402
 from sim import glbl, netlist_adapter, run, tool  # noqa: E402
@@ -45,8 +45,94 @@ CASES = {
 QUICK = ("corner", "bind1e3", "bind1e5", "line7")
 
 
+def _bind_ir(n0: int, con: float, shape, hop, law, init="uniform", div=None):
+    """A + B <-> C (whole-compartment on-rate con, per volume) on a lattice of a compartment of volume 1;
+    div = (at, reset, keep species) divides it."""
+    sys.path.insert(0, str(ROOT / "compiler"))
+    import ir as I
+    import lattice
+    rx_ = [I.Reaction("on", {0: -1, 1: -1, 2: 1}, I.MassAction(con, {0: 1, 1: 1}, {"V:cell": -1.0}), "cell"),
+           I.Reaction("off", {0: 1, 1: 1, 2: -1}, I.MassAction(1.0, {2: 1}), "cell")]
+    m = I.ModelIR("bind", ["A", "B", "C"], [n0, n0, 0], rx_, ["cell"] * 3, [I.Compartment("cell", 1.0, law, I.Division(div[0], div[1], keep=list(div[2])) if div else None)], {}, [], [])
+    return lattice.on_lattice(m, shape, dict(zip("ABC", hop)), init=init)
+
+
+def _law(kind, rate):
+    sys.path.insert(0, str(ROOT / "compiler"))
+    import ir as I
+    return I.VolumeLaw(kind, rate)
+
+
+# Growing compartments (R2), compiled from the model IR by ssafpga/lane_vx.py: barriers at equal steps of
+# tau = integral of (V / V0)^(-2/D), reactions in volume windows. name: IR maker, T, k dt, output grid
+IR_CASES = {
+    # 4^3, 10^3 copies, V x 1.65 in T = 1/16 (exponential, rate 8): alias path
+    "grow1e3": (lambda: _bind_ir(1024, 1e-3, (4, 4, 4), (16.0, 16.0, 8.0), _law("exponential", 8.0)), 1 / 16, 0.05,
+                tuple(i / 64 for i in range(1, 5))),
+    # 4^3, 10^5 copies, V x 1.4 in T = 1/32: normal path
+    "grow1e5": (lambda: _bind_ir(100000, 1e-5, (4, 4, 4), (16.0, 16.0, 8.0), _law("exponential", 10.0)), 1 / 32, 0.05, None),
+    # 8 x 8 (D = 2), linear growth V x 3 in T = 1/8, B does not hop, crowded first voxel
+    "growlin": (lambda: _bind_ir(6400, 4e-3, (8, 8), (8.0, 0.0, 4.0), _law("linear", 16.0), init="first"), 1 / 8, 0.05,
+                tuple(i / 32 for i in range(1, 5))),
+    # 4^3, 10^3 copies, exponential growth (rate 8), division at V = 2 (t = ln 2 / 8 = 0.0866) and again at
+    # 0.1733; T = 0.2: two thin passes per voxel (A, B divide; C is kept: replicated)
+    "divide": (lambda: _bind_ir(1024, 1e-3, (4, 4, 4), (16.0, 16.0, 8.0), _law("exponential", 8.0), div=(2.0, 1.0, [2])),
+               0.2, 0.05, tuple(i / 16 for i in range(1, 4))),
+    # 8 x 8, linear growth: one division (V 1 -> 2 at t = 1/16), every species divides, in two thin passes
+    # ({A, B}, {C}: passes of 2 here, to exercise them)
+    "dividelin": (lambda: _bind_ir(6400, 4e-3, (8, 8), (8.0, 0.0, 4.0), _law("linear", 16.0), init="first", div=(2.0, 1.0, [])),
+                  3 / 32, 0.05, tuple(i / 32 for i in range(1, 3)), 2),
+}
+
+
+def _jobs(rnd, dr, hs: list, H: int, Hmax: int, dseeds) -> tuple[list, list]:
+    """The unit's RNG memory (job j): v H + r is the diffusion job (v, hs[r]) (the same Rng object as dr), any
+    further jobs (a thin pass of more species than hop: Hmax > H) get seeds of their own. Returns the Rngs and
+    the seeds (s0, s1)."""
+    jobs, seeds = [], []
+    for j in range(K * max(H, Hmax)):
+        if j < K * H:
+            v, r = divmod(j, H)
+            jobs.append(dr[v][hs[r]])
+            seeds.append(dseeds[v][hs[r]])
+        else:
+            sd = (rnd.getrandbits(64), rnd.getrandbits(64))
+            jobs.append(D.Rng(*sd))
+            seeds.append(sd)
+    return jobs, seeds
+
+
+def prepare_ir(name: str) -> dict:
+    """An IR case (IR_CASES): as prepare()."""
+    from ssafpga.lane_vx import compile_vx
+    mk, T, kdt, times, *dp = IR_CASES[name]
+    cfg = LaneConfig(count_bits=17)
+    j = compile_vx(mk(), T, times, k_dt=kdt, cfg=cfg, **({"div_pass": dp[0]} if dp else {}))
+    rnd = random.Random(sum(map(ord, name)))
+    V = len(j.nbr)
+    ns = len(j.species)
+    x0 = [list(x) for x in j.x0] + [[0] * ns for _ in range(K - V)]
+    nbr_k = j.nbr + [[] for _ in range(K - V)]
+    streams = [(rnd.getrandbits(64), rnd.getrandbits(64)) for _ in range(K)]
+    dseeds = [[(rnd.getrandbits(64), rnd.getrandbits(64)) for i in range(NMAX)] for v in range(K)]
+    t0 = time.time()
+    dr = [[D.Rng(*dseeds[v][i]) for i in range(ns)] for v in range(K)]
+    hs = [i for i in range(ns) if j.hop[i]]
+    jobs, jseeds = _jobs(rnd, dr, hs, len(hs), max([0] + [len(sp) for sp in j.div_masks]), dseeds)
+    recs = VX.simulate(j.cm, cfg, j.tl, T, x0, streams, j.nbar, nbr_k, j.hop, j.leave, j.split, dr,
+                       kinds=j.kinds, div_masks=j.div_masks, jobs=jobs, thin_t=j.thin)
+    t_py = time.time() - t0
+    hop = [float(k) for k in j.k]
+    return dict(m=j.cm, cfg=cfg, T=T, tl=j.tl, nbar=j.nbar, shape=j.shape, V=V, hop=hop, hs=hs, H=len(hs),
+                h_int=j.tl.D[1], G0=j.tl.G0, DG=j.tl.DG, GN=j.tl.GN, grid=None, x0=x0, streams=streams, dseeds=dseeds,
+                recs=recs, dr=dr, t_py=t_py, leave=j.leave, split=j.split, nbr=nbr_k, job=j, jobs=jobs,
+                jseeds=jseeds, kinds=j.kinds, div_masks=j.div_masks, thin=j.thin)
+
+
 def prepare(name: str) -> dict:
     """A case: the model, timeline, lattice, initial state, RNG seeds and the reference's records."""
+    if name in IR_CASES:
+        return prepare_ir(name)
     shape, mk, (con, coff), hop, lh, steps, grid = CASES[name]
     rnd = random.Random(sum(map(ord, name)))
     net = bngnet.Network(name=name, species=["A", "B", "C"], x0=[0, 0, 0],
@@ -76,7 +162,8 @@ def prepare(name: str) -> dict:
     recs = VX.simulate(m, cfg, tl, T, x0, streams, nbar, nbr_k, [k > 0 for k in hop], leave, split, dr)
     t_py = time.time() - t0
     hs = [i for i in range(3) if hop[i]]                      # diffusion jobs j = v H + rank
-    return dict(m=m, cfg=cfg, T=T, tl=tl, nbar=nbar, shape=shape, V=V, hop=hop, hs=hs, H=len(hs), h_int=h_int,
+    jobs, jseeds = _jobs(rnd, dr, hs, len(hs), 0, dseeds)
+    return dict(jobs=jobs, jseeds=jseeds, kinds={}, div_masks=[], thin=None, m=m, cfg=cfg, T=T, tl=tl, nbar=nbar, shape=shape, V=V, hop=hop, hs=hs, H=len(hs), h_int=h_int,
                 G0=G0, DG=DG, GN=GN, grid=grid, x0=x0, streams=streams, dseeds=dseeds, recs=recs, dr=dr,
                 t_py=t_py, leave=leave, split=split, nbr=nbr_k)
 

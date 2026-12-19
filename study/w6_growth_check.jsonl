@@ -1,0 +1,25 @@
+{"case": "lin2d", "volume": "growing", "n": 4000, "nref": 8000, "T": 0.5, "ref_s": 2.7, "run": "lane spec", "s": 39.1, "values": 87, "z_max": 178.49, "z_rms": 23.92, "var_err_med": 0.0717}
+{"case": "lin2d", "volume": "growing", "n": 4000, "nref": 8000, "T": 0.5, "ref_s": 2.7, "run": "control: growth left out of the diffusion", "s": 50.1, "values": 87, "z_max": 1106.2, "z_rms": 218.47, "var_err_med": 0.9846}
+{"case": "lin2d", "volume": "growing", "n": 4000, "nref": 8000, "T": 0.5, "ref_s": 2.7, "run": "split_cpu (k dt 0.05)", "s": 1.0, "values": 87, "z_max": 183.75, "z_rms": 24.37, "var_err_med": 0.0681}
+{"case": "lin2d", "volume": "constant", "n": 4000, "nref": 8000, "T": 0.5, "ref_s": 2.4, "run": "lane spec", "s": 39.7, "values": 131, "z_max": 167.03, "z_rms": 17.37, "var_err_med": 0.051}
+{"case": "lin2d", "volume": "constant", "n": 4000, "nref": 8000, "T": 0.5, "ref_s": 2.4, "run": "split_cpu (k dt 0.05)", "s": 0.7, "values": 131, "z_max": 166.73, "z_rms": 17.38, "var_err_med": 0.051}
+{"case": "exp1e3", "volume": "growing", "n": 4000, "nref": 8000, "T": 1.0, "ref_s": 38.6, "run": "lane spec", "s": 121.2, "values": 192, "z_max": 3.44, "z_rms": 1.08, "var_err_med": 0.0202}
+{"case": "exp1e3", "volume": "growing", "n": 4000, "nref": 8000, "T": 1.0, "ref_s": 38.6, "run": "control: growth left out of the diffusion", "s": 152.6, "values": 192, "z_max": 3.04, "z_rms": 1.04, "var_err_med": 0.0199}
+{"case": "exp1e3", "volume": "growing", "n": 4000, "nref": 8000, "T": 1.0, "ref_s": 38.6, "run": "split_cpu (k dt 0.05)", "s": 19.1, "values": 192, "z_max": 2.77, "z_rms": 0.94, "var_err_med": 0.0189}
+{"case": "exp1e3", "volume": "constant", "n": 4000, "nref": 8000, "T": 1.0, "ref_s": 11.6, "run": "lane spec", "s": 149.7, "values": 192, "z_max": 3.63, "z_rms": 1.09, "var_err_med": 0.0179}
+{"case": "exp1e3", "volume": "constant", "n": 4000, "nref": 8000, "T": 1.0, "ref_s": 11.6, "run": "split_cpu (k dt 0.05)", "s": 5.5, "values": 192, "z_max": 2.55, "z_rms": 0.97, "var_err_med": 0.0189}
+{"case": "exp1e5", "volume": "growing", "n": 1000, "nref": 2000, "T": 1.0, "ref_s": 196.2, "run": "lane spec", "s": 97.3, "values": 192, "z_max": 3.32, "z_rms": 0.96, "var_err_med": 0.0364}
+{"case": "exp1e5", "volume": "growing", "n": 1000, "nref": 2000, "T": 1.0, "ref_s": 196.2, "run": "control: growth left out of the diffusion", "s": 109.5, "values": 192, "z_max": 2.34, "z_rms": 0.95, "var_err_med": 0.0363}
+{"case": "exp1e5", "volume": "growing", "n": 1000, "nref": 2000, "T": 1.0, "ref_s": 196.2, "run": "split_cpu (k dt 0.05)", "s": 9.0, "values": 192, "z_max": 2.51, "z_rms": 0.96, "var_err_med": 0.0368}
+{"case": "exp1e5", "volume": "constant", "n": 1000, "nref": 2000, "T": 1.0, "ref_s": 167.5, "run": "lane spec", "s": 113.6, "values": 192, "z_max": 4.12, "z_rms": 1.08, "var_err_med": 0.0366}
+{"case": "exp1e5", "volume": "constant", "n": 1000, "nref": 2000, "T": 1.0, "ref_s": 167.5, "run": "split_cpu (k dt 0.05)", "s": 4.9, "values": 192, "z_max": 3.01, "z_rms": 1.01, "var_err_med": 0.0352}
+{"case": "div2d", "volume": "growing", "n": 4000, "nref": 8000, "T": 0.6, "ref_s": 4.2, "run": "lane spec", "s": 50.2, "values": 86, "z_max": 61.89, "z_rms": 8.09, "var_err_med": 0.0332}
+{"case": "div2d", "volume": "growing", "n": 4000, "nref": 8000, "T": 0.6, "ref_s": 4.2, "run": "control: growth left out of the diffusion", "s": 58.7, "values": 86, "z_max": 243.55, "z_rms": 58.42, "var_err_med": 0.3195}
+{"case": "div2d", "volume": "growing", "n": 4000, "nref": 8000, "T": 0.6, "ref_s": 4.2, "run": "split_cpu (k dt 0.05)", "s": 1.4, "values": 86, "z_max": 61.46, "z_rms": 8.14, "var_err_med": 0.0393}
+{"case": "div2d", "volume": "constant", "n": 4000, "nref": 8000, "T": 0.6, "ref_s": 3.3, "run": "lane spec", "s": 51.4, "values": 146, "z_max": 148.32, "z_rms": 14.65, "var_err_med": 0.0461}
+{"case": "div2d", "volume": "constant", "n": 4000, "nref": 8000, "T": 0.6, "ref_s": 3.3, "run": "split_cpu (k dt 0.05)", "s": 1.0, "values": 146, "z_max": 151.98, "z_rms": 14.91, "var_err_med": 0.0446}
+{"case": "div1e3", "volume": "growing", "n": 4000, "nref": 8000, "T": 1.0, "ref_s": 51.3, "run": "lane spec", "s": 148.6, "values": 192, "z_max": 2.59, "z_rms": 0.95, "var_err_med": 0.0231}
+{"case": "div1e3", "volume": "growing", "n": 4000, "nref": 8000, "T": 1.0, "ref_s": 51.3, "run": "control: growth left out of the diffusion", "s": 152.8, "values": 192, "z_max": 3.21, "z_rms": 1.08, "var_err_med": 0.0177}
+{"case": "div1e3", "volume": "growing", "n": 4000, "nref": 8000, "T": 1.0, "ref_s": 51.3, "run": "split_cpu (k dt 0.05)", "s": 22.2, "values": 192, "z_max": 2.89, "z_rms": 1.03, "var_err_med": 0.0198}
+{"case": "div1e3", "volume": "constant", "n": 4000, "nref": 8000, "T": 1.0, "ref_s": 12.8, "run": "lane spec", "s": 163.3, "values": 192, "z_max": 3.63, "z_rms": 1.09, "var_err_med": 0.0179}
+{"case": "div1e3", "volume": "constant", "n": 4000, "nref": 8000, "T": 1.0, "ref_s": 12.8, "run": "split_cpu (k dt 0.05)", "s": 6.0, "values": 192, "z_max": 2.55, "z_rms": 0.97, "var_err_med": 0.0189}

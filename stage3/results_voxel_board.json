@@ -12,13 +12,13 @@
   16,
   16
  ],
- "run_cycles": 108512,
- "run_s": 0.00054256,
+ "run_cycles": 108454,
+ "run_s": 0.00054227,
  "pass_": true,
  "ctrl": {
   "magic": 1436598494,
   "prog_addr": 33554432,
-  "prog_words": 162543,
+  "prog_words": 162639,
   "out_addr": 134217728,
   "out_cap": 16777216,
   "status": 24589,

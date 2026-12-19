@@ -206,6 +206,22 @@ def half_step(x: list[list[int]], rngs: list[list[Rng]], nbr: list[list[int]], h
     return flows
 
 
+def thin_table(mu0: float = 10.0) -> dict:
+    """Division's table: p = 1/2."""
+    return table(Fraction(1, 2), mu0)
+
+
+def thin(x: list[list[int]], jobs: list[Rng], species: list[int], t: dict, cnt: dict | None = None) -> None:
+    """Division (the unit's thin pass): for every voxel v and the r-th species i of `species`, L = BIN(x[v][i],
+    t) molecules go to the other daughter: x[v][i] -= L. The job (v, r) is j = v H + r (H = len(species)) and
+    draws from jobs[j], the unit's RNG memory by job index (the diffusion's jobs share it: job v H' + r' of a
+    half step with H' hopping species). One draw sequence per job, as a leave draw; nothing is split."""
+    H = len(species)
+    for v in range(len(x)):
+        for r, i in enumerate(species):
+            x[v][i] -= binom(x[v][i], t, jobs[v * H + r], cnt)
+
+
 def export_tables(leave: dict, split: dict, nspecies: int) -> str:
     """Text for study/voxel_lane.c SPEC mode: NT tables (p_fix v_fix n_norm, then 16 x 32 "thr alias"), ZT,
     SQ, the species count, the leave map [i][m] (m = 0..6; -1 none) and the split map [r] (r = 0..6)."""

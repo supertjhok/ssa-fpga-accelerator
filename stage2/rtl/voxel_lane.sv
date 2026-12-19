@@ -89,6 +89,10 @@ module voxel_lane
     input  wire              vx_mode,
     input  wire  [15:0]      cfg_nbar,         // barriers per trajectory (T_end / h + 1)
     input  wire  [N-1:0]     cfg_hop,          // species that hop
+    input  wire  [4*N-1:0]   cfg_div,          // a division's thin passes: up to 4 species masks of <= HM (0: none)
+    input  wire              wk_we,            // barrier kinds per window (only while idle): {div, nh[1:0]} for
+    input  wire  [8:0]       wk_wa,            //   the barrier at the window's end: nh half steps (3: 1 at the
+    input  wire  [2:0]       wk_wd,            //   first and the last barrier, else 2), then thin passes if div
     input  wire              nb_we, input wire [5:0] nb_wa, input wire [41:0] nb_wd,   // diffusion configuration
     input  wire              lm_we, input wire [7:0] lm_wa, input wire [6:0] lm_wd,    //   (diffuse_unit's ports)
     input  wire              sm_we, input wire [2:0] sm_wa, input wire [6:0] sm_wd,
@@ -117,8 +121,11 @@ module voxel_lane
     // ---- the diffusion unit -------------------------------------------------------------------
     logic        d_start = 1'b0, d_busy, d_done;
     logic [31:0] d_cycles, d_draws, d_normals;
+    logic        thin = 1'b0;                               // a thin pass is running (or settling)
+    logic [1:0]  pass;                                      // its mask
+    wire  [N-1:0] d_mask = thin ? cfg_div[int'(pass) * N +: N] : cfg_hop;
     diffuse_unit #(.NV(K_SLOTS), .NS(N), .CB(CB), .S(S), .C(C), .NT(NT), .HM(HM)) u_diff (
-        .clk(clk), .start(d_start), .busy(d_busy), .done(d_done), .cfg_hop(cfg_hop),
+        .clk(clk), .start(d_start), .busy(d_busy), .done(d_done), .cfg_hop(d_mask), .thin(thin),
         .nb_we(nb_we), .nb_wa(nb_wa), .nb_wd(nb_wd), .lm_we(lm_we), .lm_wa(lm_wa), .lm_wd(lm_wd),
         .sm_we(sm_we), .sm_wa(sm_wa), .sm_wd(sm_wd), .tp_we(tp_we), .tp_wa(tp_wa), .tp_wd(tp_wd),
         .ta_we(ta_we), .ta_wa(ta_wa), .ta_wd(ta_wd),
@@ -128,12 +135,28 @@ module voxel_lane
         .cycles(d_cycles), .draws(d_draws), .normals(d_normals), .hop_err(vx_err));
 
     // ---- barriers -----------------------------------------------------------------------------
-    // WAIT: count PAUSE records; at K_SLOTS start the unit. DIFF: half steps; then the bulk RESUME.
-    typedef enum logic [1:0] {WAIT, DIFF, RES} vx_t;
+    // WAIT: count PAUSE records; at K_SLOTS the barrier's kind (that of the window the slots paused at) says
+    // what runs. DIFF: half steps. SETT: the thin pass's mask settles (the unit registers its job list).
+    // THIN: one pass per nonzero mask. Then the bulk RESUME.
+    typedef enum logic [2:0] {WAIT, DIFF, SETT, THIN, RES} vx_t;
     vx_t         vs = WAIT;
     logic [6:0]  npause = '0;
     logic [1:0]  nh;
     logic        bar_cnt;                                   // counting this barrier's cycles
+    logic        dv;                                        // this barrier divides
+    logic [1:0]  sc;
+    logic [2:0]  wk [512];                                  // barrier kinds; written through registers
+    initial for (int w = 0; w < 512; w++) wk[w] = 3'b011;   // default: the half-step rule, no division
+    logic        wk_we_r = 1'b0;
+    logic [8:0]  wk_wa_r;
+    logic [2:0]  wk_wd_r, wkr;
+    always_ff @(posedge clk) begin
+        wk_we_r <= wk_we; wk_wa_r <= wk_wa; wk_wd_r <= wk_wd;
+        if (wk_we_r) wk[wk_wa_r] <= wk_wd_r;
+        if (pause_rec) wkr <= wk[rec_k[8:0]];               // every slot pauses at the same window
+    end
+    wire [1:0] nh_auto = (vx_bar == 16'd0 || vx_bar == cfg_nbar - 16'd1) ? 2'd1 : 2'd2;
+    wire [1:0] nh_bar  = (wkr[1:0] == 2'd3) ? nh_auto : wkr[1:0];
     always_ff @(posedge clk) begin
         d_start <= 1'b0;
         ra_set <= 1'b0;
@@ -145,15 +168,30 @@ module voxel_lane
             case (vs)
                 WAIT: if (npause == 7'(K_SLOTS)) begin
                     npause <= pause_rec ? 7'd1 : 7'd0;
-                    nh <= (vx_bar == 16'd0 || vx_bar == cfg_nbar - 16'd1) ? 2'd1 : 2'd2;
+                    nh <= nh_bar;
+                    dv <= wkr[2];
+                    pass <= '0; sc <= '0;
                     bar_cnt <= 1'b1;
                     if (vx_err) begin ra_set <= 1'b1; vs <= RES; end      // resume with the counts unchanged
-                    else begin d_start <= 1'b1; vs <= DIFF; end
+                    else if (nh_bar != 2'd0) begin d_start <= 1'b1; vs <= DIFF; end
+                    else if (wkr[2] && cfg_div[N-1:0] != '0) begin thin <= 1'b1; vs <= SETT; end
+                    else begin ra_set <= 1'b1; vs <= RES; end
                 end
                 DIFF: if (d_done) begin
                     vx_draws <= vx_draws + d_draws;
                     if (nh == 2'd2) begin nh <= 2'd1; d_start <= 1'b1; end
+                    else if (dv && cfg_div[N-1:0] != '0) begin thin <= 1'b1; vs <= SETT; end
                     else begin ra_set <= 1'b1; vs <= RES; end
+                end
+                SETT: begin
+                    sc <= sc + 2'd1;
+                    if (sc == 2'd3) begin d_start <= 1'b1; vs <= THIN; end
+                end
+                THIN: if (d_done) begin
+                    vx_draws <= vx_draws + d_draws;
+                    sc <= '0;
+                    if (pass != 2'd3 && cfg_div[(int'(pass) + 1) * N +: N] != '0) begin pass <= pass + 2'd1; vs <= SETT; end
+                    else begin thin <= 1'b0; ra_set <= 1'b1; vs <= RES; end
                 end
                 RES: if (!ra_set && !ra_busy) begin
                     vx_bar <= vx_bar + 16'd1;
@@ -164,5 +202,14 @@ module voxel_lane
             endcase
         end
     end
+`ifdef VXDBG
+    vx_t vs_q = WAIT;
+    always @(posedge clk) begin
+        vs_q <= vs;
+        if (vs != vs_q || d_done)
+            $display("VX %0t: vs %0d bar %0d wkr %b nh %0d dv %0d pass %0d thin %0d d_done %0d npause %0d", $time, vs, vx_bar,
+                     wkr, nh, dv, pass, thin, d_done, npause);
+    end
+`endif
 endmodule
 `default_nettype wire

@@ -261,8 +261,14 @@ checked by a build.
        voxel lanes, 200 MHz, 39.4 k LUTs and 78.5 BRAM tiles per lane (74 % of the LUTs in all). Loaded over
        the register bus and recorded through the DMA, all 4 lanes are bit-exact against voxel.py. Two Vivado
        mis-syntheses were found on the board and fixed: a table read folded away and a misaligned DSP cascade.
-       Each now has a guard. Next: ensembles on the board, and accuracy and energy against split_cpu and
-       split_gpu on the 4³ harness (the S3 exit test).
+       Each now has a guard.
+     - **Growing and dividing lattices (R2) on the board (2026-12-19; voxel_lane.md §5).**
+       - Growth: ssafpga/lane_vx.py places the diffusion barriers at equal steps of τ = ∫(V/V0)^(−2/D) dt, so the
+         hop tables stay fixed. No RTL change.
+       - Division: a barrier of its own kind, the unit's thin pass (BIN(n, 1/2) per voxel and divided species).
+       - Both are bit-exact on the board. Accuracy against exact RSSA equals split_cpu's.
+       - Next: ensembles on the board, and accuracy and energy against split_cpu and split_gpu on the 4³
+         harness (the S3 exit test).
 8. **Design B (RSSA/SRSSA) lane.** Already planned (design_space.md §4; study recommendation 2), with its slow path on
    the ARM. It runs exact lattice ensembles too: a lattice is a large CME, and RSSA needs only 0.002 bound updates per
    hop at high copy numbers. *Next step unchanged:* a bit-accurate C model including the counts-port schedule.

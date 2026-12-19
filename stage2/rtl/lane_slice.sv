@@ -92,6 +92,7 @@ module lane_slice
     logic [13:0] vw_wa;
     logic        vx_r;
     logic [N-1:0] hop_r;
+    logic [4*N-1:0] div_r;
     logic [15:0] nbar_r;
     logic [10:0] vra_r;
 
@@ -171,7 +172,10 @@ module lane_slice
                 OP_SET_WIN:     dt_we <= 1'b1;
                 OP_SET_GRID:    begin g0_r <= stg_g0; dg_r <= stg_dg; gn_r <= stg_gn; wrap_r <= stg_wrap; end
                 OP_VX_CFG:      begin vw_we <= 1'b1; vw_tgt <= b_wdata[26:24]; vw_wa <= b_wdata[13:0]; end
-                OP_VX_SET:      begin vx_r <= idx[0]; hop_r <= stg_v[N-1:0]; nbar_r <= stg_v[47:32]; end
+                OP_VX_SET:      begin
+                    vx_r <= idx[0]; hop_r <= stg_v[N-1:0]; nbar_r <= stg_v[47:32];
+                    for (int k = 0; k < 4; k++) div_r[k * N +: N] <= stg_v[64 + 16 * k +: N];
+                end
                 default: ;
             endcase
         end
@@ -223,7 +227,8 @@ module lane_slice
             .tl_mode(tl_r), .cfg_g0(g0_r), .cfg_dg(dg_r), .cfg_gn(gn_r), .cfg_wrap0(wrap_r),
             .ct_we, .ct_wa(stg_w), .ct_j, .ct_d(stg_c[MC+9:0]), .dt_we, .dt_wa(stg_w), .dt_d({stg_wf, stg_dw}),
             .rs_req, .rs_slot, .rs_ld, .rs_x(stg_x[N*CB-1:0]), .rs_busy, .rec_kind, .rec_k, .rd_paused,
-            .vx_mode(vx_r), .cfg_nbar(nbar_r), .cfg_hop(hop_r),
+            .vx_mode(vx_r), .cfg_nbar(nbar_r), .cfg_hop(hop_r), .cfg_div(div_r),
+            .wk_we(vw_we && vw_tgt == 3'd6), .wk_wa(vw_wa[8:0]), .wk_wd(stg_v[2:0]),
             .nb_we(vw_we && vw_tgt == 3'd0), .nb_wa(vw_wa[5:0]), .nb_wd(stg_v[41:0]),
             .lm_we(vw_we && vw_tgt == 3'd1), .lm_wa(vw_wa[7:0]), .lm_wd(stg_v[6:0]),
             .sm_we(vw_we && vw_tgt == 3'd2), .sm_wa(vw_wa[2:0]), .sm_wd(stg_v[6:0]),

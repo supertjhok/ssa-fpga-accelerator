@@ -14,6 +14,7 @@ the DMA ring), every job's RNG state, and the barrier count.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
@@ -26,19 +27,22 @@ from gen_model import package  # noqa: E402
 from sim import run, tool  # noqa: E402
 from sim_diffuse import config_cmds  # noqa: E402
 from sim_top import RTL, TB, cfg_pkg  # noqa: E402
-from sim_voxel import CASES, K, prepare  # noqa: E402
+from sim_voxel import CASES, IR_CASES, K, prepare  # noqa: E402
 
 RING = (0x1000_0000, 20)                          # record ring in the testbench's model memory: 1 MiB
 
 
 def entries(c: dict) -> list[tuple[int, int, int]]:
     """The diffusion unit's table entries (VX_CFG target, address, value) for a case."""
-    e = [(int(op), int(a, 16), int(d, 16)) for op, a, d in (l.split() for l in config_cmds(c["shape"], c["leave"], c["split"]))]
+    dsp = sorted({i for sp in c["div_masks"] for i in sp})
+    e = [(int(op), int(a, 16), int(d, 16)) for op, a, d in
+         (l.split() for l in config_cmds(c["shape"], c["leave"], c["split"], c["thin"], dsp))]
     e += [(host.VX_NB, v, 0) for v in range(c["V"], K)]              # slots beyond the lattice: no neighbours
-    for v in range(K):
-        for r, i in enumerate(c["hs"]):
-            s0, s1 = c["dseeds"][v][i]
-            e.append((host.VX_RL, v * c["H"] + r, (s1 << 64) | s0))
+    for j, (s0, s1) in enumerate(c["jseeds"]):                       # the RNG memory, every job
+        e.append((host.VX_RL, j, (s1 << 64) | s0))
+    for w in range(len(c["tl"].D)):                                  # barrier kinds (3: the half-step rule)
+        nh, div = c["kinds"].get(w, (None, False))
+        e.append((host.VX_WK, w, (int(div) << 2) | (3 if nh is None else nh)))
     return e
 
 
@@ -53,7 +57,8 @@ def build_program(cases: list[dict], g: host.Geometry) -> tuple[host.Program, in
     p.poll(host.A_IDLE, used, used)
     for l, c in enumerate(cases):
         host.load_timeline(p, g, c["m"], c["tl"], c["cfg"], c["T"], 1 << l)
-        host.load_voxel(p, entries(c), sum(1 << i for i in c["hs"]), c["nbar"], 1 << l)
+        host.load_voxel(p, entries(c), sum(1 << i for i in c["hs"]), c["nbar"], 1 << l,
+                        [sum(1 << i for i in sp) for sp in c["div_masks"]])
         host.load_slot_states(p, g, l, c["x0"], c["streams"])
     nload = len(p.ops)
     host.dma_setup(p, *RING)
@@ -65,7 +70,7 @@ def build_program(cases: list[dict], g: host.Geometry) -> tuple[host.Program, in
     p.poll(host.A_IDLE, used, used)
     p.w(host.A_DMA_CTL, 0)
     for l, c in enumerate(cases):
-        host.read_voxel(p, l, K * c["H"])
+        host.read_voxel(p, l, len(c["jobs"]))
     return p, nload
 
 
@@ -96,11 +101,10 @@ def check(names: list[str], cases: list[dict], g: host.Geometry, L: int, vxmask:
         ok_rec = hw[l] == sw
         vst, dcyc, draws = reads[pos:pos + 3]
         pos += 3
-        njobs = K * c["H"]
+        njobs = len(c["jobs"])
         st = [sum(reads[pos + 4 * j + i] << (32 * i) for i in range(4)) for j in range(njobs)]
         pos += 4 * njobs
-        ok_r = all(st[v * c["H"] + r] == ((c["dr"][v][i].s1 << 64) | c["dr"][v][i].s0)
-                   for v in range(K) for r, i in enumerate(c["hs"]))
+        ok_r = all(st[j] == ((g_.s1 << 64) | g_.s0) for j, g_ in enumerate(c["jobs"]))
         bar, err = vst & 0xFFFF, (vst >> 16) & 1
         ok = ok_rec and ok_r and bar == c["nbar"] and not err
         bad += not ok
@@ -120,7 +124,7 @@ LAST: dict = {}
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("case", nargs="*", default=["corner", "bind1e3", "line7"], choices=list(CASES))
+    ap.add_argument("case", nargs="*", default=["corner", "bind1e3", "line7"], choices=list(CASES) + list(IR_CASES))
     ap.add_argument("--size", type=int, nargs=2, default=(4, 4), metavar=("M", "N"))
     ap.add_argument("--bp", type=int, default=2)
     a = ap.parse_args()
@@ -135,7 +139,8 @@ def main() -> int:
     (build / "tb_top_cfg.sv").write_text(cfg_pkg(L, a.bp, vxmask))
     (build / "top_prog.txt").write_text(p.text())
     t0 = time.time()
-    run([tool("xvlog"), "-sv", str(build / "lane_model_pkg.sv"), str(build / "tb_top_cfg.sv"), *map(str, RTL), str(TB)], build)
+    defs = [x for d in os.environ.get("SSA_XVLOG_DEFS", "").split() for x in ("-d", d)]   # e.g. VXDBG
+    run([tool("xvlog"), "-sv", *defs, str(build / "lane_model_pkg.sv"), str(build / "tb_top_cfg.sv"), *map(str, RTL), str(TB)], build)
     run([tool("xelab"), "-debug", "off", "-O3", "tb_top", "-s", "tb_top_sim"], build)
     out = run([tool("xsim"), "tb_top_sim", "--runall"], build)
     if "RESULT" not in out:

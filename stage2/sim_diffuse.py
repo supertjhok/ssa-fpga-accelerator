@@ -42,11 +42,12 @@ def pkg_text() -> str:
             "endpackage\n")
 
 
-def config_cmds(shape, leave: dict, split: dict) -> list[str]:
-    """Commands 0-4 (tb_diffuse.sv, tb_voxel.sv): neighbours by direction, leave and split maps, tables."""
+def config_cmds(shape, leave: dict, split: dict, thin: dict | None = None, thin_species=()) -> list[str]:
+    """Commands 0-4 (tb_diffuse.sv, tb_voxel.sv): neighbours by direction, leave and split maps, tables; with
+    thin (diffuse.thin_table), division's table at the leave map's {i, 1, 1} for the species that divide."""
     import itertools
     tabs, idx = [], {}
-    for key, t in list(leave.items()) + [(("s", r), t) for r, t in split.items()]:
+    for key, t in list(leave.items()) + [(("s", r), t) for r, t in split.items()] + ([(("t", 0), thin)] if thin else []):
         idx[key] = len(tabs)
         tabs.append(t)
     assert len(tabs) <= 32
@@ -65,6 +66,8 @@ def config_cmds(shape, leave: dict, split: dict) -> list[str]:
         cmd.append(f"0 {v:x} {w:x}")
     for (i, m), t in leave.items():
         cmd.append(f"1 {i * 16 + m:x} {idx[(i, m)]:x}")
+    for i in (thin_species if thin else ()):
+        cmd.append(f"1 {i * 16 + 9:x} {idx[('t', 0)]:x}")
     for r in range(2, 7):
         cmd.append(f"2 {r:x} {idx[('s', r)]:x}")
     for k, t in enumerate(tabs):
