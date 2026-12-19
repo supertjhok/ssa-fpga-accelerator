@@ -103,3 +103,43 @@ def test_split_gpu_against_cpu(shape):
     assert b.info["voxel_parallel"] == (1 if shape[0] * shape[1] * shape[2] >= 32 else 0)
     rms, zmax = _two_sample(a.mom, b.mom, n, n)
     assert rms < 1.6 and zmax < 5, (rms, zmax)
+
+
+need_vl = pytest.mark.skipif(not (config.ROOT / "study" / "voxel_lane.exe").exists(), reason="build study/voxel_lane.exe")
+
+
+@need_vl
+@pytest.mark.parametrize("n0,shape,steps", [(1000, (4, 4, 4), 4), (100000, (4, 4, 2), 3), (3000, (5, 3), 4), (500, (7,), 3)])
+def test_diffusion_spec_c_copy_bit_exact(tmp_path, n0, shape, steps):
+    """study/voxel_lane.c SPEC mode against stage1/ssa_model/diffuse.py: counts and every job's RNG state after
+    several half steps (alias and normal paths; 1-, 2- and 3-D lattices)."""
+    import math
+    import random
+    import subprocess
+    sys.path.insert(0, str(config.ROOT / "stage1"))
+    from ssa_model import diffuse as D
+    net = bngnet.Network(name="b", species=["A", "B", "C"], x0=[n0, n0 // 3, n0 // 7],
+                         reactions=[bngnet.Reaction(reactants={0: 1, 1: 1}, products={2: 1}, c=1e-3, k_bng=1e-3,
+                                                    rate_expr="0.001", name="on")], params={})
+    hop = {"A": 16.0, "B": 0.0, "C": 8.0}
+    (tmp_path / "in.txt").write_text(spatial.os_input(net, shape, hop))
+    h = 0.05 / 16 / 2
+    q = [1 - math.exp(-hop[s] * h) if hop[s] else 0 for s in net.species]
+    nbr = D.neighbours(shape)
+    leave, split = D.leave_tables(q, [len(b) for b in nbr]), D.split_tables()
+    (tmp_path / "tabs.txt").write_text(D.export_tables(leave, split, 3))
+    V = len(nbr)
+    rnd = random.Random(n0)
+    seeds = [(rnd.getrandbits(64), rnd.getrandbits(64)) for _ in range(V * 3)]
+    (tmp_path / "st.txt").write_text(f"{steps}\n" + "".join(f"{a} {b}\n" for a, b in seeds))
+    lines = (tmp_path / "in.txt").read_text().split("\n")
+    x = [list(map(int, lines[2 + v].split())) for v in range(V)]
+    rngs = [[D.Rng(*seeds[v * 3 + i]) for i in range(3)] for v in range(V)]
+    for _ in range(steps):
+        D.half_step(x, rngs, nbr, [qi > 0 for qi in q], leave, split)
+    env = dict(config.tool_env(), VL_SPEC=str(tmp_path / "tabs.txt"), VL_SELFTEST=str(tmp_path / "st.txt"))
+    r = subprocess.run([str(config.ROOT / "study" / "voxel_lane.exe"), str(tmp_path / "in.txt"), "1", "1", "1", "0.003125"],
+                       capture_output=True, text=True, env=env)
+    out = r.stdout.split("\n")
+    assert list(map(int, out[0].split())) == [c for row in x for c in row]
+    assert [tuple(map(int, l.split())) for l in out[1:1 + 3 * V]] == [(g.s0, g.s1) for row in rngs for g in row]

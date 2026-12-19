@@ -242,9 +242,15 @@ checked by a build.
        **1.50 ms (10³) and 2.94 ms (10⁵) per trajectory per lane**; the floor is the count memory (read and write
        every voxel-species twice per step: 246 k cycles), so 8 samplers add little (2.41 ms at 10⁵).
      - Against the GPU (split_gpu, 0.39 and 0.74 ms per trajectory) an image needs 4 such lanes to tie and 8 to win
-       by 2×; against the CPU (split_cpu, 20 threads: 1.06 and 4.4 ms) one or two lanes. Next: the lane's resource
-       count (slots × species counts, the reaction table of the base network, 4 samplers with their tables) in
-       RTL, out of context, then XSIM bit-exact against this C model.
+       by 2×; against the CPU (split_cpu, 20 threads: 1.06 and 4.4 ms) one or two lanes.
+     - **Diffusion unit in RTL (W6, 2026-12-18; [voxel_lane.md](voxel_lane.md)).** The sampler was respecified in
+       integers ([stage1/ssa_model/diffuse.py](../stage1/ssa_model/diffuse.py)): chunked alias draws below max(17, 10/p),
+       else the table normal; one xoroshiro128** stream per (voxel, species). At ensemble scale it matches exact
+       as well as spatial_os.c does (z rms 0.90 / 0.95).
+       [stage2/rtl/diffuse_unit.sv](../stage2/rtl/diffuse_unit.sv) is XSIM bit-exact against it on 5 lattices at
+       S = 2, 4 and 8. Out of context at S = 4: 200 MHz, 14.1 k LUTs, 84 BRAM tiles (alias tables, one copy per
+       sampler; halvable), 40 DSPs. With the cycle model calibrated to XSIM: 1.43 ms (10³) and 2.98 ms (10⁵) per
+       trajectory per lane. Next: join it to lane_a's timeline mode, then an image.
 8. **Design B (RSSA/SRSSA) lane.** Already planned (design_space.md §4; study recommendation 2), with its slow path on
    the ARM. It runs exact lattice ensembles too: a lattice is a large CME, and RSSA needs only 0.002 bound updates per
    hop at high copy numbers. *Next step unchanged:* a bit-accurate C model including the counts-port schedule.

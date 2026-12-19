@@ -33,6 +33,15 @@
  * Diffusion cycles per half step: TAB 0 counts reads, draws and write-back serially, shared over S samplers;
  * TAB 1 pipelines them: max(V N reads, draw cycles / S) + V N (the moves accumulate in a second memory, merged
  * in one pass).
+ * SPEC mode (env VL_SPEC=tables file, written by stage1/ssa_model/diffuse.py `export_tables`): the diffusion is
+ * the integer specification of docs/voxel_lane.md, bit for bit (chunked alias draws, integer normal, one
+ * xoroshiro128** stream per voxel and species); cycles as stage2/rtl/diffuse_unit.sv spends them: per sampler
+ * (jobs j = v N + i with j mod S = s), the larger of its issues (one LOAD and one per draw for every job) and the
+ * makespan of its jobs on its CT = 24 contexts in job order, each job taking its issues times the turn CT
+ * (greedy: the next job to the context that frees first); plus the pipeline round trip (23), the merge
+ * (V ceil(N / min(N, S)) cycles) and control (10). Calibrated against XSIM: see docs/voxel_lane.md.
+ * With VL_SELFTEST=file (nsteps, then V N lines "s0 s1", job order): diffusion only, one trajectory, prints the
+ * final counts and RNG states (the check against the Python specification).
  * Output JSON: per-voxel-species mean and variance at T (as spatial_os), reaction events, draws by method,
  * and cycles per trajectory by phase.
  */
@@ -131,6 +140,109 @@ static double znorm(Rng *g) {   /* table with linear interpolation: the top ZB b
 }
 
 typedef struct { long long ev, bern, geo, nrm, draws, rcyc, dcyc, steps; } Cnt;
+
+/* ---- SPEC mode: the integer diffusion of stage1/ssa_model/diffuse.py ---- */
+typedef struct { uint64_t p_fix, v_fix; int64_t n_norm; uint32_t thr[16][32]; uint8_t al[16][32]; } STab;
+static int SPEC = 0, NTAB, *LMAP /* [i * 7 + m] */, SMAP[7];
+static STab *TABS;
+static int64_t SZT[1025], SSQ[257];
+static void load_spec(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) die("cannot open the tables file");
+    if (fscanf(f, "%d", &NTAB) != 1) die("tables: count");
+    TABS = calloc(NTAB, sizeof(STab));
+    for (int t = 0; t < NTAB; ++t) {
+        STab *b = &TABS[t]; long long nn;
+        if (fscanf(f, "%llu %llu %lld", (unsigned long long *)&b->p_fix, (unsigned long long *)&b->v_fix, &nn) != 3) die("tables: header");
+        b->n_norm = nn;
+        for (int c = 0; c < 16; ++c) for (int q = 0; q < 32; ++q) {
+            unsigned th; int a;
+            if (fscanf(f, "%u %d", &th, &a) != 2) die("tables: row");
+            b->thr[c][q] = th; b->al[c][q] = (uint8_t)a;
+        }
+    }
+    for (int j = 0; j < 1025; ++j) { long long z; if (fscanf(f, "%lld", &z) != 1) die("tables: ZT"); SZT[j] = z; }
+    for (int j = 0; j < 257; ++j) { long long z; if (fscanf(f, "%lld", &z) != 1) die("tables: SQ"); SSQ[j] = z; }
+    int nn;
+    if (fscanf(f, "%d", &nn) != 1 || nn != N) die("tables: species count differs from the model");
+    LMAP = malloc(sizeof(int) * N * 7);
+    for (int q = 0; q < N * 7; ++q) if (fscanf(f, "%d", &LMAP[q]) != 1) die("tables: leave map");
+    for (int r = 0; r < 7; ++r) if (fscanf(f, "%d", &SMAP[r]) != 1) die("tables: split map");
+    fclose(f);
+    SPEC = 1;
+}
+static inline uint32_t su32(Rng *g) { return (uint32_t)(nxt(g) >> 32); }
+static inline int bitlen(uint64_t v) { return v ? 64 - __builtin_clzll(v) : 0; }
+static int64_t sqrt_t(uint64_t s) {
+    if (!s) return 0;
+    int sh = bitlen(s) - 24;
+    if (sh & 1) sh++;
+    uint64_t f = sh >= 0 ? s >> sh : s << -sh;
+    int a = (int)(f >> 16); int64_t lo = (int64_t)(f & 0xFFFF);
+    int64_t r = SSQ[a] + (((SSQ[a + 1] - SSQ[a]) * lo) >> 16);
+    int h = sh / 2;
+    return h >= 0 ? r << h : r >> -h;
+}
+static int64_t spec_binom(int64_t n, const STab *t, Rng *g, Cnt *c, long long *cyc) {
+    if (n <= 0) return 0;
+    if (n < t->n_norm) {
+        int64_t k = 0, full = n / 16, r = n % 16;
+        for (int64_t q = 0; q <= full; ++q) {
+            int row = q < full ? 15 : (int)r - 1;
+            if (row < 0) break;
+            uint32_t u = su32(g), col = u >> 27, fr = u & ((1u << 27) - 1);
+            k += fr < t->thr[row][col] ? col : t->al[row][col];
+            c->bern++; c->draws++; (*cyc)++;
+        }
+        return k;
+    }
+    uint32_t u = su32(g);
+    int j = (int)(u >> 22); int64_t w = (u >> 6) & 0xFFFF;
+    int64_t z = SZT[j] + (((SZT[j + 1] - SZT[j]) * (2 * w + 1)) >> 17);
+    int64_t sg = sqrt_t((uint64_t)n * t->v_fix);
+    __int128 acc = (__int128)n * (__int128)t->p_fix * 4096 + (__int128)z * sg + ((__int128)1 << 43);
+    int64_t k = (int64_t)(acc >> 44);
+    c->nrm++; c->draws++; (*cyc)++;
+    return k < 0 ? 0 : k > n ? n : k;
+}
+/* one half step; gv[v N + i] = the job's stream */
+static void spec_diffuse(int64_t *x, int64_t *mv, Rng *gv, Cnt *c) {
+    const int CT = 24, RT = 23;
+    memset(mv, 0, sizeof(int64_t) * V * N);
+    long long cs[64] = {0}, cl[64] = {0}, cf[64][24];
+    memset(cf, 0, sizeof(cf));
+    for (int v = 0; v < V; ++v) {
+        int m = nnb[v];
+        for (int i = 0; i < N; ++i) {
+            int64_t n = x[(size_t)v * N + i];
+            long long cyc = 0;
+            int j = v * N + i;
+            if (hop[i] > 0 && n && m) {
+                int64_t L = spec_binom(n, &TABS[LMAP[i * 7 + m]], &gv[j], c, &cyc);
+                if (L) {
+                    mv[(size_t)v * N + i] -= L;
+                    int64_t rem = L;
+                    for (int u = 0; u < m; ++u) {
+                        int64_t k = u == m - 1 ? rem : spec_binom(rem, &TABS[SMAP[m - u]], &gv[j], c, &cyc);
+                        mv[(size_t)nbr[v * 6 + u] * N + i] += k; rem -= k;
+                    }
+                }
+            }
+            cs[j % S] += 1 + cyc;                         /* its LOAD and its draws */
+            {   /* list scheduling on the sampler's contexts */
+                long long *f = cf[j % S]; int b = 0;
+                for (int q = 1; q < CT; ++q) if (f[q] < f[b]) b = q;
+                f[b] += (1 + cyc) * CT;
+                if (f[b] > cl[j % S]) cl[j % S] = f[b];
+            }
+        }
+    }
+    long long mx = 0;
+    for (int q = 0; q < S && q < 64; ++q) { long long t = cs[q] > cl[q] ? cs[q] : cl[q]; if (t > mx) mx = t; }
+    int P = N < S ? N : S;
+    c->dcyc += mx + RT + (long long)V * ((N + P - 1) / P) + 10;
+    for (int q = 0; q < V * N; ++q) x[q] += mv[q];
+}
 
 /* Binomial(n, p) as the hardware does it; adds its sampler cycles to *cyc */
 static int64_t binom_hw(Rng *g, int64_t n, double p, Cnt *c, long long *cyc) {
@@ -244,6 +356,23 @@ int main(int argc, char **argv) {
 #ifdef _OPENMP
     double w0 = omp_get_wtime();
 #endif
+    if (getenv("VL_SPEC")) load_spec(getenv("VL_SPEC"));
+    if (SPEC && S > 64) die("at most 64 samplers");
+    if (SPEC && getenv("VL_SELFTEST")) {
+        FILE *f = fopen(getenv("VL_SELFTEST"), "r"); int ns;
+        if (!f || fscanf(f, "%d", &ns) != 1) die("selftest file");
+        Rng *gv = malloc(sizeof(Rng) * V * N);
+        for (int v = 0; v < V * N; ++v) if (fscanf(f, "%llu %llu", (unsigned long long *)&gv[v].s[0], (unsigned long long *)&gv[v].s[1]) != 2) die("selftest rng");
+        fclose(f);
+        int64_t *x = malloc(sizeof(int64_t) * V * N), *mv = malloc(sizeof(int64_t) * V * N);
+        for (int q = 0; q < V * N; ++q) x[q] = x0[q];
+        Cnt c = {0};
+        for (int s = 0; s < ns; ++s) spec_diffuse(x, mv, gv, &c);
+        for (int q = 0; q < V * N; ++q) printf("%lld%c", (long long)x[q], q == V * N - 1 ? '\n' : ' ');
+        for (int v = 0; v < V * N; ++v) printf("%llu %llu\n", (unsigned long long)gv[v].s[0], (unsigned long long)gv[v].s[1]);
+        printf("draws %lld alias %lld normal %lld cycles %lld\n", c.draws, c.bern, c.nrm, c.dcyc);
+        return 0;
+    }
     ZTAB = malloc(sizeof(double) * ((1 << ZB) + 1));
     for (int i = 0; i <= (1 << ZB); ++i) ZTAB[i] = qnorm((i == 0 ? 0.25 : i == (1 << ZB) ? (1 << ZB) - 0.25 : i) / (double)(1 << ZB));
     int steps = (int)ceil(T / DT - 1e-9);
@@ -255,17 +384,19 @@ int main(int argc, char **argv) {
         int64_t *x = malloc(sizeof(int64_t) * V * N), *mv = malloc(sizeof(int64_t) * V * N);
         double *a = malloc(sizeof(double) * M), *ls = calloc((size_t)V * N, sizeof(double)), *lq = calloc((size_t)V * N, sizeof(double));
         Cnt c = {0};
+        Rng *gv = malloc(sizeof(Rng) * V * N);
         #pragma omp for schedule(dynamic, 4)
         for (int k = 0; k < K; ++k) {
             Rng g; seed_rng(&g, seed * 1000003ull + (uint64_t)k);
+            for (int v = 0; v < V * N; ++v) seed_rng(&gv[v], (seed * 1000003ull + (uint64_t)k) * 131ull + 7ull + (uint64_t)v);
             for (int q = 0; q < V * N; ++q) x[q] = x0[q];
             for (int s = 0; s < steps; ++s) {
                 double h = fmin(DT, T - s * DT);
-                diffuse(x, mv, h / 2, &g, &c);
+                if (SPEC) spec_diffuse(x, mv, gv, &c); else diffuse(x, mv, h / 2, &g, &c);
                 long long mx = 0;
                 for (int v = 0; v < V; ++v) { long long e = react(x, v, h, &g, a); c.ev += e; if (e > mx) mx = e; }
                 c.rcyc += (long long)SLOTS * (mx + 1) + DRAIN;
-                diffuse(x, mv, h / 2, &g, &c);
+                if (SPEC) spec_diffuse(x, mv, gv, &c); else diffuse(x, mv, h / 2, &g, &c);
                 c.steps++;
             }
             for (int q = 0; q < V * N; ++q) { ls[q] += (double)x[q]; lq[q] += (double)x[q] * (double)x[q]; }
@@ -276,17 +407,17 @@ int main(int argc, char **argv) {
             tot.ev += c.ev; tot.bern += c.bern; tot.geo += c.geo; tot.nrm += c.nrm; tot.draws += c.draws;
             tot.rcyc += c.rcyc; tot.dcyc += c.dcyc; tot.steps += c.steps;
         }
-        free(x); free(mv); free(a); free(ls); free(lq);
+        free(x); free(mv); free(a); free(ls); free(lq); free(gv);
     }
     double wall = 0;
 #ifdef _OPENMP
     wall = omp_get_wtime() - w0;
 #endif
-    printf("{\"M\":%d,\"N\":%d,\"V\":%d,\"T\":%g,\"dt\":%g,\"trajectories\":%d,\"nb\":%d,\"mu0\":%g,\"zb\":%d,\"samplers\":%d,\"slots\":%d,\"tab\":%d,\"cf\":%d,"
+    printf("{\"M\":%d,\"N\":%d,\"V\":%d,\"T\":%g,\"dt\":%g,\"trajectories\":%d,\"nb\":%d,\"mu0\":%g,\"zb\":%d,\"samplers\":%d,\"slots\":%d,\"tab\":%d,\"cf\":%d,\"spec\":%d,"
            "\"wall_s\":%.3f,\"reaction_events_per_traj\":%.6g,\"draws_per_traj\":%.6g,\"bernoulli_draws_per_traj\":%.6g,"
            "\"geometric_draws_per_traj\":%.6g,\"normal_draws_per_traj\":%.6g,\"reaction_cycles_per_traj\":%.6g,"
            "\"diffusion_cycles_per_traj\":%.6g,\"cycles_per_traj\":%.6g,\"mean\":[",
-           M, N, V, T, DT, K, NB, MU0, ZB, S, SLOTS, TAB, CF, wall, (double)tot.ev / K, (double)tot.draws / K, (double)tot.bern / K,
+           M, N, V, T, DT, K, NB, MU0, ZB, S, SLOTS, TAB, CF, SPEC, wall, (double)tot.ev / K, (double)tot.draws / K, (double)tot.bern / K,
            (double)tot.geo / K, (double)tot.nrm / K, (double)tot.rcyc / K, (double)tot.dcyc / K, (double)(tot.rcyc + tot.dcyc) / K);
     for (int q = 0; q < V * N; ++q) printf("%s%.8g", q ? "," : "", sum[q] / K);
     printf("],\"var\":[");
