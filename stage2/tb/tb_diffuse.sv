@@ -16,7 +16,7 @@ module tb_diffuse #(parameter int NV = 64, NS = 3, S = 4, C = 32, NT = 32, HM = 
     // inputs start defined: the netlist propagates an X address pessimistically where the RTL does not
     logic [5:0] nb_wa = '0, xl_wa = '0, x_ra = '0;
     logic [41:0] nb_wd = '0;
-    logic [7:0] lm_wa = '0; logic [6:0] lm_wd = '0;
+    logic [10:0] lm_wa = '0; logic [6:0] lm_wd = '0;
     logic [2:0] sm_wa = '0; logic [6:0] sm_wd = '0;
     logic [6:0] tp_wa = '0; logic [82:0] tp_wd = '0;
     logic [$clog2(NT)+8:0] ta_wa = '0; logic [32:0] ta_wd = '0;
@@ -26,7 +26,7 @@ module tb_diffuse #(parameter int NV = 64, NS = 3, S = 4, C = 32, NT = 32, HM = 
     // with NETLIST, diffuse_unit is the adapter around the synthesized netlist: the parameters must still
     // be passed (they size its ports; left at their defaults, the netlist's upper hop bits would float)
     diffuse_unit #(.NV(NV), .NS(NS), .CB(CB), .S(S), .C(C), .NT(NT), .HM(HM)) dut (
-        .clk(clk), .start(start), .busy(busy), .done(done), .cfg_hop(hop),
+        .clk(clk), .start(start), .busy(busy), .done(done), .cfg_hop(hop), .bank(3'd0), .thin(1'b0),
         .nb_we(nb_we), .nb_wa(nb_wa), .nb_wd(nb_wd), .lm_we(lm_we), .lm_wa(lm_wa), .lm_wd(lm_wd),
         .sm_we(sm_we), .sm_wa(sm_wa), .sm_wd(sm_wd), .tp_we(tp_we), .tp_wa(tp_wa), .tp_wd(tp_wd),
         .ta_we(ta_we), .ta_wa(ta_wa), .ta_wd(ta_wd), .xl_we(xl_we), .xl_wa(xl_wa), .xl_wd(xl_wd),

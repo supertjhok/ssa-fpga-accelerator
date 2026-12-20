@@ -68,11 +68,10 @@ def table_entries(job) -> list[tuple[int, int, int]]:
     split maps, tables, the barrier kinds. Not the jobs' RNG states (job_entries: per lane)."""
     dsp = sorted({i for sp in job.div_masks for i in sp})
     e = [(int(op), int(a, 16), int(d, 16)) for op, a, d in
-         (l.split() for l in config_cmds(job.shape, job.leave, job.split, job.thin, dsp))]
+         (l.split() for l in config_cmds(job.shape, job.leave, job.split, job.thin, dsp, job.extra_leave))]
     e += [(host.VX_NB, v, 0) for v in range(len(job.nbr), K)]       # slots beyond the lattice: no neighbours
     for w in range(len(job.tl.D)):
-        nh, div = job.kinds.get(w, (None, False))
-        e.append((host.VX_WK, w, (int(div) << 2) | (3 if nh is None else nh)))
+        e.append((host.VX_WK, w, job.barrier_word(w)))
     return e
 
 
@@ -151,5 +150,5 @@ def reference(job, cfg, ntraj: int, seed: int, first: int) -> list[list[list]]:
     for n in range(ntraj):
         out.append(VX.simulate(job.cm, cfg, job.tl, job.barriers[-1], x0, streams, job.nbar,
                                nbr, job.hop, job.leave, job.split, dr, kinds=job.kinds, div_masks=job.div_masks,
-                               jobs=jobs, thin_t=job.thin))
+                               jobs=jobs, thin_t=job.thin, banks=job.banks, extra_leave=job.extra_leave))
     return out

@@ -87,6 +87,11 @@ class Preferences:
     split_cpu_levels: int | str = 0        # geometric cuts inside the first IR lattice step, or "auto"
     split_gpu_kdt: float = 0.05
     split_gpu_levels: int | str = 0
+    board_vx_kdt: float = 0.05
+    board_vx_levels: int | str = 0
+    outputs: tuple[str, ...] | None = None  # report and validate only these values at every grid time
+    check_stages: int = 1                  # 2 allows a predeclared interim check at half budget
+    check_power: float | None = None       # target joint pass probability for zero bias under normal planning
 
     @property
     def stats(self) -> list[str]:
@@ -120,6 +125,8 @@ class Plan:
     score: float = 0.0
     feasible: bool = True
     why: str = ""
+    check_time_s: float = 0.0              # sequential reference work included in time_s
+    check_energy_j: float = 0.0
 
     def label(self) -> str:
         s = " + ".join(self.engines)
@@ -165,6 +172,11 @@ class Result:
     def report(self, top: int = 12) -> str:
         L = [f"{self.problem}, T = {self.T:g}: {self.n} trajectories in {self.wall_s:.1f} s",
              f"plan: {self.plan.label()}  (predicted {self.plan.time_s:.1f} s, {self.plan.energy_j:.0f} J)"]
+        if self.plan.approx:
+            L.append(f"planned reference budget {self.plan.n_check} trajectories "
+                     f"({self.plan.check_time_s:.3g} s and {self.plan.check_energy_j:.3g} J beyond production)")
+        if self.profile.get("outputs"):
+            L.append(f"scope limited to {len(self.species)} requested outputs at each time")
         mix = {}
         for c in self.chunks:
             mix[c["engine"]] = mix.get(c["engine"], 0) + c["n"]
@@ -180,6 +192,10 @@ class Result:
         L.append("energy, measured: " + "; ".join(parts) if parts else "energy: not measured")
         if self.bias_check:
             b = self.bias_check
+            if "looks" in b:
+                L.append(f"reference cost {b['added_exact_n']} extra trajectories in {b['added_wall_s']:.3g} s "
+                         f"({b['in_plan_exact_n']} already available, budget {b['budget']}, "
+                         f"{len(b['looks'])} checks)")
             L.append(f"bias check ({b['exact_n']} exact vs {b['approx_n']} {b['engine']}): "
                      f"{b['status'].upper()} on {b['tested_species']} grid values "
                      f"({b['untested_rare_species']} sparse, {b['constant_outputs']} constant on either side); worst " +
@@ -397,7 +413,7 @@ def _configure_splits(p: E.Problem, prefs: Preferences, engines: list[E.Engine])
     schedules = {}
     initial = None
     for eng in engines:
-        if not isinstance(eng, (E.SplitCpu, E.SplitGpu)):
+        if not isinstance(eng, (E.SplitCpu, E.SplitGpu, E.BoardVx)):
             continue
         kdt = getattr(prefs, eng.name + "_kdt")
         requested = getattr(prefs, eng.name + "_levels")
@@ -420,9 +436,32 @@ def _configure_splits(p: E.Problem, prefs: Preferences, engines: list[E.Engine])
     return schedules
 
 
+def _outputs(p, prefs):
+    """Resolve the estimands before looking at any pilot or production samples."""
+    names = p.values
+    if prefs.outputs is None:
+        return names, None
+    requested = prefs.outputs
+    if isinstance(requested, str) or not requested or len(set(requested)) != len(requested):
+        raise ValueError("outputs must be a non-empty sequence of distinct names")
+    positions = []
+    for name in requested:
+        if names.count(name) != 1:
+            raise ValueError(f"unknown or ambiguous output {name!r}")
+        positions.append(names.index(name))
+    return list(requested), [g * len(names) + i for g in range(len(p.times)) for i in positions]
+
+
 def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[dict, dict, dict]:
     """Structure, eligibility, pilots and rates. Returns (profile, rates, pilot moments)."""
     key = _key(p)
+    outputs, idx = _outputs(p, prefs)
+    if idx is not None:
+        key += "|outputs=" + json.dumps(outputs, separators=(",", ":"))
+    if type(prefs.check_stages) is not int or prefs.check_stages not in (1, 2):
+        raise ValueError("check_stages must be 1 or 2")
+    if prefs.check_power is not None and not 0 < prefs.check_power < 1:
+        raise ValueError("check_power must lie strictly between 0 and 1")
     schedules = {}
     if p.lattice is not None or "lattice" in p.features:
         schedules = _configure_splits(p, prefs, engines)
@@ -431,7 +470,9 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
     learned = _learned(key)
     prof = dict(name=p.name, M=p.M, N=p.N, max_order=p.max_order, lane_size=p.lane_size, key=key,
                 lattice=None, eligible={}, excluded={}, features=sorted(p.features), grid=len(p.times),
-                values=len(p.values), windowed=_windowed_lanes(p), split_schedules=schedules)
+                values=len(outputs), windowed=_windowed_lanes(p), split_schedules=schedules)
+    if idx is not None:
+        prof["outputs"] = outputs
     if p.lattice is not None:
         V = int(np.prod(p.lattice.shape))
         prof["lattice"] = dict(shape=list(p.lattice.shape), voxels=V)
@@ -542,6 +583,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
     # kurtosis, for sizing n from a precision target
     if pilot_moms:
         allm = Moments.merge_all([q for v in pilot_moms.values() for q in v])
+        if idx is not None:
+            allm = allm.select(idx)
         live = allm.var > 0
         prof["pilot_max_exkurt"] = float(np.max(allm.exkurt[live])) if live.any() else 0.0
         prof["pilot_exkurt_p90"] = float(np.quantile(allm.exkurt[live], 0.9)) if live.any() else 0.0
@@ -583,16 +626,35 @@ def _n_check(prefs: Preferences, n: int, species: int = 64, *, approx_n: float |
     This is a planning heuristic, not the probability of accepting equivalence. E5 found a
     check sized for the mean alone (max(1000, (3/a)^2)) caught a 0.13 variance bias 0 times in 20.
     Skewness and kurtosis would need 3-12x more; the report gives their detectable bias instead.
-    `species` counts all requested outputs across grid times, including observables."""
+    `species` counts all requested outputs across grid times, including observables.
+
+    With check_power, require enough room for both the interval radius
+    and a simultaneous normal quantile of the observed absolute gaps at
+    zero bias. This models all requested moments and caps exact work at n.
+    Estimated standard errors, nonnormality and the cap can reduce power.
+    """
     a = max(prefs.accuracy, 1e-3)
     stats = [s for s in prefs.stats if s in CHECK_VERIFIES] or ["mean"]
-    thr = _check_threshold(species * len(prefs.stats))
+    tests = max(1, species * len(prefs.stats))
+    thr = _check_threshold(tests * prefs.check_stages)
+    margin = CHECK_POWER_Z
+    if prefs.check_power is not None:
+        from scipy.stats import norm
+        stats = prefs.stats
+        margin = float(norm.isf((1 - prefs.check_power) / (2 * tests)))
     approx_n = n if approx_n is None else approx_n
     need = 1000
     for s in stats:
-        room = (a / (thr + CHECK_POWER_Z)) ** 2 / SE_FACTOR[s] - 1.0 / max(approx_n, 1)
+        room = (a / (thr + margin)) ** 2 / SE_FACTOR[s] - 1.0 / max(approx_n, 1)
         need = max(need, math.ceil(1.0 / room) if room > 0 else n)
     return int(min(n, need))
+
+
+def _check_targets(budget, stages):
+    """Cumulative exact counts, fixed before examining the differences."""
+    if stages == 2 and budget > 1:
+        return [(budget + 1) // 2, budget]
+    return [budget]
 
 
 # Ablations of the execution model, for measuring what each part buys (paper experiment E10).
@@ -721,17 +783,23 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
                 share_a = sh[a.engine]
                 n_check = _n_check(prefs, n, values * prof.get("grid", 1), approx_n=n * share_a)
                 check = None
+                production_s, production_j = T, Ej
                 n_in = sum(sh.get(r.engine, 0) for r in S) * n
                 if n_in < n_check:
-                    ex = min(pool, key=lambda r: _schedule([r], n_check - n_in)[0], default=None)
+                    # Price all calls, including a second startup if the interim look is inconclusive.
+                    targets = [n_in] + [t for t in _check_targets(n_check, prefs.check_stages) if t > n_in]
+                    calls = [b - a for a, b in zip(targets, targets[1:])]
+                    ex = min(pool, key=lambda r: sum(_schedule([r], m)[0] for m in calls), default=None)
                     if ex is None:
                         continue
-                    Tc, shc = _schedule([ex], n_check - n_in)
-                    T += Tc
-                    Ej += _energy([ex], shc, n_check - n_in, Tc, prefs)
+                    for m in calls:
+                        Tc, shc = _schedule([ex], m)
+                        T += Tc
+                        Ej += _energy([ex], shc, m, Tc, prefs)
                     check = ex.engine
                 bias = {s: share_a * b.get(s, 0.0) for s in st}
-                plans.append(Plan([r.engine for r in grp], a.engine, check, n, n_check, T, Ej, bias, sh))
+                plans.append(Plan([r.engine for r in grp], a.engine, check, n, n_check, T, Ej, bias, sh,
+                                  check_time_s=T - production_s, check_energy_j=Ej - production_j))
     if not plans:
         return []
     for p in plans:
@@ -910,7 +978,7 @@ def _bias_check(approx: list[Moments], exact: list[Moments], prefs: Preferences,
         raise ValueError("incompatible bias check outputs or grid")
     sa, sx = jackknife_se(approx, prefs.stats), jackknife_se(exact, prefs.stats)
     groups = min(len(approx), len(exact))
-    thr = _check_threshold(size * len(prefs.stats), groups)
+    thr = _check_threshold(size * len(prefs.stats) * prefs.check_stages, groups)
     norm = scale(X)
     # No relative scale exists at a constant reference. Use absolute units.
     for s in ("mean", "var"):
@@ -973,6 +1041,7 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     say = print if verbose else (lambda *a, **k: None)
     t_an = time.perf_counter()
     prof, rates, pilot = analyze(p, prefs, list(engines.values()))
+    outputs, idx = _outputs(p, prefs)
     prof["analysis_s"] = time.perf_counter() - t_an
     say(f"analysis {prof['analysis_s']:.1f} s: {p.M} reactions, {p.N} species, features "
         + ",".join(prof["features"]) + (f", {len(p.times)} grid times" if len(p.times) > 1 else "") + "; eligible "
@@ -995,7 +1064,7 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     for q in plans[1:6]:
         say(f"   alt: {q.label():45s} {q.time_s:9.1f} s {q.energy_j:9.0f} J  score {q.score:.3f}")
     if plan_only:
-        return Result(p.name, T, asdict(prefs), best, plans[1:], p.values, {}, {}, 0, [], 0.0, {}, None, prof,
+        return Result(p.name, T, asdict(prefs), best, plans[1:], outputs, {}, {}, 0, [], 0.0, {}, None, prof,
                       times=list(p.times))
     t_set = time.perf_counter()
     for x in set(best.engines) | ({best.check} if best.check else set()):
@@ -1005,7 +1074,15 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     meter.start()
     t0 = time.perf_counter()
     streams = dict(next=0, chunk=0)
-    chunks = _execute(p, best, rates, engines, prefs, seed, streams, n, best.engines)
+
+    def dispatch(count, names):
+        result = _execute(p, best, rates, engines, prefs, seed, streams, count, names)
+        if idx is not None:
+            for c in result:
+                c.parts = [q.select(idx) for q in c.parts]
+        return result
+
+    chunks = dispatch(n, best.engines)
     discarded = []
     bc, notes = None, []
     exact_names = set(EXACT).difference(prof.get("windowed", ()))
@@ -1013,18 +1090,42 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
         ap = [q for c in chunks if c.engine == best.approx for q in c.parts]
         ex = [q for c in chunks if c.engine in exact_names for q in c.parts]
         # Dispatcher shares may differ from the plan, especially in the tail.
-        needed = _n_check(prefs, n, len(p.values) * len(p.times), approx_n=sum(q.n for q in ap))
-        short = max(needed, best.n_check) - int(sum(q.n for q in ex))
-        if short > 0:
-            ck = best.check or max((x for x in exact_names if x in rates), key=lambda x: rates[x].traj_per_s)
-            chk = _execute(p, best, rates, engines, prefs, seed, streams, short, [ck])
-            ex += [q for c in chk for q in c.parts]
-            for c in chk:
-                c.info["role"] = "bias check"
-            chunks += chk
-        bc = _bias_check(ap, ex, prefs, best.approx, p.times)
+        needed = _n_check(prefs, n, len(outputs) * len(p.times), approx_n=sum(q.n for q in ap))
+        budget = max(needed, best.n_check)
+        in_plan = int(sum(q.n for q in ex))
+        checks, looks = [], []
+        added_wall = 0.0
+        for target in _check_targets(budget, prefs.check_stages):
+            short = target - int(sum(q.n for q in ex))
+            if short > 0:
+                ck = best.check or max((x for x in exact_names if x in rates), key=lambda x: rates[x].traj_per_s)
+                start = time.perf_counter()
+                if ck not in best.engines and not best.check and not checks:
+                    engines[ck].prepare(p, prefs.threads)
+                chk = dispatch(short, [ck])
+                added_wall += time.perf_counter() - start
+                ex += [q for c in chk for q in c.parts]
+                for c in chk:
+                    c.info["role"] = "bias check"
+                checks += chk
+            bc = _bias_check(ap, ex, prefs, best.approx, p.times)
+            looks.append(dict(exact_n=bc["exact_n"], status=bc["status"], threshold_z=bc["threshold_z"]))
+            if bc["status"] != "unresolved" or bc["exact_n"] >= budget:
+                break
+        bc.update(budget=budget, in_plan_exact_n=in_plan, added_exact_n=bc["exact_n"] - in_plan,
+                  added_wall_s=added_wall, looks=looks, alpha_per_look=0.01 / prefs.check_stages,
+                  check_chunks=[dict(engine=c.engine, n=c.n, seed=c.seed, first=c.first) for c in checks])
+        if prefs.check_power is not None:
+            bc["target_power"] = prefs.check_power
+            if budget == n:
+                notes.append("Reference budget reached the ensemble size. The requested check power may be unattainable.")
+        # Do not mix a data-dependent number of validation samples into production moments.
+        if prefs.check_stages == 1:
+            chunks += checks
+        else:
+            discarded = checks
         if not bc["pass"]:
-            kept = [c for c in chunks if c.engine in exact_names]
+            kept = [c for c in chunks + discarded if c.engine in exact_names]
             left = n - sum(c.n for c in kept)
             cost, engine = min((_schedule([r], left)[0] if left > 0 else 0.0, x)
                                for x, r in rates.items() if x in exact_names)
@@ -1033,7 +1134,7 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
                 discarded = [c for c in chunks if c.engine == best.approx]
                 if left > 0:
                     engines[engine].prepare(p, prefs.threads)
-                    kept += _execute(p, best, rates, engines, prefs, seed, streams, left, [engine])
+                    kept += dispatch(left, [engine])
                 chunks = kept
                 notes.append("The returned ensemble uses only exact trajectories after the bias check.")
             else:
@@ -1071,7 +1172,7 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
                **({"role": c.info["role"]} if "role" in c.info else {}), **({"t": c.info["t"]} if "t" in c.info else {}),
                **({"drain_s": round(c.info["drain_s"], 3)} if "drain_s" in c.info else {})) for c in chunks]
     prov = _provenance(p, chunks, engines)
-    res = Result(p.name, T, asdict(prefs), best, plans[1:], p.values, st, se, int(allm.n), cl, wall, energy, bc, prof,
+    res = Result(p.name, T, asdict(prefs), best, plans[1:], outputs, st, se, int(allm.n), cl, wall, energy, bc, prof,
                  notes, list(p.times), prov)
     _log(prof, executed, bc, best, wall, energy, n, prov)
     return res

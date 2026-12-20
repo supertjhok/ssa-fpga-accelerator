@@ -399,3 +399,115 @@ the kept RNG (the rerun below), the board matches the GPU's speed.
 | W6 exit test (accuracy, time, energy against split_cpu / split_gpu) | done (§6): same accuracy; the board level with split_gpu in speed and 3.0–6.4× split_cpu's; 8.1–8.5× less energy than the GPU (PL rails, gross) |
 | The supervisor's board route for lattices | done (§6): engines.BoardVx, planned and run end to end with its bias check |
 | Per-trajectory reload on the ARM | done (§6): LOAD_SLOT keeps the RNG (bit 8), counts broadcast; ~0.5 → 0.02–0.14 ms per round; XSIM (sim_vens.py) and board bit-exact |
+
+## 8. Startup refinement
+
+The voxel compiler accepts `compile_vx(ir, T, levels=6)`. In integrated diffusion time τ,
+the original first interval of width h₀ becomes seven intervals with widths
+h₀ × (1, 1, 2, 4, 8, 16, 32) / 64. Subsequent diffusion barriers and the output grid
+stay in place. Every voxel follows the same schedule. With level zero the original
+barrier words remain valid.
+
+### Implementation
+
+At a step change the first pass closes the preceding interval and the second opens
+the following interval. A single probability for both passes would give the wrong
+exposure. Each pass selects a bank b for its own half step of width h₀ / 2^(b+1).
+The compiler calculates each per-face probability as −expm1(−k h₀ / 2^(b+1)).
+The supervisor's [startup heuristic](python_api.md#refining-the-first-cpu-cuda-or-fpga-splitting-step)
+can select the number of levels, or the caller can supply it explicitly.
+
+| Configuration | Encoding |
+|---|---|
+| `VX_WK` word at window w | Bits 1–0 give the half-step count, bit 2 enables division, bits 5–3 select the first bank, bits 8–6 the second |
+| `VX_LM` address | 256 × bank + 16 × species + face count |
+| Division | Always reads bank zero at 16 × species + 9, even after a nonzero bank |
+| Table sharing | Entries with the same fixed-point probability and normal cutover share a table |
+
+The maximum is seven cuts, subject to 32 shared tables and 512 timeline windows.
+Division-only pauses consume no half steps. Refused schedules remain visible in
+the supervisor's exclusions. The 10G image ID is `0x55A20410` for the four-lane
+build. The supervisor accepts `0x55A10410` only at level zero. A successful
+[build](../stage3/README.md) writes `image_id.txt` next to the bitstream. The
+preferred directory for the banked image is `stage3/build/img_vx4x16x16_refined_net`.
+The host checks the live ID before loading a refined model.
+
+### Verification
+
+* `python stage2/sim_vtop.py refine corner --size 16 16` ran both lanes through
+  the bus and DMA in XSIM. The refined 8×8 growth and division case matched
+  all 192 records and every job's final RNG state with 19 barriers, 4,355 draws
+  and 65,857 diffusion cycles. The legacy corner case matched all 64 records,
+  RNG states and 17 barriers.
+* `python stage2/sim_vens.py refine_short --ntraj 2` matched all records and
+  barrier counts for two lanes running two consecutive trajectories each.
+  Two divisions coincide with changes of bank. One division occurs on its own.
+* Vivado 2026.1 routed one 16×16 lane out of context for xc7z045ffg900-2
+  with `synth_voxel.tcl -tclargs 5 impl 4 24 32`. The four samplers passed
+  the memory checks. The lane used 39,544 LUTs, 29,687 registers, 75 BRAM
+  tiles and 93 DSPs. Setup and hold slack were +0.078 and +0.037 ns.
+  This constrains internal paths only. Top-level I/O and clock skew require
+  the integrated image.
+* The four-lane 10G build for the ZC706 met the 200 MHz PL clock after
+  post-route physical optimization. Final setup and hold slack were +0.006
+  and +0.026 ns with zero failing endpoints. All 270,664 routable nets
+  were fully routed and all four bus-skew constraints passed. All 16 samplers
+  passed the memory checks. Utilization was 169,534 LUTs, 136,142 registers, 414 BRAM
+  tiles and 372 DSPs. The timing margin is small. Check each new build.
+  Physical-board validation of this revision remains pending.
+
+### Accuracy at matched barrier count
+
+The growing 8×8 `lin2d` benchmark starts with 6,400 A and 6,400 B in one corner.
+The endpoints were the means and variances of A, B and C in that voxel at T = 0.5.
+Each schedule used the same seeds, 8,192 integer-specification trajectories,
+16,384 independent exact RSSA references and 51 barriers. The tolerance was 0.20.
+The values below are maxima across the three species. The upper bounds include
+the approximate simultaneous interval radius over the six comparisons per schedule.
+
+| Schedule | Mean gap in reference SDs | Mean upper bound | Relative variance gap | Variance upper bound | Decision |
+|---|---:|---:|---:|---:|---|
+| Uniform, k dt = 0.044 | 3.0961 | 3.1439 | 0.2334 | 0.2883 | Fail |
+| Six startup cuts, k dt = 0.05 | 0.0757 | 0.1238 | 0.0175 | 0.0846 | Pass |
+
+```text
+python study/w6_refinement.py --n 8192 --nref 16384 --workers 16 --seed 912 --levels 0 --kdt .044
+python study/w6_refinement.py --n 8192 --nref 16384 --workers 16 --seed 912 --levels 6
+```
+
+The comparison fixes the number of passes. Cycle counts can vary with the
+population and probability in each pass. The pass covers only these terminal
+corner statistics in the integer model. Other voxels, earlier observations and
+on-board ensembles require their own checks.
+
+### Reference cost
+
+`python study/w6_validation_cost.py` forces 8,192 CUDA trajectories with an
+exact CPU check and disables fallback for measurement. All rows use the same
+0.20 limit and first two moments. Times are extra reference wall times on one
+host, excluding pilots, setup and production.
+
+| Cuts | Outputs | Power target | Looks planned | Exact budget | Used | Seconds | Decision |
+|---:|---|---|---:|---:|---:|---:|---|
+| 0 | Corner | Default | 2 | 1,180 | 590 | 0.402 | Fail |
+| 6 | Corner | Default | 2 | 1,180 | 1,180 | 0.731 | Unresolved |
+| 6 | Corner | Default | 1 | 1,034 | 1,034 | 0.617 | Unresolved |
+| 6 | All 192 | Default | 1 | 2,092 | 2,092 | 1.189 | Unresolved |
+| 6 | Corner | 0.80 | 1 | 1,915 | 1,915 | 1.149 | Unresolved |
+| 6 | Corner | 0.80 | 2 | 2,143 | 2,143 | 1.257 | Unresolved |
+
+The interim check saved half the budget for the clear failure. For the refined
+GPU run the interim check added work. Limiting the scientific question to the
+corner reduced the single-look budget by 51%. It also narrowed the scope of
+the result. The full-grid check included 14 constant and 34 sparse values.
+These smaller GPU checks did not establish equivalence.
+
+To separate sample cost from solver bias, `python study/w6_validation_cost.py --trials 200`
+replays paired trials with three independent standard normal outputs and a shift
+in the first mean. Each trial uses 8,192 production samples and the same reference
+stream across policies. At zero shift, a single look passed 45/200 times with
+the default detection budget and 182/200 with `check_power=0.8`. Two looks passed
+32/200 and 167/200 respectively. At the 0.20 boundary every policy returned
+unresolved in all trials. At a shift of 0.50 all trials failed and both staged
+policies stopped at the first look. These are results for a Gaussian control.
+They do not establish coverage for sparse or non-Gaussian lattice counts.

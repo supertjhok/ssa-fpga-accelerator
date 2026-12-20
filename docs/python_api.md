@@ -148,6 +148,10 @@ rates); `model` is then the expanded network (`study/spatial.py`).
 | `threads`, `pilot_s`, `fallback_exact` | 20, 3.0, True | |
 | `split_cpu_kdt`, `split_gpu_kdt` | 0.05 | Maximum initial per-face hop rate times the ordinary split step |
 | `split_cpu_levels`, `split_gpu_levels` | 0 | Extra geometric startup cuts for IR lattices, integer 0 through 20 or `"auto"` |
+| `board_vx_kdt`, `board_vx_levels` | 0.05, 0 | Voxel lane step in integrated diffusion time and startup cuts, 0 through 7 or `"auto"` |
+| `outputs` | None | Names of species and observables to return and validate, in order, at every grid time. The default includes all values. |
+| `check_stages` | 1 | Use 2 for one interim decision at half the reference budget. |
+| `check_power` | None | Optional planning target between 0 and 1 for passing all comparisons when the true gaps are zero |
 
 `Result` holds `stats` and `se` (dicts of arrays by statistic: mean, var, skew, exkurt), `species`, `n`, `plan` and
 `alternatives` (`Plan`: engines, predicted time and energy, predicted bias, shares, score), `chunks` (what ran where,
@@ -185,7 +189,53 @@ with exact trajectories when allowed by `fallback_exact` and `fallback_max`. The
 describes the original approximation even when `fallback_used` is true. If fallback is
 disabled or exceeds budget, the returned ensemble includes unverified approximate results.
 
-### Refining the first CPU or CUDA splitting step
+### Controlling exact reference cost
+
+Choose the outputs and number of checks before running the simulation. For example, to
+study the initially occupied voxel on the growing binding lattice, use
+
+```python
+prefs = supervise.Preferences(
+    accuracy=0.2, order=2, n=8192,
+    outputs=("A@0", "B@0", "C@0"), check_stages=2,
+    board_vx_levels="auto", split_cpu_levels="auto", split_gpu_levels="auto",
+)
+result = supervise.run(lattice_model, T=0.5, prefs=prefs)
+print(result.report())
+```
+
+The engines still simulate the entire system. Only the requested columns enter the
+precision estimate, check budget, decision and returned arrays. The scope is part
+of the learned bias key. A pass here covers six comparisons at T. It says nothing
+about other voxels. Use independent samples after exploratory output selection.
+
+The default budget estimates how many samples would detect a shift in a mean
+or variance. To plan for confirming agreement instead, set `check_power=0.8`.
+For m comparisons and target p, the planner reserves room for the simultaneous
+interval radius plus a normal quantile at 1 − (1 − p)/(2m) standard errors.
+It includes uncertainty from both ensembles and uses all requested moments.
+This can increase the reference budget considerably. The target is a planning
+estimate under Gaussian sampling assumptions. Nonzero bias, rare counts,
+estimated standard errors, uneven groups and the cap at n can reduce actual
+power. This setting leaves the pass and fail criteria unchanged.
+
+With two stages, the supervisor divides the nominal 1% family error budget equally
+between the two looks. It first checks at half the planned exact count, rounded up,
+or at the count already available from production if larger. A pass or a failure
+stops reference collection. An unresolved check proceeds to the full budget, reusing
+all exact samples. The second look can still be unresolved. The intervals remain
+approximate, especially for skewed or sparse counts. The stricter threshold and
+second dispatch can make two stages more expensive when early stopping is unlikely.
+
+`plan.n_check` includes exact production work. `plan.check_time_s` and
+`plan.check_energy_j` price the additional calls through the full budget.
+`bias_check` records the adjusted `budget`, `looks`, `in_plan_exact_n`, `added_exact_n`,
+`added_wall_s` and `check_chunks`. The time covers extra reference dispatches,
+excluding initial setup, pilots and fallback. The default single check pools its
+additional samples into the result. With two stages, extra samples stay separate
+from production estimates unless an exact fallback reuses them.
+
+### Refining the first CPU, CUDA or FPGA splitting step
 
 For a lattice created with `Model.on_lattice`, use these settings to let the supervisor
 choose how many extra steps to take near the start.
@@ -215,7 +265,13 @@ The profile shows the selected levels and limiting voxel and species. Integer ov
 give reproducible schedules. Use `split_cpu_levels=6` at 0.0125 for the earlier CPU study.
 
 Rebuild from the repository root with `gcc -O3 -fopenmp study/hybrid.c -o study/hybrid.exe -lm`
-and `stage0\cuda\build.bat`. Both CUDA kernels support refinement. The FPGA schedule is unchanged.
+and `stage0\cuda\build.bat`. Both CUDA kernels support refinement.
+
+The voxel lane uses the same startup heuristic and applies the cuts in integrated
+diffusion time. Positive levels require the [banked voxel image](voxel_lane.md#8-startup-refinement).
+The supervisor excludes the engine when the chosen schedule exceeds seven levels,
+32 distinct sampler tables or 512 timeline windows. It leaves the requested levels
+intact so the exclusion is visible. Level zero also runs on image `0x55A10410`.
 
 `ssafpga.moments.Moments` holds n, mean, M2, M3, M4 per value: `merge`, `merge_all`, `from_samples`,
 `from_json`, and the statistics; `jackknife_se(chunks)` and `compare(a, b)` give standard errors and z-scores.

@@ -25,14 +25,17 @@ def timeline(model: CompiledModel, h_int: int, G0: int = NEVER, DG: int = 0, GN:
 def simulate(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: float, x0: list[list[int]],
              streams: list[tuple[int, int]], nbar: int, nbr, hop: list[bool], leave, split,
              drngs: list[list[D.Rng]], cnt: dict | None = None, kinds: dict | None = None,
-             div_masks: list | None = None, jobs: list | None = None, thin_t: dict | None = None) -> list[list]:
+             div_masks: list | None = None, jobs: list | None = None, thin_t: dict | None = None,
+             banks: dict | None = None, extra_leave=()) -> list[list]:
     """Records (GRID and FINAL) per slot; drngs[v][i] (the diffusion streams) are advanced in place.
 
     Barrier kinds (growth and division, ssafpga/lane_vx.py): kinds[w] = (nh, div) for the barrier at the end of
     window w: nh half steps (None: the rule above, 1 at the first and the last barrier, else 2), then, if div,
     one thin pass (diffuse.thin) per species list in div_masks, drawing from jobs (the unit's RNG memory by job
     index; jobs[v H + r] must be drngs[v][hs[r]] for the diffusion's H hopping species hs). Windows not in
-    kinds: (None, False)."""
+    kinds: (None, False). For refined jobs, banks[w] selects a leave map for each half step.
+    Bank zero is leave and banks 1..L are extra_leave[0..L-1]."""
+    leave_maps = [leave, *extra_leave]
     V = len(x0)
     # a slot's stream: a seed (s0, s1), or a Stream that carries on (LOAD_SLOT keeping the RNG)
     gens = [tl_slot(model, cfg, tl, streams[v] if isinstance(streams[v], Stream) else Stream(*streams[v]), T_end, x0[v])
@@ -52,9 +55,11 @@ def simulate(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: float, 
         ws = {pend[v].k for v in range(V)}
         if len(ws) != 1:
             raise ValueError(f"slots paused at different windows {sorted(ws)} at barrier {b}")
-        nh, div = (kinds or {}).get(ws.pop(), (None, False))
-        for _ in range((1 if b in (0, nbar - 1) else 2) if nh is None else nh):
-            D.half_step(x, drngs, nbr, hop, leave, split, cnt)
+        w = ws.pop()
+        nh, div = (kinds or {}).get(w, (None, False))
+        for i in range((1 if b in (0, nbar - 1) else 2) if nh is None else nh):
+            bank = banks[w][i] if banks is not None else 0
+            D.half_step(x, drngs, nbr, hop, leave_maps[bank], split, cnt)
         if div:
             for sp in div_masks:
                 D.thin(x, jobs, sp, thin_t, cnt)

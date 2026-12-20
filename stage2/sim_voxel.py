@@ -64,7 +64,8 @@ def _law(kind, rate):
 
 
 # Growing compartments (R2), compiled from the model IR by ssafpga/lane_vx.py: barriers at equal steps of
-# tau = integral of (V / V0)^(-2/D), reactions in volume windows. name: IR maker, T, k dt, output grid
+# tau = integral of (V / V0)^(-2/D), reactions in volume windows.
+# name: IR maker, T, k dt, output grid, optional species per thin pass and startup levels
 IR_CASES = {
     # 4^3, 10^3 copies, V x 1.65 in T = 1/16 (exponential, rate 8): alias path
     "grow1e3": (lambda: _bind_ir(1024, 1e-3, (4, 4, 4), (16.0, 16.0, 8.0), _law("exponential", 8.0)), 1 / 16, 0.05,
@@ -83,6 +84,13 @@ IR_CASES = {
     "dividelin": (lambda: _bind_ir(6400, 4e-3, (8, 8), (8.0, 0.0, 4.0), _law("linear", 16.0), init="first", div=(2.0, 1.0, [])),
                   3 / 32, 0.05, tuple(i / 32 for i in range(1, 3)), 2),
 }
+
+
+IR_CASES["refine"] = (*IR_CASES["dividelin"], 6)
+# Four growth cycles in one base step. The first division falls inside the refined prefix.
+IR_CASES["refine_short"] = (
+    lambda: _bind_ir(128, 4e-3, (8, 8), (8., 0., 4.), _law("linear", 256.), init="first", div=(2., 1., [])),
+    1 / 64, .1, None, 2, 3)
 
 
 def _jobs(rnd, dr, hs: list, H: int, Hmax: int, dseeds) -> tuple[list, list]:
@@ -107,7 +115,8 @@ def prepare_ir(name: str) -> dict:
     from ssafpga.lane_vx import compile_vx
     mk, T, kdt, times, *dp = IR_CASES[name]
     cfg = LaneConfig(count_bits=17)
-    j = compile_vx(mk(), T, times, k_dt=kdt, cfg=cfg, **({"div_pass": dp[0]} if dp else {}))
+    j = compile_vx(mk(), T, times, k_dt=kdt, cfg=cfg, div_pass=dp[0] if dp else 4,
+                   levels=dp[1] if len(dp) > 1 else 0)
     rnd = random.Random(sum(map(ord, name)))
     V = len(j.nbr)
     ns = len(j.species)
@@ -120,7 +129,8 @@ def prepare_ir(name: str) -> dict:
     hs = [i for i in range(ns) if j.hop[i]]
     jobs, jseeds = _jobs(rnd, dr, hs, len(hs), max([0] + [len(sp) for sp in j.div_masks]), dseeds)
     recs = VX.simulate(j.cm, cfg, j.tl, T, x0, streams, j.nbar, nbr_k, j.hop, j.leave, j.split, dr,
-                       kinds=j.kinds, div_masks=j.div_masks, jobs=jobs, thin_t=j.thin)
+                       kinds=j.kinds, div_masks=j.div_masks, jobs=jobs, thin_t=j.thin,
+                       banks=j.banks, extra_leave=j.extra_leave)
     t_py = time.time() - t0
     hop = [float(k) for k in j.k]
     return dict(m=j.cm, cfg=cfg, T=T, tl=j.tl, nbar=j.nbar, shape=j.shape, V=V, hop=hop, hs=hs, H=len(hs),

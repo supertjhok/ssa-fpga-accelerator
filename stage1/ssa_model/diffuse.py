@@ -166,6 +166,11 @@ def neighbours(shape) -> list[list[int]]:
     return out
 
 
+def table_key(t: dict) -> tuple:
+    """Fixed probability determines variance and alias rows. Cutover may vary with mu0."""
+    return t["p_fix"], t["n_norm"]
+
+
 def split_tables(mu0: float = 10.0) -> dict[int, dict]:
     """The fixed split tables: p = 1/r for r = 2..6 remaining neighbours."""
     return {r: table(Fraction(1, r), mu0) for r in range(2, 7)}

@@ -57,7 +57,8 @@ def case(name: str):
         return compile_vx(harness(int(float(name[4:]))), 1.0, None, k_dt=0.05, cfg=cfg), cfg
     from sim_voxel import IR_CASES
     mk, T, kdt, times, *dp = IR_CASES[name]
-    return compile_vx(mk(), T, times, k_dt=kdt, cfg=cfg, **({"div_pass": dp[0]} if dp else {})), cfg
+    return compile_vx(mk(), T, times, k_dt=kdt, cfg=cfg, div_pass=dp[0] if dp else 4,
+                      levels=dp[1] if len(dp) > 1 else 0), cfg
 
 
 def _ref(args):
@@ -107,7 +108,7 @@ def setup(link, job, g, cfg, L, used):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--image", type=Path, default=HERE / "build" / "img_vx4x16x16_net")
+    ap.add_argument("--image", type=Path)
     ap.add_argument("--program", action="store_true", help="load the image and start the job server first")
     ap.add_argument("--cases", nargs="+", default=["bind1e3", "divide", "growlin"])
     ap.add_argument("--lanes", type=int, default=4)
@@ -116,6 +117,9 @@ def main() -> int:
     ap.add_argument("--batches", type=int, default=16)
     ap.add_argument("--json", type=Path)
     a = ap.parse_args()
+    if a.image is None:
+        refined = any(name.startswith("refine") for name in a.cases)
+        a.image = HERE / "build" / ("img_vx4x16x16_refined_net" if refined else "img_vx4x16x16_net")
     L, g = a.lanes, host.Geometry(16, 16)
     link = net.Link()
     if a.program:
@@ -131,6 +135,8 @@ def main() -> int:
     pool = ProcessPoolExecutor(L)
     for name in a.cases:
         job, cfg = case(name)
+        if job.extra_leave and info["image_id"] != 0x55A20410:
+            raise SystemExit("refinement requires the banked 55A20410 image")
         ns, NV = len(job.species), len(job.nbr)
         ts = setup(link, job, g, cfg, L, used)
         # ---- copy -----------------------------------------------------------------------------------

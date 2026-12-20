@@ -4,18 +4,19 @@ network in timeline mode, the barrier schedule and the diffusion unit's tables.
     job = compile_vx(ir, T, times, k_dt=0.05)      # raises lane_w5.Refused with the reason
 
 Growth (R2). Every hop rate of the lattice scales alike, k_s(t) = k_s (V(t) / V0)^(-2/D) (compiler/lattice.py),
-so in the time tau = integral of g(t) = (V(t) / V0)^(-2/D) every hop rate is constant. The barriers sit at
-equal steps h0 of tau: each diffusion half step then has the same exposure k_s h0 / 2 whatever the volume
+so in the time tau = integral of g(t) = (V(t) / V0)^(-2/D) every hop rate is constant. The base barriers sit at
+equal steps h0 of tau: each base diffusion half step then has the same exposure k_s h0 / 2 whatever the volume
 does, the unit's tables stay fixed, and the leave probability 1 - exp(-k_s h0 / 2) is exact for the interval
 (not a midpoint value). The reactions between barriers run in W5's volume windows (lane_w5.compile_tl: window
 averages, at most `eps` relative volume change per window), so a voxel's bimolecular constants follow V / nv.
-Strang splitting in tau: D(h0/2) R D(h0/2) per step, one half step at the first and the last barrier.
+Strang splitting in tau: D(h/2) R D(h/2) per step. Optional refinement subdivides the first h0
+geometrically. Each half step selects its own bank of precomputed leave probabilities.
 
 Division. Every voxel's counts of the species not kept are partitioned binomially (one daughter followed).
 The volume law is deterministic, so every slot pauses at a division together: a barrier whose kind (a table
 per window, voxel_lane.sv) runs the unit's thin pass, BIN(n, 1/2) per voxel and species, the leavers dropped,
 in lists of at most HM species. tau stays continuous across a division (the volume, so g, jumps): the
-diffusion barriers keep their equal tau steps through it. Within a step that holds a division the splitting
+diffusion barriers keep their planned tau steps through it. Within a step that holds a division the splitting
 is first order; there is one such step per cell cycle.
 
 Not yet (refused): species assignments by events (the lane's pauses are its barriers), state events,
@@ -28,7 +29,7 @@ import sys
 from dataclasses import dataclass
 
 from . import config
-from .lane_w5 import Grid, Refused, _cycles, compile_tl
+from .lane_w5 import Grid, Refused, WMAX, _cycles, compile_tl
 
 for _p in (config.ROOT / "stage1", config.ROOT / "compiler"):
     if str(_p) not in sys.path:
@@ -62,6 +63,12 @@ class VxJob:
     div_masks: list                   # thin passes at a division: species lists of at most HM
     thin: dict                        # diffuse.thin_table()
     divisions: list                   # division times
+    extra_leave: list                 # banks 1..levels, for widths h0 / 2**bank
+    banks: dict                       # window -> bank per diffusion half step
+
+    def barrier_word(self, w):
+        nh, div = self.kinds.get(w, (3, False))
+        return nh | (int(div) << 2) | sum(b << (3 + 3 * i) for i, b in enumerate(self.banks.get(w, ())))
 
 
 def _g_tau(c: I.Compartment, D: int):
@@ -157,8 +164,15 @@ def voxel_network(ir: I.ModelIR) -> tuple[I.ModelIR, list]:
 
 
 def compile_vx(ir: I.ModelIR, T: float, times=None, k_dt: float = 0.05, eps: float = 0.01,
-               cfg: LaneConfig | None = None, max_size=(16, 16), div_pass: int = HM) -> VxJob:
-    """div_pass: species per thin pass (at most HM; fewer only to exercise the passes)."""
+               cfg: LaneConfig | None = None, max_size=(16, 16), div_pass: int = HM, levels: int = 0) -> VxJob:
+    """Compile levels geometric cuts inside the first interval of integrated diffusion time.
+
+    div_pass is the number of species per thin pass (at most HM).
+    """
+    if type(levels) is not int or not 0 <= levels <= 7:
+        raise Refused("voxel startup refinement needs 0 to 7 levels")
+    if not math.isfinite(k_dt) or k_dt <= 0:
+        raise Refused("k_dt must be finite and positive")
     lat = ir.lattice
     m, x0 = voxel_network(ir)
     if lat.voxels > K_SLOTS:
@@ -177,7 +191,10 @@ def compile_vx(ir: I.ModelIR, T: float, times=None, k_dt: float = 0.05, eps: flo
     tauT = tau(T)
     steps = max(1, math.ceil(max(k) * tauT / k_dt))
     h0 = tauT / steps
-    bars = [tinv(j * h0) for j in range(1, steps)] + [T]
+    if steps + levels + 2 > WMAX:  # includes the terminal window after the last pause
+        raise Refused(f"diffusion barriers exceed the {WMAX} timeline windows")
+    cuts = [tinv(h0 / (1 << b)) for b in range(levels, 0, -1)]
+    bars = cuts + [tinv(j * h0) for j in range(1, steps)] + [T]
     cm, tl, grid = compile_tl(m, T, times, eps=eps, cfg=cfg, max_size=max_size, barriers=bars)
     # barrier kinds per window: diffusion half steps (1 at t = 0 and at T, else 2) and division
     Ft = cfg.Ft if cfg and cfg.Ft is not None else 62 - max(1, math.ceil(math.log2(T + 1)))
@@ -188,6 +205,10 @@ def compile_vx(ir: I.ModelIR, T: float, times=None, k_dt: float = 0.05, eps: flo
         e = e + d if d < (1 << 63) else None
         ends.append(e)
     bar_int = {min(int(round(t * one)), T_int) for t in bars}
+    # Match compile_tl's snapping of coincident grid boundaries to the integer grid.
+    for i in range(tl.GN):
+        g = tl.G0 + i * tl.DG
+        bar_int = {g if abs(t - g) <= tl.GN + 2 else t for t in bar_int}
     kinds, kept = {}, set(c.division.keep) if c.division else set()
     for w, (end, p) in enumerate(zip(ends, tl.pause)):
         if not p:
@@ -195,9 +216,14 @@ def compile_vx(ir: I.ModelIR, T: float, times=None, k_dt: float = 0.05, eps: flo
         div = any(type(x).__name__ == "Divide" for x in tl.actions.get(w, []))
         nh = 1 if (w == 0 or end == T_int) else (2 if end in bar_int else 0)
         kinds[w] = (nh, div)
-    nb = sum(1 for nh, _ in kinds.values() if nh) 
-    if nb != steps + 1:
-        raise AssertionError(f"{nb} diffusion barriers for {steps + 1}")
+    nb = sum(1 for nh, _ in kinds.values() if nh)
+    if nb != len(bars) + 1:
+        raise Refused("diffusion barriers collide at the lane's time resolution")
+    # Each interval contributes a leading and a trailing half step. At a
+    # transition the trailing half and the next leading half differ in width.
+    widths = [levels] + list(range(levels, 0, -1)) + [0] * (steps - 1)
+    halves = iter(b for b in widths for _ in range(2))
+    banks = {w: tuple(next(halves) for _ in range(nh)) for w, (nh, _) in kinds.items()}
     tl.actions = {}
     dsp = [i for i in range(len(m.species)) if i not in kept] if divs else []
     div_pass = min(div_pass, HM)
@@ -206,9 +232,15 @@ def compile_vx(ir: I.ModelIR, T: float, times=None, k_dt: float = 0.05, eps: flo
         raise Refused(f"{len(dsp)} species divide: the lane takes 4 thin passes of {div_pass}")
     nbr = DF.neighbours(lat.shape)
     q = [-math.expm1(-x * h0 / 2) for x in k]
-    leave, split = DF.leave_tables(q, [len(b) for b in nbr]), DF.split_tables()
+    degrees = [len(b) for b in nbr]
+    leave, split = DF.leave_tables(q, degrees), DF.split_tables()
+    extra = [DF.leave_tables([-math.expm1(-x * h0 / (2 << b)) for x in k], degrees)
+             for b in range(1, levels + 1)]
     thin = DF.thin_table()
-    if len(leave) + len(split) + bool(divs) > NT:
-        raise Refused(f"{len(leave) + len(split) + bool(divs)} sampler tables: the unit holds {NT}")
+    tables = {DF.table_key(t) for bank in [leave, *extra, split] for t in bank.values()}
+    if div_masks:
+        tables.add(DF.table_key(thin))
+    if len(tables) > NT:
+        raise Refused(f"{len(tables)} sampler tables: the unit holds {NT}")
     return VxJob(cm, tl, grid, list(m.species), list(lat.shape), nbr, x0, hop, k, h0, q, leave, split,
-                 len(kinds), bars, kinds, div_masks, thin, divs)
+                 len(kinds), bars, kinds, div_masks, thin, divs, extra, banks)

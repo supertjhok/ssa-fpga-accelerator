@@ -379,6 +379,70 @@ def test_lane_vx_tau_barriers():
     assert abs(tau2(0.25) - 0.25 * math.log(2)) < 1e-12           # integral of 1 / (1 + 4 t) over [0, 1/4]
 
 
+def test_refined_voxel_banks_and_bus_words():
+    from ssafpga import board_vx
+    from ssafpga.lane_vx import _tau_schedule, compile_vx
+    from ssa_model import diffuse as D
+    import host
+    ir = _vx_ir(("linear", 16.0), div=(2.0, 1.0, []), shape=(8, 8), hop=(8., 0., 4.))
+    T = 3 / 32
+    base = compile_vx(ir, T)
+    job = compile_vx(ir, T, levels=6)
+    assert job.nbar == base.nbar + 6 and job.barriers[6:] == base.barriers
+    tau, _, _ = _tau_schedule(ir.compartments[0], 2, T)
+    widths = np.diff([0.] + [tau(t) for t in job.barriers])
+    np.testing.assert_allclose(widths[:7] / job.h0, [1/64, 1/64, 1/32, 1/16, 1/8, 1/4, 1/2])
+    entries = board_vx.table_entries(job)
+    words = {(op, a): d for op, a, d in entries}
+    ids = [a for op, a, d in entries if op == 3]
+    assert len(ids) <= 32 < sum(map(len, [job.leave, *job.extra_leave]))
+    halves = []
+    for w, (nh, div) in job.kinds.items():
+        word = words[host.VX_WK, w]
+        assert (word & 7) == nh + 4 * div
+        halves += [(word >> (3 + 3 * i)) & 7 for i in range(nh)]
+    np.testing.assert_allclose([job.h0 / (1 << b) for b in halves], np.repeat(widths, 2))
+    for b in set(halves):
+        for i in (0, 2):
+            for degree in (2, 3, 4):
+                table = words[1, b * 256 + 16 * i + degree]
+                prob = -math.expm1(-job.k[i] * job.h0 / (2 << b)) * degree
+                assert (words[3, table] & ((1 << 33) - 1)) == round(prob * D.ONE)
+    assert all(base.barrier_word(w) < 8 for w in base.kinds)
+
+
+def test_voxel_refinement_limits_and_image_guard(monkeypatch, tmp_path):
+    from ssafpga import supervise as S
+    from ssafpga.lane_vx import Refused, compile_vx
+    from w6_growth_check import cases
+    make, T, _, _ = cases()["lin2d"]
+    p = E.Problem(Model(None, config.ROOT / "lin2d.net", make(True)), T)
+    board = E.BoardVx()
+    base = board.job(p)
+    assert board.accepts_image(0x55A10410)
+    S._configure_splits(p, S.Preferences(board_vx_levels="auto"), [board])
+    assert board.levels == 6 and board.job(p).nbar == base.nbar + 6
+    assert not board.accepts_image(0x55A10410) and board.accepts_image(0x55A20410)
+    monkeypatch.setattr(board, "probe", lambda p: False)
+    monkeypatch.setattr(board, "image", tmp_path)
+    monkeypatch.setattr(board, "refined_image", tmp_path / "banked")
+    for path in (board.image, board.refined_image):
+        path.mkdir(exist_ok=True)
+        (path / "ssa_zc706.bit").touch()
+        (path / "ssa_zc706_ps7_init.tcl").touch()
+    assert "55A20410" in board.eligible(p)
+    (board.refined_image / "image_id.txt").write_text("55A20410\n")
+    assert board.local_image() == board.refined_image
+    board.configure(.05, 0)
+    assert board.local_image() == board.image
+    board.configure(.05, 8)
+    assert "0 to 7" in board.capable(p)
+    with pytest.raises(Refused, match="sampler tables"):
+        compile_vx(_vx_ir(("constant", 0.), shape=(8, 8), hop=(8., 7., 6.)), T, levels=6)
+    with pytest.raises(Refused, match="windows"):
+        compile_vx(p.ir, T, k_dt=.001)
+
+
 def test_lane_vx_division_kinds_and_masks():
     """A dividing lattice: one division-only barrier per division, thin passes of the species not kept."""
     from ssafpga.lane_vx import compile_vx

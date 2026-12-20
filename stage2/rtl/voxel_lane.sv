@@ -91,11 +91,11 @@ module voxel_lane
     input  wire  [15:0]      cfg_nbar,         // barriers per trajectory (T_end / h + 1)
     input  wire  [N-1:0]     cfg_hop,          // species that hop
     input  wire  [4*N-1:0]   cfg_div,          // a division's thin passes: up to 4 species masks of <= HM (0: none)
-    input  wire              wk_we,            // barrier kinds per window (only while idle): {div, nh[1:0]} for
+    input  wire              wk_we,            // barrier kinds per window (only while idle): {bank2, bank1, div, nh[1:0]} for
     input  wire  [8:0]       wk_wa,            //   the barrier at the window's end: nh half steps (3: 1 at the
-    input  wire  [2:0]       wk_wd,            //   first and the last barrier, else 2), then thin passes if div
+    input  wire  [8:0]       wk_wd,            //   first and the last barrier, else 2), then thin passes if div
     input  wire              nb_we, input wire [5:0] nb_wa, input wire [41:0] nb_wd,   // diffusion configuration
-    input  wire              lm_we, input wire [7:0] lm_wa, input wire [6:0] lm_wd,    //   (diffuse_unit's ports)
+    input  wire              lm_we, input wire [10:0] lm_wa, input wire [6:0] lm_wd,    //   (diffuse_unit's ports)
     input  wire              sm_we, input wire [2:0] sm_wa, input wire [6:0] sm_wd,
     input  wire              tp_we, input wire [6:0] tp_wa, input wire [82:0] tp_wd,
     input  wire              ta_we, input wire [$clog2(NT)+8:0] ta_wa, input wire [32:0] ta_wd,
@@ -120,13 +120,14 @@ module voxel_lane
     assign rec_valid = l_rec_valid && !pause_rec;
 
     // ---- the diffusion unit -------------------------------------------------------------------
+    logic [2:0]  bank;
     logic        d_start = 1'b0, d_busy, d_done;
     logic [31:0] d_cycles, d_draws, d_normals;
     logic        thin = 1'b0;                               // a thin pass is running (or settling)
     logic [1:0]  pass;                                      // its mask
     wire  [N-1:0] d_mask = thin ? cfg_div[int'(pass) * N +: N] : cfg_hop;
     diffuse_unit #(.NV(K_SLOTS), .NS(N), .CB(CB), .S(S), .C(C), .NT(NT), .HM(HM)) u_diff (
-        .clk(clk), .start(d_start), .busy(d_busy), .done(d_done), .cfg_hop(d_mask), .thin(thin),
+        .clk(clk), .start(d_start), .busy(d_busy), .done(d_done), .cfg_hop(d_mask), .bank(bank), .thin(thin),
         .nb_we(nb_we), .nb_wa(nb_wa), .nb_wd(nb_wd), .lm_we(lm_we), .lm_wa(lm_wa), .lm_wd(lm_wd),
         .sm_we(sm_we), .sm_wa(sm_wa), .sm_wd(sm_wd), .tp_we(tp_we), .tp_wa(tp_wa), .tp_wd(tp_wd),
         .ta_we(ta_we), .ta_wa(ta_wa), .ta_wd(ta_wd),
@@ -146,11 +147,11 @@ module voxel_lane
     logic        bar_cnt;                                   // counting this barrier's cycles
     logic        dv;                                        // this barrier divides
     logic [1:0]  sc;
-    logic [2:0]  wk [512];                                  // barrier kinds; written through registers
-    initial for (int w = 0; w < 512; w++) wk[w] = 3'b011;   // default: the half-step rule, no division
+    logic [8:0]  wk [512];                                  // barrier kinds; written through registers
+    initial for (int w = 0; w < 512; w++) wk[w] = 9'd3;   // default: the half-step rule, no division
     logic        wk_we_r = 1'b0;
     logic [8:0]  wk_wa_r;
-    logic [2:0]  wk_wd_r, wkr;
+    logic [8:0]  wk_wd_r, wkr;
     always_ff @(posedge clk) begin
         wk_we_r <= wk_we; wk_wa_r <= wk_wa; wk_wd_r <= wk_wd;
         if (wk_we_r) wk[wk_wa_r] <= wk_wd_r;
@@ -170,6 +171,7 @@ module voxel_lane
                 WAIT: if (npause == 7'(K_SLOTS)) begin
                     npause <= pause_rec ? 7'd1 : 7'd0;
                     nh <= nh_bar;
+                    bank <= wkr[5:3];
                     dv <= wkr[2];
                     pass <= '0; sc <= '0;
                     bar_cnt <= 1'b1;
@@ -180,7 +182,7 @@ module voxel_lane
                 end
                 DIFF: if (d_done) begin
                     vx_draws <= vx_draws + d_draws;
-                    if (nh == 2'd2) begin nh <= 2'd1; d_start <= 1'b1; end
+                    if (nh == 2'd2) begin bank <= wkr[8:6]; nh <= 2'd1; d_start <= 1'b1; end
                     else if (dv && cfg_div[N-1:0] != '0) begin thin <= 1'b1; vs <= SETT; end
                     else begin ra_set <= 1'b1; vs <= RES; end
                 end

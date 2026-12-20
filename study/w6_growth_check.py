@@ -72,13 +72,13 @@ def compare(ref, c, nref, n, mean_min=1.0):
                 var_err_med=round(float(np.median(rv)), 4))
 
 
-def _init(name, control, grow):
+def _init(name, control, grow, levels=0, kdt=0.05):
     global _JOB
     import ssafpga.lane_vx as LV
     if control:                                       # growth left out of the diffusion: tau = t
         LV._g_tau = lambda c, D: ((lambda t: t), (lambda u: u))
     mk, T, _, _ = cases()[name]
-    _JOB = (LV.compile_vx(mk(grow), T, k_dt=0.05), T)
+    _JOB = (LV.compile_vx(mk(grow), T, k_dt=kdt, levels=levels), T)
 
 
 def _traj(seed):
@@ -96,15 +96,19 @@ def _traj(seed):
     jobs = [dr[q // H][hs[q % H]] if q < V * H else DF.Rng(rnd.getrandbits(64) | 1, rnd.getrandbits(64))
             for q in range(V * Hm)]
     recs = VX.simulate(j.cm, LaneConfig(count_bits=17), j.tl, T, [list(x) for x in j.x0], streams, j.nbar, j.nbr,
-                       j.hop, j.leave, j.split, dr, kinds=j.kinds, div_masks=j.div_masks, jobs=jobs, thin_t=j.thin)
+                       j.hop, j.leave, j.split, dr, kinds=j.kinds, div_masks=j.div_masks, jobs=jobs, thin_t=j.thin,
+                       banks=j.banks, extra_leave=j.extra_leave)
     return [c for rs in recs for c in rs[-1].x]          # FINAL counts, voxel-major (the expanded IR's order)
 
 
-def spec_ensemble(name, n, seed, control=False, grow=True):
+def spec_ensemble(name, n, seed, control=False, grow=True, *, levels=0, kdt=0.05, workers=20, batches=False):
     from ssafpga.moments import Moments
     t0 = time.time()
-    with mp.Pool(20, initializer=_init, initargs=(name, control, grow)) as pool:
+    with mp.Pool(workers, initializer=_init, initargs=(name, control, grow, levels, kdt)) as pool:
         X = pool.map(_traj, [seed * 1_000_003 + i for i in range(n)], chunksize=max(1, n // 200))
+    if batches:
+        import numpy as np
+        return [Moments.from_samples(x) for x in np.array_split(X, min(n, 32))], time.time() - t0
     return Moments.from_samples(X), time.time() - t0
 
 

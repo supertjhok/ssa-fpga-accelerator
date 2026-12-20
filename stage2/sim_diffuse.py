@@ -42,15 +42,18 @@ def pkg_text() -> str:
             "endpackage\n")
 
 
-def config_cmds(shape, leave: dict, split: dict, thin: dict | None = None, thin_species=()) -> list[str]:
+def config_cmds(shape, leave: dict, split: dict, thin: dict | None = None, thin_species=(), extra_leave=()) -> list[str]:
     """Commands 0-4 (tb_diffuse.sv, tb_voxel.sv): neighbours by direction, leave and split maps, tables; with
     thin (diffuse.thin_table), division's table at the leave map's {i, 1, 1} for the species that divide."""
     import itertools
     tabs, idx = [], {}
-    for key, t in list(leave.items()) + [(("s", r), t) for r, t in split.items()] + ([(("t", 0), thin)] if thin else []):
-        idx[key] = len(tabs)
-        tabs.append(t)
-    assert len(tabs) <= 32
+
+    def slot(t):
+        key = D.table_key(t)
+        if key not in idx:
+            idx[key] = len(tabs)
+            tabs.append(t)
+        return idx[key]
     cmd = []
     cells = [tuple(c) for c in itertools.product(*[range(n) for n in shape])]
     index = {c: i for i, c in enumerate(cells)}
@@ -64,12 +67,15 @@ def config_cmds(shape, leave: dict, split: dict, thin: dict | None = None, thin_
                 if 0 <= qq[dim] < shape[dim]:
                     w |= (64 | index[tuple(qq)]) << (7 * d)
         cmd.append(f"0 {v:x} {w:x}")
-    for (i, m), t in leave.items():
-        cmd.append(f"1 {i * 16 + m:x} {idx[(i, m)]:x}")
+    for bank, entries in enumerate([leave, *extra_leave]):
+        for (i, m), t in entries.items():
+            cmd.append(f"1 {bank * 256 + i * 16 + m:x} {slot(t):x}")
     for i in (thin_species if thin else ()):
-        cmd.append(f"1 {i * 16 + 9:x} {idx[('t', 0)]:x}")
+        cmd.append(f"1 {i * 16 + 9:x} {slot(thin):x}")
     for r in range(2, 7):
-        cmd.append(f"2 {r:x} {idx[('s', r)]:x}")
+        cmd.append(f"2 {r:x} {slot(split[r]):x}")
+    if len(tabs) > 32:
+        raise ValueError("too many sampler tables")
     for k, t in enumerate(tabs):
         cmd.append(f"3 {k:x} {(t['n_norm'] << 65) | (t['v_fix'] << 33) | t['p_fix']:x}")
         for c in range(16):

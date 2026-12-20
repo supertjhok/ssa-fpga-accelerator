@@ -271,6 +271,7 @@ S = 4, HM = 4, 32 tables; [../docs/voxel_lane.md](../docs/voxel_lane.md)), JTAG 
 | (before division, same day) | 4 voxel | +0.036 / +0.021 ns | 162.1 k (74 %) | 128.6 k (29 %) | 345 (63 %) | 372 (41 %) |
 | `img_vx4x16x16_net` (+ 10G block, kept-RNG load, 2026-12-19) | 4 voxel | +0.001 / +0.043 ns | 169.6 k (78 %) | 136.2 k (31 %) | 414 (76 %) | 372 (41 %) |
 | (first 10G build, same day) | 4 voxel | +0.032 / +0.008 ns | 165.7 k (76 %) | 137.4 k (31 %) | 426 (78 %) | 372 (41 %) |
+| `img_vx4x16x16_refined_net` (banked leave maps, 2026-12-20) | 4 voxel | +0.006 / +0.026 ns | 169.5 k (78 %) | 136.1 k (31 %) | 414 (76 %) | 372 (41 %) |
 
 **Check** ([run_vboard.py](run_vboard.py)): the four cases of stage2/sim_vtop.py, one per lane, at once
 (a crowded corner, 4³ binding at 10³ and 10⁵ copies, a line of 7). They are loaded through the register
@@ -283,8 +284,13 @@ take 0.54 ms of PL time.
 are compiled by ssafpga/lane_vx.py: barriers at equal steps of volume-scaled time, and division as the
 diffusion unit's thin pass. All four are bit-exact on the board, 2.41 ms of PL time.
 
-**Ensembles over 10G** (`img_vx4x16x16_net`, built as the other 10G images with `-tclargs 4 2 1 16 0xF`):
-the ARM job server loops trajectories on the voxel lanes (arm/ssajob.c op 11, version 4: after a job's
+**Ensembles over 10G** use `-tclargs 4 2 1 16 0xF`. The original build directory is
+`img_vx4x16x16_net`. Use `img_vx4x16x16_refined_net` for the new voxel build with
+ID `0x55A20410` and [startup refinement](../docs/voxel_lane.md#8-startup-refinement).
+Keep the generated `image_id.txt` with the bitstream. The new image has passed implementation timing.
+Physical board results below describe the previous image. The refinement test for a board already
+serving the new image is `python stage3/net_vx_check.py --cases refine refine_short`.
+The ARM job server loops trajectories on the voxel lanes (arm/ssajob.c op 11, version 4: after a job's
 first trajectory the counts go to every lane at once and LOAD_SLOT keeps each slot's RNG; PC side
 ssafpga/board_vx.py). [net_vx_check.py](net_vx_check.py) checks the records of every trajectory and the
 moments against voxel.py on 3 cases: bit-exact ([results_vx_ensemble.json](results_vx_ensemble.json)).

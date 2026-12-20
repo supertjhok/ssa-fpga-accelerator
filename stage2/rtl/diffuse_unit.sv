@@ -25,13 +25,14 @@ module dsampler
 ) (
     input  wire               clk,
     input  wire               go,              // pulse: start the draw phase (job pointer to 0)
+    input  wire [2:0]         bank,            // leave map for this half step
     input  wire               thin,            // a division's thin pass (held through the pass; see diffuse_unit)
     output logic              idle,            // no job left, every context idle, pipeline empty
     // shared configuration (broadcast writes)
     input  wire  [4:0]        cfg_nh,          // H: species that hop
     input  wire  [4*NS-1:0]   cfg_hs,          // hs[r]: the species of rank r (r < H)
     input  wire               nb_we, input wire [5:0] nb_wa, input wire [41:0] nb_wd,   // 6 x {valid, voxel}
-    input  wire               lm_we, input wire [7:0] lm_wa, input wire [6:0] lm_wd,    // leave map [i*16+m]
+    input  wire               lm_we, input wire [10:0] lm_wa, input wire [6:0] lm_wd,    // leave map [bank*256+i*16+m]
     input  wire               sm_we, input wire [2:0] sm_wa, input wire [6:0] sm_wd,    // split map [r]
     input  wire               tp_we, input wire [6:0] tp_wa, input wire [82:0] tp_wd,   // {nn 18, v 32, p 33}
     // alias tables (in diffuse_unit, one block RAM per sampler pair): address out, registered entry back
@@ -83,7 +84,7 @@ module dsampler
 
     // ---- configuration copies -----------------------------------------------------------------
     logic [41:0]  nbt [NV];
-    logic [6:0]   lmap [256];
+    (* ram_style = "block" *) logic [6:0] lmap [2048];
     logic [6:0]   smap [8];
     logic [82:0]  tpar [NT];
     logic [NS*CB-1:0] xr [NV];
@@ -263,7 +264,7 @@ module dsampler
         pre2.acc0 = k2.acc == '0;
     end
     always_ff @(posedge clk) begin
-        lt3 <= lmap[{k2.i, thin, pre2.mc}];               // thin: the division table at {i, 1, 1}
+        lt3 <= lmap[{(thin ? 3'd0 : bank), k2.i, thin, pre2.mc}];               // thin: the division table at {i, 1, 1}
         t03 <= smap[pre2.mc];
         tn3 <= smap[pre2.mc - pre2.un];
     end
@@ -511,10 +512,11 @@ module diffuse_unit
     output logic              busy,
     output logic              done,            // pulse at the end of the half step
     input  wire  [NS-1:0]     cfg_hop,         // the jobs' species (a thin pass: the species it divides)
+    input  wire [2:0]         bank,            // leave map for this half step
     input  wire               thin,            // a division's thin pass: L = BIN(n, lmap[{i, 1, 1}]) per job,
                                                //   x' = x - L (no split, no inflow); set before start, held to done
     input  wire               nb_we, input wire [5:0] nb_wa, input wire [41:0] nb_wd,
-    input  wire               lm_we, input wire [7:0] lm_wa, input wire [6:0] lm_wd,
+    input  wire               lm_we, input wire [10:0] lm_wa, input wire [6:0] lm_wd,
     input  wire               sm_we, input wire [2:0] sm_wa, input wire [6:0] sm_wd,
     input  wire               tp_we, input wire [6:0] tp_wa, input wire [82:0] tp_wd,
     input  wire               ta_we, input wire [$clog2(NT)+8:0] ta_wa, input wire [32:0] ta_wd,
@@ -591,7 +593,7 @@ module diffuse_unit
     end
     for (genvar s = 0; s < S; s++) begin : g_s
         dsampler #(.NV(NV), .NS(NS), .CB(CB), .S(S), .SI(s), .C(C), .NT(NT), .HM(HM)) u_s (
-            .clk(clk), .go(go), .thin(thin), .idle(sidle[s]), .cfg_nh(hn), .cfg_hs(hs),
+            .clk(clk), .go(go), .bank(bank), .thin(thin), .idle(sidle[s]), .cfg_nh(hn), .cfg_hs(hs),
             .nb_we(nb_we), .nb_wa(nb_wa), .nb_wd(nb_wd), .lm_we(lm_we), .lm_wa(lm_wa), .lm_wd(lm_wd),
             .sm_we(sm_we), .sm_wa(sm_wa), .sm_wd(sm_wd), .tp_we(tp_we), .tp_wa(tp_wa), .tp_wd(tp_wd),
             .tb_ra(tb_ra[s]), .tb_rd(tb_rd[s]),

@@ -581,7 +581,7 @@ class TauLeapCpu(_IrStudyEngine):
 
 
 class _SplitSchedule:
-    """Parameters shared by the CPU and CUDA operator splitters."""
+    """Parameters shared by the CPU, CUDA and voxel-lane operator splitters."""
     kdt = 0.05
 
     def __init__(self, kdt=0.05, levels=0):
@@ -593,7 +593,7 @@ class _SplitSchedule:
         if type(levels) is not int or not 0 <= levels <= 20:
             raise ValueError(f"{self.name} levels must be an integer from 0 to 20")
         self.kdt, self.levels = float(kdt), levels
-        backend = ", CUDA" if self.device == "gpu" else ""
+        backend = {"gpu": ", CUDA", "board": ", voxel-slot lanes"}.get(self.device, "")
         self.method = f"operator-split RDME{backend} (k dt {kdt:g}, startup levels {levels})"
 
     @staticmethod
@@ -1101,41 +1101,56 @@ class Board(Engine):
         return 64 * self.lanes(p)
 
 
-class BoardVx(Engine):
+class BoardVx(_SplitSchedule, Engine):
     """IR lattices on the ZC706's voxel-slot lanes (W6; docs/voxel_lane.md, image img_vx4x16x16_net): a
     lane's 64 slots are the voxels of one trajectory, the diffusion unit runs the Strang half steps at the
-    barriers (k dt 0.05, the split engines' schedule) and the divisions' thin passes. Each lane runs its
+    barriers in integrated diffusion time and the divisions' thin passes. Each lane runs its
     trajectories one after another (stage3/arm/ssajob.c op 11, ssafpga/board_vx.py); the model is loaded once
     per session (timeline and tables), each chunk then loads only the jobs' RNG states. Mass action in the
     voxels, growth and division, time events that change parameters; rational laws stay on the CPU and GPU
     (by decision), and so do state events, species assignments, observables and moves."""
     name, device, method, exact = "board_vx", "board", "operator-split RDME, voxel-slot lanes (k dt 0.05)", False
-    kdt = 0.05
     lanes_n = 4
     grid = True
     supports = frozenset({"mass_action", "parameter_scales", "volume_exponential", "volume_linear", "division",
                           "time_event", "lattice"})
     image = config.ROOT / "stage3" / "build" / "img_vx4x16x16_net"
-    image_id = 0x55A10410
+    refined_image = image.with_name("img_vx4x16x16_refined_net")
+    image_id = 0x55A20410
+    legacy_id = 0x55A10410
     MIN_BATCHES = 8
-    _jobs: dict = {}                  # (problem key) -> VxJob or the reason it was refused
-    _setup = None                     # the problem key whose model the lanes hold
+    _setup = None                     # compiled job currently on the lanes
 
-    @staticmethod
-    def _key(p):
-        return (id(p.ir), p.T, tuple(p.times))
+    def accepts_image(self, image_id):
+        return image_id == self.image_id or (self.levels == 0 and image_id == self.legacy_id)
+
+    def local_image(self):
+        """Prefer the separate banked build for refinement, retaining the original level-zero path."""
+        for path in ((self.refined_image, self.image) if self.levels else (self.image, self.refined_image)):
+            if not (path / "ssa_zc706.bit").is_file() or not (path / "ssa_zc706_ps7_init.tcl").is_file():
+                continue
+            marker = path / "image_id.txt"
+            if not marker.is_file():
+                if not self.levels and path == self.image:
+                    return path  # original image predates the marker
+                continue
+            if marker.read_text().strip() == f"{self.image_id:08X}":
+                return path
+        return None
 
     def job(self, p):
         """The compiled voxel job of p, or the reason it does not compile (a string)."""
-        key = self._key(p)
-        if key not in BoardVx._jobs:
+        key = (p.T, tuple(p.times), self.kdt, self.levels)
+        if self._ir is not p.ir or self._job_key != key:
             from .lane_vx import compile_vx, Refused
             from ssa_model.lane_a import LaneConfig
             try:
-                BoardVx._jobs[key] = compile_vx(p.ir, p.T, p.times, k_dt=self.kdt, cfg=LaneConfig(count_bits=17))
+                self._job = compile_vx(p.ir, p.T, p.times, k_dt=self.kdt, levels=self.levels,
+                                       cfg=LaneConfig(count_bits=17))
             except Refused as e:
-                BoardVx._jobs[key] = str(e)
-        return BoardVx._jobs[key]
+                self._job = str(e)
+            self._ir, self._job_key = p.ir, key
+        return self._job
 
     def batches(self, p) -> int:
         G = len([t for t in p.times if 0 < t < p.times[-1]]) + 1
@@ -1156,14 +1171,18 @@ class BoardVx(Engine):
             return "grid times x voxels x species too many for the job server's moment memory"
         return None
 
-    def __init__(self, allow: bool = True):
+    def __init__(self, allow: bool = True, *, kdt=0.05, levels=0):
+        super().__init__(kdt, levels)
         self.allow = allow
+        self._ir = self._job_key = None
 
     def eligible(self, p):
         if not self.allow:
             return "board not allowed for this job"
         elf = config.arm_work() / "ws" / "ssajob" / "build" / "ssajob.elf"
-        if not (self.image / "ssa_zc706.bit").exists() or not elf.exists():
+        if self.local_image() is None or not elf.exists():
+            if self.levels:
+                return None if self.probe(p) else "startup refinement requires a 55A20410 voxel image and job server"
             return f"no image {self.image.name} (or no ssajob.elf)"
         busy = foreign_board_tools()
         if busy and not self.probe(p):
@@ -1175,7 +1194,7 @@ class BoardVx(Engine):
         from . import net
         link = Board.link or net.Link(timeout=0.2, tries=2)
         try:
-            ok = (link.info()["image_id"] == self.image_id and net.serving(link)
+            ok = (self.accepts_image(link.info()["image_id"]) and net.serving(link)
                   and link.words(0x18, 1)[0] >= 4)
         except net.NetError:
             ok = False
@@ -1206,20 +1225,28 @@ class BoardVx(Engine):
         programmed = False
         if Board.link is None:
             Board.link = net.Link()
-        if Board.loaded != "vx" and not self.probe(p):
+        j = self.job(p)
+        if isinstance(j, str):
+            raise RuntimeError(j)
+        if (Board.loaded != "vx" or BoardVx._setup is not j) and not self.probe(p):
+            image = self.local_image()
+            if image is None:
+                raise RuntimeError("no compatible voxel image available")
             busy = foreign_board_tools()
             if busy:
                 raise RuntimeError("JTAG tools already running (" + ", ".join(busy) + ")")
-            net.bring_up(self.image, Board.link, program=True)
+            net.bring_up(image, Board.link, program=True)
             Board.loaded, programmed, BoardVx._setup = "vx", True, None
-        if BoardVx._setup != self._key(p):
-            j = self.job(p)
+            if not self.probe(p):
+                Board.loaded = None
+                raise RuntimeError("voxel image or job server does not support the requested schedule")
+        if BoardVx._setup is not j:
             g, cfg, L = host.Geometry(16, 16), LaneConfig(count_bits=17), self.lanes_n
             for piece in BV.pieces(net.encode, BV.setup_program(j, g, cfg, L, (1 << L) - 1).ops, net.PROG_MAX_W):
                 r = net.run_job(Board.link, piece, timeout=600.0)
                 if r.status != net.ST_DONE:
                     raise RuntimeError(f"board_vx set-up failed: error {r.err[0]} at program word {r.err[1]}")
-            BoardVx._setup = self._key(p)
+            BoardVx._setup = j
         return programmed
 
     def run(self, p, n, seed, first=None, threads=20, timeout=None):

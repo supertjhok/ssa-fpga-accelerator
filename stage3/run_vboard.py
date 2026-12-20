@@ -43,6 +43,8 @@ def main() -> int:
         raise SystemExit("each case needs a voxel lane: lanes 0 .. len(cases) - 1 must be in --vxmask")
     g = host.Geometry(*a.size)
     cases = [prepare(n) for n in a.case]
+    if any("job" in c and c["job"].extra_leave for c in cases):
+        raise SystemExit("use net_vx_check.py for refined jobs so the live image revision can be verified")
     p, nload = sim_vtop.build_program(cases, g)
     if a.program:
         RB.program_fpga(a.image / "ssa_zc706.bit")

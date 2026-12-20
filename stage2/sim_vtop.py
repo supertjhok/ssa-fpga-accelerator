@@ -34,15 +34,16 @@ RING = (0x1000_0000, 20)                          # record ring in the testbench
 
 def entries(c: dict) -> list[tuple[int, int, int]]:
     """The diffusion unit's table entries (VX_CFG target, address, value) for a case."""
-    dsp = sorted({i for sp in c["div_masks"] for i in sp})
-    e = [(int(op), int(a, 16), int(d, 16)) for op, a, d in
-         (l.split() for l in config_cmds(c["shape"], c["leave"], c["split"], c["thin"], dsp))]
-    e += [(host.VX_NB, v, 0) for v in range(c["V"], K)]              # slots beyond the lattice: no neighbours
+    if "job" in c:
+        from ssafpga.board_vx import table_entries
+        e = table_entries(c["job"])
+    else:
+        e = [(int(op), int(a, 16), int(d, 16)) for op, a, d in
+             (l.split() for l in config_cmds(c["shape"], c["leave"], c["split"]))]
+        e += [(host.VX_NB, v, 0) for v in range(c["V"], K)]
+        e += [(host.VX_WK, w, 3) for w in range(len(c["tl"].D))]
     for j, (s0, s1) in enumerate(c["jseeds"]):                       # the RNG memory, every job
         e.append((host.VX_RL, j, (s1 << 64) | s0))
-    for w in range(len(c["tl"].D)):                                  # barrier kinds (3: the half-step rule)
-        nh, div = c["kinds"].get(w, (None, False))
-        e.append((host.VX_WK, w, (int(div) << 2) | (3 if nh is None else nh)))
     return e
 
 

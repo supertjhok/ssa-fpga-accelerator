@@ -23,8 +23,9 @@ if {$mm == ""} { set mm 16 }
 set vxmask [lindex $argv 4]
 if {$vxmask == ""} { set vxmask 0 }
 set vxmask [expr {$vxmask}]
-# image id: 0x55A1 LL MM (10G images)
-set image_id [format "32'h55A1%02X%02X" $lanes $mm]
+# 10G voxel images with banked leave maps use revision 2.
+set revision [expr {$vxmask ? 2 : 1}]
+set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$use_net} {
     foreach v {SSA_VETH SSA_FDFD_ZC706} {
         if {![info exists ::env($v)]} { error "net images need the environment variable $v" }
@@ -169,6 +170,9 @@ set whs [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]
 puts "RESULT lanes=$lanes bp=$bp net=$use_net image_id=$image_id vxmask=$vxmask wns=$wns whs=$whs"
 if {$wns >= 0 && $whs >= 0} {
     write_bitstream -force ssa_zc706.bit
+    set marker [open image_id.txt w]
+    puts $marker [string range $image_id 4 end]
+    close $marker
     puts "IMAGE ssa_zc706.bit"
 } else {
     puts "IMAGE none: timing not met"

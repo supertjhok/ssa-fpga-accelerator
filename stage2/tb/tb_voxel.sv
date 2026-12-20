@@ -37,10 +37,10 @@ module tb_voxel #(parameter int S = 4, C = 24, NT = 32, parameter string CMD = "
     // diffusion configuration
     logic [N-1:0] hop = '0;
     logic [4*N-1:0] dmask = '0;
-    logic wk_we = 0; logic [8:0] wk_wa = 0; logic [2:0] wk_wd = 0;
+    logic wk_we = 0; logic [8:0] wk_wa = 0; logic [8:0] wk_wd = 0;
     logic nb_we = 0, lm_we = 0, sm_we = 0, tp_we = 0, ta_we = 0, rl_we = 0;
     logic [5:0] nb_wa; logic [41:0] nb_wd;
-    logic [7:0] lm_wa; logic [6:0] lm_wd;
+    logic [10:0] lm_wa; logic [6:0] lm_wd;
     logic [2:0] sm_wa; logic [6:0] sm_wd;
     logic [6:0] tp_wa; logic [82:0] tp_wd;
     logic [$clog2(NT)+8:0] ta_wa; logic [32:0] ta_wd;
