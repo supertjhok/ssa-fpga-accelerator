@@ -61,7 +61,7 @@
  * within a step). The binomial is
  * spatial_os.c's (exact up to a mean of 40, normal approximation above it, counted).
  *
- * Usage: hybrid MODEL.txt T NTRAJ SEED THETA FMIN NPART MODE [DELTA 0.1] [EPSC 0.005] [STAB 0.01] [THREADS]
+ * Usage: hybrid MODEL.txt T NTRAJ SEED THETA FMIN NPART MODE [DELTA 0.1] [EPSC 0.005] [STAB 0.01] [THREADS] [SPLIT_LEVELS 0]
  *   (EPSC 0.02 / STAB 0.05 biased BCR means by up to 5 sigma at THETA 100; 0.005 / 0.01 did not)
  *   MODEL.txt as for netstat.c. Output JSON: mean and variance at T, slow events, candidates, continuous
  *   steps, fast propensity evaluations, Gaussian draws, exits, average number of fast reactions, partitions and
@@ -103,6 +103,7 @@ static Ev *EV;
 static Prog *OB;
 static double THETA, FMIN, DELTA = 0.1, EPSC = 0.005, STAB = 0.01, TWIN = 0.01;
 static int NPART, MODE, TRACE;
+static int SPLIT_LEVELS;
 static int NH = 0, *ISHOP, *HS_OFF, *HS, NHS = 0, *HSRC;   /* MODE 3: hops; grouped by source species */
 static double GROW = 0, DV = 0.01;   /* old format: volume growth rate (1/time); relative volume change per bound window */
 static int DIVIDE = 0;
@@ -920,6 +921,7 @@ static void run_traj(double T, Rng *g, Work *w, Cnt *c) {
     if (NSE) check_state(w, 0, c);
     while (gi < G && grid[gi] <= 0) record(w, gi++, 0);
     int split = MODE == 3, atb = 0;
+    int level = SPLIT_LEVELS;  /* absolute startup cuts at dt/2^level, ..., dt */
     double nsplit = split ? 0 : INFINITY, hcur = 0;   /* the next step boundary; the current step's length */
     if (split) partition(w, 0, T / 100, c, 1);   /* intervals, before the first diffusion */
     for (;;) {
@@ -937,9 +939,21 @@ static void run_traj(double T, Rng *g, Work *w, Cnt *c) {
         if (gi < G - 1) tnext = fmin(tnext, grid[gi]);
         if (ti < NTE) tnext = fmin(tnext, EV[TEV[ti]].t);
         for (int k = 0; k < NC; ++k) tnext = fmin(tnext, w->tdiv[k]);
+        /* Like a grid boundary, a startup cut also limits the thinning window.
+           Intermediate events and observations do not reset this schedule. */
+        if (split && SPLIT_LEVELS && t < EPSC) {
+            while (level > 0 && ldexp(EPSC, -level) <= t) --level;
+            tnext = fmin(tnext, ldexp(EPSC, -level));
+        }
         if (atb) {   /* the next step, cut at the next grid time, time event, division or T: its first half */
             atb = 0;
-            if (t < T) { hcur = fmin(EPSC, tnext - t); nsplit = tnext - t <= EPSC ? tnext : t + hcur; diffuse(w, t, 0.5 * hcur, g, c); if (NSE) check_state(w, t, c); }
+            if (t < T) {
+                hcur = fmin(EPSC, tnext - t);
+                nsplit = tnext - t <= EPSC ? tnext : t + hcur;
+                if (!(nsplit > t)) die("MODE 3: split step too small to advance time");
+                diffuse(w, t, 0.5 * hcur, g, c);
+                if (NSE) check_state(w, t, c);
+            }
             else hcur = 0;
         }
         int refresh = 0;
@@ -1154,7 +1168,7 @@ static void run_traj_tau(double T, Rng *g, Work *w, Cnt *c) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 9) die("usage: hybrid MODEL.txt T NTRAJ SEED THETA FMIN NPART MODE [DELTA] [EPSC] [STAB] [THREADS]");
+    if (argc < 9) die("usage: hybrid MODEL.txt T NTRAJ SEED THETA FMIN NPART MODE [DELTA] [EPSC] [STAB] [THREADS] [SPLIT_LEVELS]");
     TRACE = getenv("HYBRID_TRACE") != NULL;
     if (getenv("HYBRID_GROWTH")) GROW = atof(getenv("HYBRID_GROWTH"));
     if (getenv("HYBRID_DIVIDE")) DIVIDE = atoi(getenv("HYBRID_DIVIDE"));
@@ -1171,6 +1185,13 @@ int main(int argc, char **argv) {
     if (MODE == 3) {
         if (!NH) die("MODE 3 needs a lattice (a hops line)");
         if (!(EPSC > 0)) die("MODE 3: EPSC is the split step dt (> 0)");
+        if (argc > 13) {
+            char *end;
+            long levels = strtol(argv[13], &end, 10);
+            if (end == argv[13] || *end || levels < 0 || levels > 20)
+                die("MODE 3: SPLIT_LEVELS must be an integer from 0 to 20");
+            SPLIT_LEVELS = (int)levels;
+        }
         THETA = 0;
         hop_groups();
     }
@@ -1225,6 +1246,7 @@ int main(int argc, char **argv) {
     printf("],\"var\":[");
     for (int i = 0; i < N; ++i) { double m = sum[i] / NT; printf("%s%.8g", i ? "," : "", sq[i] / NT - m * m); }
     printf("]");
+    if (MODE == 3) printf(",\"split_levels\":%d", SPLIT_LEVELS);
     if (mom_wanted()) mom_print_b(stdout, mom, GK, MB);
     printf("}\n");
     return 0;

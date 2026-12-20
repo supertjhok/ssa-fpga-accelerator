@@ -590,12 +590,22 @@ class SplitCpu(_StudyEngine):
     supports = HYBRID_SUPPORTS
     grid = True
 
+    def __init__(self, kdt=0.05, levels=0):
+        if not np.isfinite(kdt) or kdt <= 0:
+            raise ValueError("split_cpu kdt must be finite and positive")
+        if type(levels) is not int or not 0 <= levels <= 20:
+            raise ValueError("split_cpu levels must be an integer from 0 to 20")
+        self.kdt, self.levels = kdt, levels
+        self.method = f"operator-split RDME (k dt {kdt:g}, startup levels {levels})"
+
     @staticmethod
     def _ir_lattice(p) -> bool:
         return p.lattice is None and p.ir is not None and "lattice" in p.ir.features
 
     def capable(self, p):
         if p.lattice is not None:
+            if self.levels:
+                return "startup refinement requires an IR lattice (Model.on_lattice)"
             return None if len(p.times) == 1 else "spatial_os records only the final time"
         if not self._ir_lattice(p):
             return "not a lattice problem"
@@ -647,7 +657,16 @@ class SplitCpu(_StudyEngine):
     def _args(self, p, n, seed, threads):
         if p.lattice is not None:
             return [f"{p.T:g}", str(n), str(seed), f"{self.dt(p):g}", str(threads)]
-        return [f"{p.T:g}", str(n), str(seed), "0", "100", "100", "3", "0.1", repr(self.dt(p)), "0", str(threads)]
+        return [repr(float(p.T)), str(n), str(seed), "0", "100", "100", "3", "0.1",
+                repr(self.dt(p)), "0", str(threads), str(self.levels)]
+
+    def run(self, p, n, seed, first=None, threads=20, timeout=None):
+        if self.levels and p.lattice is not None:
+            raise ValueError(self.capable(p))
+        chunk = super().run(p, n, seed, first, threads, timeout)
+        if self.levels and chunk.info.get("split_levels") != self.levels:
+            raise RuntimeError("rebuild study/hybrid.exe from hybrid.c for startup refinement")
+        return chunk
 
     def _work(self, d, n):
         ev = d.get("reaction_events_per_traj", d.get("slow_events_per_traj", 0))

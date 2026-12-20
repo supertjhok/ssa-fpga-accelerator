@@ -72,6 +72,87 @@ def test_volume_law_refused_without_volume():
 need_cpu = pytest.mark.skipif(not (config.ROOT / "study" / "hybrid.exe").exists(), reason="build study/hybrid.exe")
 
 
+@need_cpu
+def test_startup_cuts_preserve_grid_and_time_events():
+    ir = lattice.on_lattice(I.from_network(_bind()), (2, 2), HOP)
+    h = 1 / 64
+    ir.events.append(I.Event("dose", {"time": 3*h/16}, [I.Assignment("species", "0", [["c", 7.]])]))
+    m = Model(None, config.ROOT / "bind.net", ir)
+    grid = (h/16, h, 2*h)
+    p = E.Problem(m, 2*h, times=grid)
+    engine = E.SplitCpu(kdt=4*h, levels=3)
+    c = engine.run(p, 512, 811, threads=1)
+    # h/16 (grid), h/8, 3h/16 (event), h/4, h/2, h, 2h
+    assert c.info["steps_per_traj"] == 14
+    assert c.mom.mean.size == 3 * p.N
+    explicit = E.Problem(m, 2*h, times=(h/16, h/8, h/4, h/2, h, 2*h))
+    ref = E.SplitCpu(kdt=4*h).run(explicit, 512, 811, threads=1)
+    for stat in ("mean", "var", "skew", "exkurt"):
+        np.testing.assert_allclose(c.mom.stat(stat).reshape(3, -1),
+                                   ref.mom.stat(stat).reshape(6, -1)[[0, 4, 5]])
+
+
+@pytest.mark.parametrize("args", [dict(levels=-1), dict(levels=2.5), dict(levels=21),
+                                  dict(kdt=0), dict(kdt=float("nan"))])
+def test_invalid_split_settings(args):
+    with pytest.raises(ValueError):
+        E.SplitCpu(**args)
+
+
+@need_cpu
+def test_early_refinement_reduces_crowded_corner_bias():
+    # W6 lin2d, with fewer trajectories than the full numerical comparison.
+    from w6_growth_check import cases
+    make, T, _, _ = cases()["lin2d"]
+    p = E.Problem(Model(None, config.ROOT / "lin2d.net", make(True)), T)
+    ref = E.RssaCpu().run(p, 1024, 19100).mom
+    ordinary = E.SplitCpu().run(p, 512, 19101)
+    early = E.SplitCpu(levels=6).run(p, 512, 19102)
+    assert early.info["steps_per_traj"] == ordinary.info["steps_per_traj"] + 12
+    j = p.values.index("B@0")
+    sd = np.sqrt(ref.var[j])
+    assert abs(ordinary.mom.mean[j] - ref.mean[j]) > 2 * sd
+    assert abs(early.mom.mean[j] - ref.mean[j]) < .5 * sd
+
+
+@need_cpu
+def test_supervised_startup_with_unresolved_check(monkeypatch, tmp_path):
+    import json
+    from ssafpga import supervise as S
+    model = Model(_bind(), config.ROOT / "bind.net").on_lattice((2, 2), HOP)
+    monkeypatch.setattr(E, "ALL", [E.RssaCpu, E.SplitCpu])
+    monkeypatch.setattr(S, "LOG", tmp_path / "runs.jsonl")
+    monkeypatch.setattr(S, "_Meter", lambda: NoMeter())
+
+    class NoMeter:
+        def start(self):
+            pass
+
+        def stop(self):
+            return {}
+
+    # A small ensemble cannot establish equivalence. Reuse exact check
+    # trajectories in the fallback, or clearly label retained approximations.
+    keys = []
+    for fallback, levels in [(True, 6), (False, 0)]:
+        prefs = S.Preferences(devices=("cpu",), n=128, order=2, accuracy=.1, threads=2,
+                              split_cpu_levels=levels, split_cpu_kdt=.0125, pilot_s=.3,
+                              fallback_exact=fallback)
+        r = S.run(model, .05, prefs, verbose=False, force="split_cpu, then check on rssa_cpu")
+        keys.append(r.profile["key"])
+        assert r.bias_check["status"] == "unresolved"
+        assert r.bias_check["fallback_used"] is fallback
+        assert "UNRESOLVED" in r.report()
+        assert f"startup levels {levels}" in r.profile["eligible"]["split_cpu"]
+        if fallback:
+            assert set(r.provenance["engines"]) == {"rssa_cpu"} and r.n == 128
+            assert set(json.loads(S.LOG.read_text())["rates"]) == {"rssa_cpu", "split_cpu"}
+        else:
+            assert "split_cpu" in r.provenance["engines"]
+            assert "without validation" in r.report()
+    assert keys[0] != keys[1]
+
+
 def _two_sample(a, b, na, nb):
     ok = (a.mean > 1) & (a.var > 0.5)
     z = np.abs(a.mean - b.mean)[ok] / np.sqrt((a.var + b.var)[ok] / ((na + nb) / 2))

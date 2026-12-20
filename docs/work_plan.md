@@ -25,7 +25,7 @@ Fixed by the user. Nothing in this list is optional, and every status review lis
 | R8 | Approximate methods chosen automatically under an accuracy limit, checked against exact runs | 2026-12-15 |
 | R9 | Mass action of order 3 and up | model_interface §4 |
 
-## 2. Status by layer (updated 2026-12-19, W5 done, W6 CPU and GPU parts done, voxel-slot lanes on the board)
+## 2. Status by layer (updated 2026-12-20, W6 complete, CPU startup refinement and supervisor checks)
 
 ✔ built; ◐ prototype or partial; ✘ not built; – not applicable.
 
@@ -42,7 +42,7 @@ model IR since W3; **jump** = jump_cpu (JumpProcesses, ssafpga/jump_ir.jl on the
 | R5 state events, rules | ◐ state events (incl. triggers on t or a varying V, found by exact crossing search), cascades, assignment rules (observables), parameters with a constant rate rule (clocks), random draws in event assignments (SBML distrib, 12 families, truncation); rate rules on species or with non-constant rates ✘ | ✔ routed | rssa/hybrid ✔; jump ✔; tau ✔; ref ✔ (SBML suite 1–100: 100/100 on rssa_cpu and jump_cpu) | ✔ (SBML suite 1–100: 100/100) | ✘ |
 | R6 space | ✔ lattices in the IR (W6, compiler/lattice.py): one compartment as 1–3-D voxels that keep growth and division, rational and time-dependent laws, events, observables; hops as first-order reactions (V^(−2/D) when the volume grows), extra directed moves; ◐ several compartments still without transport between them except as `moves` on a lattice | ✔ routed by capability (`lattice`); analysis 35 s on an 832-reaction lattice (was 339 s: jump_cpu now builds mass action as one MassActionJump) | split_cpu ✔ hybrid.c mode 3 (Strang splitting, RSSA per voxel, every IR feature; spatial_os.c kept for plain Lattice problems); rssa/hybrid, jump, tau, ref ✔ exact or approximate on the expanded network | ✔ split_gpu (voxel-parallel kernel from 32 voxels, else a thread per trajectory, incl. state events; 2.7–6× split_cpu on the 4³ harness); dm_gpu ✔ exact on the expanded network | ◐ voxel-slot lanes on the board (stage2/rtl/voxel_lane.sv = lane_a + diffusion unit + barriers; image img_vx4x16x16, 4 lanes, 200 MHz, 39 k LUTs + 79 BRAM tiles per lane): bit-exact against stage1/ssa_model/voxel.py on all 4 lanes through the register bus and the record DMA (stage3/run_vboard.py, 2026-12-19); 1.46 / 3.11 ms per trajectory per lane at the GPU harness's 320 steps (10³ / 10⁵), so 4 lanes tie split_gpu; growth and division on the lattice bit-exact on the board too (2026-12-19; voxel_lane.md §5); ensembles on the board (10G image img_vx4x16x16_net, the ARM loops trajectories, ssajob.c op 11; bit-exact) and the W6 exit test done (voxel_lane.md §6): split_cpu's accuracy, 3.0–6.4× its speed, level with split_gpu's (after the kept-RNG reload), 8.1–8.5× less energy than the GPU (PL rails); the supervisor routes lattices to it (engines.BoardVx); not: rational laws (CPU and GPU only, by decision) |
 | R7 output grid | ✔ observables | ✔ moments per grid time, bias check per grid time | rssa/hybrid ✔, jump ✔, tau ✔, ref ✔; lane_c ✔ (W5) | ✔ | ✔ moments per grid time on the ARM (uniform inner grid, ≤ 65,535 times; W5); observables ✘ |
-| R8 approximations | – | ✔ plan + bias check (GPU approximations piloted from 1,024 trajectories) | ✔ hybrid, tau-leap and splitting, all with every IR feature | ✔ tauleap_gpu (hybrid.c mode 2 in CUDA, every IR feature; 1.3–2.2× tauleap_cpu at the same accuracy), split_gpu (W6); hybrid ✘ | ✘ (exact only; the sampler for splitting and leaping is modelled, W6) |
+| R8 approximations | – | ✔ one engine per concurrent device, independent reference, per-output pass/fail/unresolved decisions | ✔ hybrid, tau-leap and splitting, optional geometric startup cuts for IR splitting | ✔ tauleap_gpu (hybrid.c mode 2 in CUDA, every IR feature; 1.3–2.2× tauleap_cpu at the same accuracy), split_gpu (W6); hybrid ✘ | ✔ board_vx splitting (W6), direct lanes with window-averaged growth rates classified as approximate |
 | R9 order ≥ 3 | ✔ | ✔ routed | rssa/hybrid ✔ any order; jump ✔; tau ✔ (mode 2; tauleap.c still refuses k > 2); ref ✔ | ✔ (ssa_dm: ≤ 2 distinct reactants; ssa_ir: any order) | ✘ |
 
 Also built: one ensemble across devices with merged moments; learned rates and power; 10G board
@@ -90,6 +90,17 @@ into the lanes (the measured cost stays in §5 for reference). The showcase exam
 through the supervisor).
 
 ## 5. Log
+
+- 2026-12-20. Supervisor and CPU splitting after W6 ([API and check semantics](python_api.md#checking-an-approximation)).
+  The planner prevents simultaneous use of two standalone rates on one GPU. CPU exact runs
+  can accompany approximate GPU and voxel-board runs. Validation includes grid times and
+  observables in its multiplicity budget and distinguishes insufficient evidence from disagreement.
+  On growing `lin2d`, 4,000 split against 8,000 RSSA paths per repeat, seeds 19100, 20100, 21100
+  for RSSA and offsets +1, +2, +4, +5 for the four split variants. Median maximum absolute
+  final mean gap in reference SDs over values with reference mean > 1 and variance > 0.5
+  was 3.830 → 0.120 at k dt 0.05 and 0.421 → 0.059 at 0.0125 with six startup cuts.
+  This diagnostic covers a subset of outputs. It does not establish full-grid equivalence.
+  The cuts are opt-in on `split_cpu`. Automatic selection and GPU/FPGA refinement remain open.
 
 - 2026-12-19: **Board voxel ensembles level with the GPU: LOAD_SLOT keeps the RNG** (voxel_lane.md §6).
   - LOAD_SLOT's command bit 8 keeps the slot's RNG state (lane_a skips the write). After a job's first

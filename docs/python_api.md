@@ -132,7 +132,7 @@ print(r.report())
 r.stats["skew"], r.se["skew"]                                  # arrays over r.species
 ```
 
-`supervise.run(model, T, prefs=None, lattice=None, seed=1, plan_only=False, allow_board=True, verbose=True) -> Result`
+`supervise.run(model, T, prefs=None, lattice=None, seed=1, plan_only=False, allow_board=True, verbose=True, force=None, times=None) -> Result`
 analyses the model, chooses a plan and runs it. `lattice` is an `engines.Lattice` (base network, shape, per-link hop
 rates); `model` is then the expanded network (`study/spatial.py`).
 
@@ -146,11 +146,65 @@ rates); `model` is then the expanded network (`study/spatial.py`).
 | `energy_basis` | "marginal" | or "gross" |
 | `devices` | ("cpu", "gpu", "board") | |
 | `threads`, `pilot_s`, `fallback_exact` | 20, 3.0, True | |
+| `split_cpu_kdt` | 0.05 | Maximum initial per-face hop rate times the ordinary CPU split step |
+| `split_cpu_levels` | 0 | Extra geometric startup cuts, integer 0 through 20, for IR lattices |
 
 `Result` holds `stats` and `se` (dicts of arrays by statistic: mean, var, skew, exkurt), `species`, `n`, `plan` and
 `alternatives` (`Plan`: engines, predicted time and energy, predicted bias, shares, score), `chunks` (what ran where,
 with seeds and streams), `energy` (measured), `bias_check`, `profile` (the analysis), `notes`; `report()` and
 `to_json()`.
+
+### Checking an approximation
+
+The supervisor uses one concurrent engine per device. An exact check can run on another device
+at the same time, or reuse the original device after production. When a reaction depends on
+a growing volume, the direct FPGA and its C copy use averaged rates. Such runs require a
+positive tolerance and an independent reference. They cannot validate each other.
+
+`result.bias_check` is `None` for an exact-only run. Otherwise `decisions[stat]` follows the
+same grid-major order as `result.stats[stat]`. At time index `g` and value index `i`, read
+`result.bias_check["decisions"][stat][g * len(result.values) + i]`.
+
+| Decision | Interpretation |
+|---|---|
+| `pass` | The estimated interval for the difference lies entirely inside the tolerance. |
+| `fail` | The interval lies entirely outside the tolerance, or two observed constants differ beyond tolerance. |
+| `unresolved` | The interval straddles a limit or there is insufficient evidence. |
+
+The intervals use independent ensemble jackknife errors, the observed reference scale and
+a Bonferroni-adjusted t threshold across all requested values, times and moments (nominal
+family error 1%). They are approximate. Mean differences are in reference SDs and variance
+differences relative to the reference variance. When that variance is zero both use absolute
+units. Observed constants can reveal disagreement but cannot establish equivalence. Sparse
+outputs, equal constants (including fixed initial conditions) and missing errors can leave
+the whole check unresolved. A failed value takes precedence over unresolved values.
+`verified` lists only statistics that passed everywhere. `detectable` is a planning estimate.
+
+If any decision is not a pass, the supervisor reuses exact work and fills the remainder
+with exact trajectories when allowed by `fallback_exact` and `fallback_max`. The check
+describes the original approximation even when `fallback_used` is true. If fallback is
+disabled or exceeds budget, the returned ensemble includes unverified approximate results.
+
+### Refining the first CPU splitting step
+
+For a lattice created with `Model.on_lattice`, use the following settings to reproduce the
+fine startup schedule from the crowded-corner study.
+
+```python
+prefs = supervise.Preferences(
+    accuracy=0.1, order=2, n=20_000, devices=("cpu",),
+    split_cpu_kdt=0.0125, split_cpu_levels=6,
+)
+result = supervise.run(lattice_model, T=0.5, prefs=prefs)
+print(result.plan.label(), result.bias_check)
+```
+
+These settings configure the `split_cpu` candidate. The planner can still choose another
+method. With ordinary step h, six levels add internal cuts at h/64, h/32, h/16, h/8, h/4
+and h/2. No extra output records are generated. Events, divisions and requested observations
+can still shorten steps. The legacy `engines.Lattice` path does not support startup cuts.
+GPU and FPGA schedules are unchanged. Rebuild the native engine from the repository root
+with `gcc -O3 -fopenmp study/hybrid.c -o study/hybrid.exe -lm` before enabling refinement.
 
 `ssafpga.moments.Moments` holds n, mean, M2, M3, M4 per value: `merge`, `merge_all`, `from_samples`,
 `from_json`, and the statistics; `jackknife_se(chunks)` and `compare(a, b)` give standard errors and z-scores.

@@ -165,8 +165,8 @@ def test_routed_not_failed():
     m = Model.load(BD).with_growth(0.3)
     r = S.run(m, 3.0, S.Preferences(n=400, threads=4, devices=("cpu",)), times=[1.0, 2.0, 3.0], verbose=False)
     eng = r.plan.engines[0]
-    assert r.plan.engines in (["rssa_cpu"], ["jump_cpu"], ["ir_ref"], ["lane_c"])
-    assert "lane_c" not in r.profile["excluded"]            # runs growth and division in timeline mode since W5
+    assert r.plan.engines in (["rssa_cpu"], ["jump_cpu"], ["ir_ref"])
+    assert "window-averaged" in r.profile["excluded"]["lane_c"]  # capable, but growth uses W5 rate averages
     assert "jump_cpu" not in r.profile["excluded"]          # runs division on the IR since W3
     assert r.n == 400 and r.times == [1.0, 2.0, 3.0] and len(r.stats["mean"]) == 3 * len(r.species)
     assert r.provenance["engines"][eng]["share"] == 1.0
