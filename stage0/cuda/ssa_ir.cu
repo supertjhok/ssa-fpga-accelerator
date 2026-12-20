@@ -230,7 +230,7 @@ struct DM {
     int N, M, NC, NP, NE, NO, G, NTE, NSE, nct, win, tdep, ndivc, grp, K;   // grp: group sums (M > 2 GS)   // K: trajectories in this batch
     double T, twin, dv;
     // W6: operator splitting of a lattice's hops (split_on, step sdt) and tau-leaping (tau_on, eps, stab)
-    int split_on, nsteps, nhs, tau_on;
+    int split_on, split_levels, nhs, tau_on;
     double sdt, eps, stab;
     const int *ishop, *hsrc, *hs_off, *hs;
     double *dx, *nspl, *xend, *tmu, *tsg, *tgs, *txn;   // dx, tmu.. : [N][K]
@@ -699,6 +699,17 @@ __device__ double all_stored(const DM& d, int k, Thr& h, double t, double ws, do
 }
 
 // ---- W6: diffusion by operator splitting (as study/hybrid.c MODE 3 and study/spatial_os.c) ----
+// Absolute cuts dt/2^levels, ..., dt. Reconstruct from the simulation clock so
+// an intervening observation, event or kernel relaunch cannot restart the prefix.
+__device__ double startup_stop(const DM& d, double t, double stop) {
+    if (d.split_levels && t < d.sdt) {
+        double cut = ldexp(d.sdt, -d.split_levels);
+        while (cut <= t) cut *= 2.0;
+        return fmin(stop, cut);
+    }
+    return stop;
+}
+
 #define DXX(i) d.dx[(size_t)(i) * d.K + k]
 struct SCnt { unsigned long long hops, draws, nrm, events; };
 __device__ double binom_s(SCnt& c, Thr& h, double n, double p) {
@@ -816,6 +827,7 @@ __global__ void k_run(DM d, int max_iter, int* n_active, int* n_bad) {
             if (gi < d.G - 1) tnext = fmin(tnext, d.grid[gi]);
             if (ti < d.NTE) tnext = fmin(tnext, d.et[d.tev[ti]]);
             for (int c = 0; c < d.NC; ++c) tnext = fmin(tnext, d.tdiv[(size_t)c * d.K + k]);
+            tnext = startup_stop(d, t, tnext);
             if (atb) {
                 if (t < T) {
                     hcur = fmin(d.sdt, tnext - t); nspl = tnext - t <= d.sdt ? tnext : t + hcur;
@@ -978,6 +990,7 @@ __global__ void k_vox(DM d, int max_steps, int* n_active, int* n_bad) {
                 if (gi < d.G - 1) tnext = fmin(tnext, d.grid[gi]);
                 if (ti < d.NTE) tnext = fmin(tnext, d.et[d.tev[ti]]);
                 for (int q = 0; q < d.NC; ++q) tnext = fmin(tnext, d.tdiv[(size_t)q * d.K + k]);
+                tnext = startup_stop(d, t, tnext);
                 sh = fmin(d.sdt, tnext - t);
                 stn = tnext - t <= d.sdt ? tnext : t + sh;
             }
@@ -1193,7 +1206,15 @@ int main(int argc, char** argv) {
         d.sdt = atof(es);
         if (!(d.sdt > 0)) die("SSA_IR_SPLIT: the split step must be > 0");
         if (m.hsrc.empty()) die("SSA_IR_SPLIT needs a lattice (a hops line)");
-        d.nsteps = (int)ceil(T / d.sdt - 1e-9);
+        if (const char* levels = getenv("SSA_IR_SPLIT_LEVELS")) {
+            char* end;
+            long n = strtol(levels, &end, 10);
+            if (end == levels || *end || n < 0 || n > 20)
+                die("SSA_IR_SPLIT_LEVELS must be an integer from 0 to 20");
+            d.split_levels = (int)n;
+        }
+        if (!std::isfinite(d.sdt) || T + d.sdt == T || ldexp(d.sdt, -d.split_levels) == 0)
+            die("SSA_IR_SPLIT: invalid or unrepresentably small step");
     }
     if (d.tau_on) { d.eps = 0.03; d.stab = 0; sscanf(et_, "%lf %lf", &d.eps, &d.stab); }
     d.nhs = (int)m.hsrc.size();
@@ -1325,6 +1346,7 @@ int main(int argc, char** argv) {
     printf("],\"var\":[");
     for (int i = 0; i < m.N; ++i) { double mu = sum[i] / NT; printf("%s%.8g", i ? "," : "", NT > 1 ? (sq[i] - NT * mu * mu) / (NT - 1) : 0.0); }
     printf("]");
+    if (d.split_on) printf(",\"split_levels\":%d", d.split_levels);
     if (mom_wanted()) mom_print_b(stdout, mom, GK, MB);
     printf("}\n");
     return *n_bad ? 3 : 0;

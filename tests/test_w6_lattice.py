@@ -175,6 +175,84 @@ need_gpu = pytest.mark.skipif(not E.GPU_IR_EXE.exists(), reason="build stage0/cu
 
 
 @need_gpu
+@pytest.mark.parametrize("vox", [0, 2])
+def test_gpu_startup_matches_explicit_cuts(vox, monkeypatch):
+    """Identical random streams with internal cuts or equivalent output times."""
+    monkeypatch.setenv("SSA_IR_VOX", str(vox))
+    ir = lattice.on_lattice(I.from_network(_bind()), (4, 4), HOP)
+    h = 1 / 64
+    ir.events.append(I.Event("dose", {"time": 3*h/16}, [I.Assignment("species", "0", [["c", 7.]])]))
+    m = Model(None, config.ROOT / "bind.net", ir)
+    # The prefix spans the initial four-step launch of the voxel kernel.
+    p = E.Problem(m, 2*h, times=(h/16, h, 2*h))
+    c = E.SplitGpu(kdt=4*h, levels=6).run(p, 256, 811)
+    assert c.info["voxel_parallel"] == int(vox == 2)
+    assert c.info["split_levels"] == 6
+    if vox:
+        assert c.info["launches"] > 1
+    explicit = E.Problem(m, 2*h, times=(h/64, h/32, h/16, h/8, h/4, h/2, h, 2*h))
+    ref = E.SplitGpu(kdt=4*h).run(explicit, 256, 811)
+    for stat in ("mean", "var", "skew", "exkurt"):
+        np.testing.assert_array_equal(c.mom.stat(stat).reshape(3, -1),
+                                      ref.mom.stat(stat).reshape(8, -1)[[2, 6, 7]])
+
+
+@need_gpu
+def test_gpu_reference_ignores_standalone_split_options(monkeypatch):
+    for name in ("SSA_IR_SPLIT", "SSA_IR_SPLIT_LEVELS", "SSA_IR_TAU"):
+        monkeypatch.setenv(name, "invalid")
+    m = Model(_bind(), config.ROOT / "bind.net").on_lattice((2, 2), HOP)
+    p = E.Problem(m, .01)
+    assert E.DmGpu().run(p, 32, 13).info["mode"] == "exact"
+    assert E.SplitGpu(levels=2).run(p, 32, 13).info["split_levels"] == 2
+    assert E.TauLeapGpu().run(p, 32, 13).info["mode"] == "tau"
+
+
+def test_automatic_cpu_and_gpu_startup():
+    from ssafpga import supervise as S
+    from w6_growth_check import cases
+    prefs = S.Preferences(split_cpu_levels="auto", split_gpu_levels="auto", split_gpu_kdt=.0125)
+    cpu, gpu = E.SplitCpu(), E.SplitGpu()
+    for name in ("lin2d", "exp1e3"):
+        make, T, _, _ = cases()[name]
+        p = E.Problem(Model(None, config.ROOT / "bind.net", make(True)), T)
+        schedules = S._configure_splits(p, prefs, [cpu, gpu])
+        if name == "lin2d":
+            assert (cpu.levels, gpu.levels) == (6, 4)
+            assert schedules["split_cpu"]["initial_loss_rate"] == pytest.approx(1638.4)
+            assert schedules["split_gpu"]["limiting_species"] == "A@0"
+        else:
+            assert (cpu.levels, gpu.levels) == (0, 0)
+        assert gpu._mode_env(p)["SSA_IR_SPLIT_LEVELS"] == str(gpu.levels)
+
+
+@need_cpu
+@need_gpu
+def test_supervised_gpu_startup_and_cpu_reference(monkeypatch, tmp_path):
+    from ssafpga import supervise as S
+    from w6_growth_check import cases
+    make, T, _, _ = cases()["lin2d"]
+    model = Model(None, config.ROOT / "lin2d.net", make(True))
+    monkeypatch.setattr(E, "ALL", [E.RssaCpu, E.SplitGpu])
+    monkeypatch.setattr(S, "LOG", tmp_path / "trial.jsonl")
+    # Skip calibration only. Dispatch actual CUDA and RSSA chunks.
+    monkeypatch.setattr(S, "_learned", lambda key: {
+        e.name: {"rate": {"traj_per_s": 1000}} for e in E.ALL})
+    keys = []
+    for levels in (0, "auto"):
+        prefs = S.Preferences(accuracy=.1, order=2, threads=4, n=128, split_gpu_levels=levels,
+                              fallback_exact=False)
+        r = S.run(model, T, prefs, plan_only=levels == 0, verbose=False,
+                  force="split_gpu, then check on rssa_cpu")
+        keys.append(r.profile["key"])
+    assert keys[0] != keys[1]
+    assert r.profile["split_schedules"]["split_gpu"]["levels"] == 6
+    assert r.bias_check["exact_n"] == r.bias_check["approx_n"] == 128
+    assert set(r.provenance["engines"]) == {"split_gpu", "rssa_cpu"}
+    assert "startup levels 6" in r.provenance["engines"]["split_gpu"]["method"]
+
+
+@need_gpu
 @need_cpu
 @pytest.mark.parametrize("shape", [(2, 2, 2), (4, 4, 2)])
 def test_split_gpu_against_cpu(shape):

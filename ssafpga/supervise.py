@@ -84,7 +84,9 @@ class Preferences:
     cpu_alternatives: bool = True          # plans with every exact CPU engine (False: only the one with the
                                            # highest rate; a rate alone chose wrongly when per-call costs differ)
     split_cpu_kdt: float = 0.05
-    split_cpu_levels: int = 0              # geometric cuts inside the first IR lattice step
+    split_cpu_levels: int | str = 0        # geometric cuts inside the first IR lattice step, or "auto"
+    split_gpu_kdt: float = 0.05
+    split_gpu_levels: int | str = 0
 
     @property
     def stats(self) -> list[str]:
@@ -364,16 +366,72 @@ def _windowed_lanes(p: E.Problem) -> list[str]:
     return []
 
 
+def _startup_loss(p: E.Problem) -> tuple[float, str | None]:
+    """Largest initial mass-action consumption rate per molecule able to hop.
+
+    Use gross losses, so fast opposing channels cannot cancel in the estimate.
+    Do not evaluate arbitrary programs, events or random draws during planning.
+    """
+    ir = p.ir
+    if p.lattice is not None or ir is None or "lattice" not in p.features:
+        return 0.0, None
+    mobile = {i for r in ir.reactions if r.note == "hop" for i, v in r.net.items()
+              if v < 0 and ir.x0[i] > 0}
+    loss = {}
+    for j, r in enumerate(ir.reactions):
+        if r.note == "hop" or r.prop.form != "mass_action":
+            continue
+        targets = [(i, -v) for i, v in r.net.items() if i in mobile and v < 0]
+        if targets:
+            rate = ir.propensity(j, ir.x0)
+            for i, amount in targets:
+                loss[i] = loss.get(i, 0.0) + rate * amount / ir.x0[i]
+    if not loss or max(loss.values()) <= 0:
+        return 0.0, None
+    i = max(loss, key=loss.get)
+    return float(loss[i]), ir.species[i]
+
+
+def _configure_splits(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> dict:
+    """Resolve startup levels once, before timing pilots or looking up learned costs."""
+    schedules = {}
+    initial = None
+    for eng in engines:
+        if not isinstance(eng, (E.SplitCpu, E.SplitGpu)):
+            continue
+        kdt = getattr(prefs, eng.name + "_kdt")
+        requested = getattr(prefs, eng.name + "_levels")
+        levels = requested
+        detail = {}
+        if requested == "auto":
+            if initial is None:
+                initial = _startup_loss(p)
+            rate, species = initial
+            eng.configure(kdt, 0)
+            h = eng.dt(p) if rate > 0 else 0.0
+            # Target 20% initial consumption in the shortest interval.
+            # This caps extra work at 20 cuts and does not bound bias.
+            levels = 0
+            while levels < 20 and rate * h > 0.2 * (1 << levels):
+                levels += 1
+            detail = dict(initial_loss_rate=rate, limiting_species=species)
+        eng.configure(kdt, levels)
+        schedules[eng.name] = dict(kdt=eng.kdt, requested=requested, levels=eng.levels, **detail)
+    return schedules
+
+
 def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[dict, dict, dict]:
     """Structure, eligibility, pilots and rates. Returns (profile, rates, pilot moments)."""
     key = _key(p)
-    split = next((e for e in engines if e.name == "split_cpu"), None)
-    if split and (p.lattice is not None or "lattice" in p.features):
-        key += f"|split_cpu={split.kdt!r},{split.levels}"
+    schedules = {}
+    if p.lattice is not None or "lattice" in p.features:
+        schedules = _configure_splits(p, prefs, engines)
+        for name, sched in sorted(schedules.items()):
+            key += f"|{name}={sched['kdt']!r},{sched['levels']}"
     learned = _learned(key)
     prof = dict(name=p.name, M=p.M, N=p.N, max_order=p.max_order, lane_size=p.lane_size, key=key,
                 lattice=None, eligible={}, excluded={}, features=sorted(p.features), grid=len(p.times),
-                values=len(p.values), windowed=_windowed_lanes(p))
+                values=len(p.values), windowed=_windowed_lanes(p), split_schedules=schedules)
     if p.lattice is not None:
         V = int(np.prod(p.lattice.shape))
         prof["lattice"] = dict(shape=list(p.lattice.shape), voxels=V)
@@ -912,8 +970,6 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     prefs = prefs or Preferences()
     p = E.Problem(model, T, lattice, times)
     engines = {c.name: c(allow_board) if c in (E.Board, E.BoardVx) else c() for c in E.ALL}
-    if "split_cpu" in engines:
-        engines["split_cpu"] = E.SplitCpu(prefs.split_cpu_kdt, prefs.split_cpu_levels)
     say = print if verbose else (lambda *a, **k: None)
     t_an = time.perf_counter()
     prof, rates, pilot = analyze(p, prefs, list(engines.values()))

@@ -580,23 +580,52 @@ class TauLeapCpu(_IrStudyEngine):
         return float(d.get("leaps", 0) + d.get("ssa_steps", 0))
 
 
-class SplitCpu(_StudyEngine):
+class _SplitSchedule:
+    """Parameters shared by the CPU and CUDA operator splitters."""
+    kdt = 0.05
+
+    def __init__(self, kdt=0.05, levels=0):
+        self.configure(kdt, levels)
+
+    def configure(self, kdt, levels):
+        if not np.isfinite(kdt) or kdt <= 0:
+            raise ValueError(f"{self.name} kdt must be finite and positive")
+        if type(levels) is not int or not 0 <= levels <= 20:
+            raise ValueError(f"{self.name} levels must be an integer from 0 to 20")
+        self.kdt, self.levels = float(kdt), levels
+        backend = ", CUDA" if self.device == "gpu" else ""
+        self.method = f"operator-split RDME{backend} (k dt {kdt:g}, startup levels {levels})"
+
+    @staticmethod
+    def max_hop(p) -> float:
+        """The largest hop rate to one neighbour, at the initial volumes."""
+        if p.lattice is not None:
+            return max(p.lattice.hop.values()) if p.lattice.hop else 0.0
+        size = {c.id: c.size for c in p.ir.compartments}
+        k = 0.0
+        for r in p.ir.reactions:
+            if r.note != "hop":
+                continue
+            a = r.prop.c
+            for key, e in r.prop.scales.items():
+                kind, sid = key.split(":", 1)
+                a *= (size[sid] if kind == "V" else p.ir.parameters[sid]) ** e
+            k = max(k, a)
+        return k
+
+    def dt(self, p) -> float:
+        k = self.max_hop(p)
+        return min(p.T, self.kdt / k) if k > 0 else p.T
+
+
+class SplitCpu(_SplitSchedule, _StudyEngine):
     """Operator splitting of a lattice (Strang steps, binomial diffusion, exact reactions per voxel).
     Lattices in the model IR (compiler/lattice.py, W6): study/hybrid.c MODE 3, which keeps every IR feature
     inside the voxels (growth, division, rate laws, events, observables, the output grid). The older
     `Lattice` problems (a plain base network, study/spatial.py): study/spatial_os.c, unchanged."""
     name, device, method, exact, exe = "split_cpu", "cpu", "operator-split RDME (k dt 0.05)", False, "spatial_os.exe"
-    kdt = 0.05
     supports = HYBRID_SUPPORTS
     grid = True
-
-    def __init__(self, kdt=0.05, levels=0):
-        if not np.isfinite(kdt) or kdt <= 0:
-            raise ValueError("split_cpu kdt must be finite and positive")
-        if type(levels) is not int or not 0 <= levels <= 20:
-            raise ValueError("split_cpu levels must be an integer from 0 to 20")
-        self.kdt, self.levels = kdt, levels
-        self.method = f"operator-split RDME (k dt {kdt:g}, startup levels {levels})"
 
     @staticmethod
     def _ir_lattice(p) -> bool:
@@ -620,27 +649,6 @@ class SplitCpu(_StudyEngine):
 
     def eligible(self, p):
         return None if p.lattice is not None or self._ir_lattice(p) else "not a lattice problem"
-
-    @staticmethod
-    def max_hop(p) -> float:
-        """The largest hop rate to one neighbour, at the initial volumes."""
-        if p.lattice is not None:
-            return max(p.lattice.hop.values()) if p.lattice.hop else 0.0
-        size = {c.id: c.size for c in p.ir.compartments}
-        k = 0.0
-        for r in p.ir.reactions:
-            if r.note != "hop":
-                continue
-            a = r.prop.c
-            for key, e in r.prop.scales.items():
-                kind, sid = key.split(":", 1)
-                a *= (size[sid] if kind == "V" else p.ir.parameters[sid]) ** e
-            k = max(k, a)
-        return k
-
-    def dt(self, p) -> float:
-        k = self.max_hop(p)
-        return min(p.T, self.kdt / k) if k > 0 else p.T
 
     def _exe(self, p) -> str:
         return "spatial_os.exe" if p.lattice is not None else "hybrid.exe"
@@ -734,11 +742,17 @@ class DmGpu(Engine):
     def _run_ir(self, p, n, seed, timeout):
         sys.path.insert(0, str(config.ROOT / "compiler")) if str(config.ROOT / "compiler") not in sys.path else None
         import ir as _ir
+        # Standalone benchmark settings must never turn an exact reference
+        # into a split or tau-leaping run.
+        env = _env()
+        for key in ("SSA_IR_SPLIT", "SSA_IR_SPLIT_LEVELS", "SSA_IR_TAU"):
+            env.pop(key, None)
+        env.update(self._mode_env(p))
         path = _tmp(_ir.to_text(p.ir, p.times))
         t0 = time.perf_counter()
         try:
-            r = subprocess.run([str(GPU_IR_EXE), path, f"{p.T:g}", str(n), str(seed)], capture_output=True, text=True,
-                               env=_env(**self._mode_env(p)), timeout=timeout)
+            r = subprocess.run([str(GPU_IR_EXE), path, repr(float(p.T)), str(n), str(seed)],
+                               capture_output=True, text=True, env=env, timeout=timeout)
         finally:
             Path(path).unlink()
         if r.returncode != 0:
@@ -751,13 +765,12 @@ class DmGpu(Engine):
         return float(d["events"])
 
 
-class SplitGpu(DmGpu):
+class SplitGpu(_SplitSchedule, DmGpu):
     """Operator splitting of an IR lattice on the GPU (W6; stage0/cuda/ssa_ir.cu with SSA_IR_SPLIT): one
     block per trajectory, one thread per voxel, when every reaction stays in one voxel and there are no state
     events; one thread per trajectory otherwise. The same schedule and sampler as split_cpu (the sampler in
     single precision)."""
     name, device, method, exact = "split_gpu", "gpu", "operator-split RDME, CUDA (k dt 0.05)", False
-    kdt = SplitCpu.kdt
     full_occupancy = 8192
 
     def capable(self, p):
@@ -769,11 +782,13 @@ class SplitGpu(DmGpu):
         return None if GPU_IR_EXE.exists() else f"{GPU_IR_EXE.name} not built (stage0/cuda/build.bat)"
 
     def _mode_env(self, p):
-        k = SplitCpu.max_hop(p)
-        return {"SSA_IR_SPLIT": repr(min(p.T, self.kdt / k) if k > 0 else p.T)}
+        return {"SSA_IR_SPLIT": repr(self.dt(p)), "SSA_IR_SPLIT_LEVELS": str(self.levels)}
 
     def run(self, p, n, seed, first=None, threads=20, timeout=None):
-        return self._run_ir(p, n, seed, timeout)
+        chunk = self._run_ir(p, n, seed, timeout)
+        if chunk.info.get("mode") != "split" or chunk.info.get("split_levels", 0) != self.levels:
+            raise RuntimeError("rebuild stage0/cuda/ssa_ir.exe for the requested split schedule")
+        return chunk
 
     def _gpu_work(self, d):
         return float(d["events"]) + float(d.get("binomial_draws_per_traj", 0)) * d["trajectories"]

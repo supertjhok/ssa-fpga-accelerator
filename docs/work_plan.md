@@ -25,7 +25,7 @@ Fixed by the user. Nothing in this list is optional, and every status review lis
 | R8 | Approximate methods chosen automatically under an accuracy limit, checked against exact runs | 2026-12-15 |
 | R9 | Mass action of order 3 and up | model_interface §4 |
 
-## 2. Status by layer (updated 2026-12-20, W6 complete, CPU startup refinement and supervisor checks)
+## 2. Status by layer (updated 2026-12-20, W6 complete, CPU and GPU startup refinement and supervisor checks)
 
 ✔ built; ◐ prototype or partial; ✘ not built; – not applicable.
 
@@ -90,6 +90,29 @@ into the lanes (the measured cost stays in §5 for reference). The showcase exam
 through the supervisor).
 
 ## 5. Log
+
+- 2026-12-20. Both CUDA split kernels support the geometric startup schedule. The supervisor
+  can select the startup depth per CPU or GPU candidate using the initial consumption rate
+  ([settings and scope](python_api.md#refining-the-first-cpu-or-cuda-splitting-step)).
+  The default remains zero extra cuts. The [driver](../study/split_startup.py) reproduces
+  the [24 GPU runs](../study/split_startup_gpu.jsonl) with
+  `python study/split_startup.py --device gpu --cases lin2d div2d --repeats 3`.
+  Each repeat used 4,000 RTX 4060 Ti trajectories per schedule and a shared independent
+  8,000-trajectory exact CPU reference. Times are median engine calls including transfers.
+  The mean gap is the median maximum absolute discrepancy in reference SDs on the W6
+  subset (reference mean > 1, variance > 0.5). The full check covers all 192 values.
+
+  | Case | k dt | Extra cuts | Mean gap, uniform → auto | Seconds, uniform → auto |
+  |---|---:|---:|---:|---:|
+  | Growth | 0.05 | 6 | 3.815 → 0.111 | 2.90 → 2.89 |
+  | Growth | 0.0125 | 4 | 0.427 → 0.080 | 3.89 → 3.91 |
+  | Growth and two divisions | 0.05 | 6 | 1.277 → 0.067 | 2.89 → 2.89 |
+  | Growth and two divisions | 0.0125 | 4 | 0.111 → 0.053 | 4.11 → 4.14 |
+
+  At tolerance 0.1 for both mean and variance, nine uniform runs failed and three were
+  unresolved. All twelve automatically refined runs were unresolved. None established
+  simultaneous equivalence. The study uses direct calls to isolate the schedule effect.
+  A normal supervisor run can invoke exact fallback. FPGA support remains open.
 
 - 2026-12-20. Supervisor and CPU splitting after W6 ([API and check semantics](python_api.md#checking-an-approximation)).
   The planner prevents simultaneous use of two standalone rates on one GPU. CPU exact runs

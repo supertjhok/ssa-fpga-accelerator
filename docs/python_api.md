@@ -146,8 +146,8 @@ rates); `model` is then the expanded network (`study/spatial.py`).
 | `energy_basis` | "marginal" | or "gross" |
 | `devices` | ("cpu", "gpu", "board") | |
 | `threads`, `pilot_s`, `fallback_exact` | 20, 3.0, True | |
-| `split_cpu_kdt` | 0.05 | Maximum initial per-face hop rate times the ordinary CPU split step |
-| `split_cpu_levels` | 0 | Extra geometric startup cuts, integer 0 through 20, for IR lattices |
+| `split_cpu_kdt`, `split_gpu_kdt` | 0.05 | Maximum initial per-face hop rate times the ordinary split step |
+| `split_cpu_levels`, `split_gpu_levels` | 0 | Extra geometric startup cuts for IR lattices, integer 0 through 20 or `"auto"` |
 
 `Result` holds `stats` and `se` (dicts of arrays by statistic: mean, var, skew, exkurt), `species`, `n`, `plan` and
 `alternatives` (`Plan`: engines, predicted time and energy, predicted bias, shares, score), `chunks` (what ran where,
@@ -185,26 +185,37 @@ with exact trajectories when allowed by `fallback_exact` and `fallback_max`. The
 describes the original approximation even when `fallback_used` is true. If fallback is
 disabled or exceeds budget, the returned ensemble includes unverified approximate results.
 
-### Refining the first CPU splitting step
+### Refining the first CPU or CUDA splitting step
 
-For a lattice created with `Model.on_lattice`, use the following settings to reproduce the
-fine startup schedule from the crowded-corner study.
+For a lattice created with `Model.on_lattice`, use these settings to let the supervisor
+choose how many extra steps to take near the start.
 
 ```python
 prefs = supervise.Preferences(
-    accuracy=0.1, order=2, n=20_000, devices=("cpu",),
-    split_cpu_kdt=0.0125, split_cpu_levels=6,
+    accuracy=0.1, order=2, n=20_000, devices=("cpu", "gpu"),
+    split_cpu_kdt=0.0125, split_cpu_levels="auto",
+    split_gpu_kdt=0.0125, split_gpu_levels="auto",
 )
 result = supervise.run(lattice_model, T=0.5, prefs=prefs)
-print(result.plan.label(), result.bias_check)
+print(result.plan.label(), result.profile["split_schedules"])
 ```
 
-These settings configure the `split_cpu` candidate. The planner can still choose another
+The settings configure the two splitting candidates. The planner can still choose another
 method. With ordinary step h, six levels add internal cuts at h/64, h/32, h/16, h/8, h/4
 and h/2. No extra output records are generated. Events, divisions and requested observations
 can still shorten steps. The legacy `engines.Lattice` path does not support startup cuts.
-GPU and FPGA schedules are unchanged. Rebuild the native engine from the repository root
-with `gcc -O3 -fopenmp study/hybrid.c -o study/hybrid.exe -lm` before enabling refinement.
+
+For `"auto"`, the supervisor estimates the initial gross loss per molecule from mass-action
+reactions that consume a mobile species. It uses the largest of these rates across occupied
+voxels. For each engine it chooses the smallest number of levels L such that the predicted
+loss over h/2ᴸ is at most 20% of the initial count, capped at 20 levels. This is a heuristic.
+It ignores general rate programs, changes after startup and bursts introduced by later events.
+It leaves the ordinary step size unchanged and still requires independent validation.
+The profile shows the selected levels and limiting voxel and species. Integer overrides
+give reproducible schedules. Use `split_cpu_levels=6` at 0.0125 for the earlier CPU study.
+
+Rebuild from the repository root with `gcc -O3 -fopenmp study/hybrid.c -o study/hybrid.exe -lm`
+and `stage0\cuda\build.bat`. Both CUDA kernels support refinement. The FPGA schedule is unchanged.
 
 `ssafpga.moments.Moments` holds n, mean, M2, M3, M4 per value: `merge`, `merge_all`, `from_samples`,
 `from_json`, and the statistics; `jackknife_se(chunks)` and `compare(a, b)` give standard errors and z-scores.
