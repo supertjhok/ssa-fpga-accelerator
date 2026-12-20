@@ -454,9 +454,8 @@ The host checks the live ID before loading a refined model.
   were fully routed and all four bus-skew constraints passed. All 16 samplers
   passed the memory checks. Utilization was 169,534 LUTs, 136,142 registers, 414 BRAM
   tiles and 372 DSPs. The timing margin is small. Check each new build.
-  Physical-board validation of this revision remains pending.
 
-### Accuracy at matched barrier count
+### Integer model accuracy at matched barrier count
 
 The growing 8×8 `lin2d` benchmark starts with 6,400 A and 6,400 B in one corner.
 The endpoints were the means and variances of A, B and C in that voxel at T = 0.5.
@@ -477,8 +476,63 @@ python study/w6_refinement.py --n 8192 --nref 16384 --workers 16 --seed 912 --le
 
 The comparison fixes the number of passes. Cycle counts can vary with the
 population and probability in each pass. The pass covers only these terminal
-corner statistics in the integer model. Other voxels, earlier observations and
-on-board ensembles require their own checks.
+corner statistics in the integer model.
+
+### Physical ZC706 verification
+
+On 2026-12-20 the ZC706 was programmed over JTAG with the four-lane 200 MHz
+image. The 10G interface reported `0x55A20410`, geometry 4 × 16 × 16 and
+ARM job server version 4. Loading the image and starting the server took
+97.16 s once. The following job times exclude that startup.
+
+**Implementation checks.** The [board log](../stage3/results_vx_refinement.json)
+compares every copied GRID and FINAL record with the integer model using the
+same random streams. A second run checked the ARM's counts, means and central
+sums M2 through M4 in batches of trajectories. All three cases passed on every
+lane and slot, with the expected barriers and final counts, zero flagged records
+and exact event totals. The table reports the maximum absolute moment difference
+divided by max(1, |reference|).
+
+| Case | Levels | Barriers | Copied records | Moment input records | Events in moment run | Max scaled error |
+|---|---:|---:|---:|---:|---:|---:|
+| `refine` | 6 | 19 | 2,304 | 18,432 | 666,225 | 9.07 × 10⁻¹³ |
+| `refine_short` | 3 | 6 | 768 | 6,144 | 1,273 | 4.08 × 10⁻¹⁴ |
+| `growlin` | 0 | 12 | 2,048 | 24,576 | 704,588 | 1.35 × 10⁻¹³ |
+
+The short case exercises division during a change of diffusion bank.
+The final case checks the original uniform schedule on the same image.
+Each moment job ran 24 trajectories per lane. Copy jobs ran three per lane
+for the refined cases and two for `growlin` to fit the mailbox.
+
+**Statistical check.** The [hardware comparison](../stage3/results_vx_lin2d.jsonl)
+repeated the 51-barrier `lin2d` experiment with fresh seeds, 8,192 trajectories
+per schedule on the board and 16,384 exact CPU RSSA references. Both schedules
+used board seed 1902 and reference seed 1901. Each decision covers the means
+and variances of A@0, B@0 and C@0 at T = 0.5. The supervisor used approximate
+simultaneous intervals over these six comparisons with a 0.20 tolerance.
+
+| Board schedule | Mean gap in reference SDs | Mean upper bound | Relative variance gap | Variance upper bound | Job time | Decision |
+|---|---:|---:|---:|---:|---:|---|
+| Uniform, k dt = 0.044 | 3.0906 | 3.1373 | 0.1860 | 0.2609 | 6.698 s | Fail |
+| Six startup cuts, k dt = 0.05 | 0.1249 | 0.1774 | 0.0314 | 0.1017 | 7.212 s | Pass |
+
+The uniform run failed the A@0 and B@0 mean checks. Refinement passed all
+six comparisons at a 7.7% increase in measured ARM job time for this run.
+Model setup took 0.076 and 0.112 s respectively. The exact CPU references
+took 6.57 and 6.53 s on 16 workers. Neither board job reported a flagged
+record or a UDP retry. The decision does not extend to other voxels,
+earlier times, tighter tolerances or other models.
+
+To reproduce on a board serving the banked image, run
+
+```text
+python stage3/net_vx_check.py --cases refine refine_short growlin --json stage3/results_vx_refinement.json
+python study/w6_refinement.py --board --n 8192 --nref 16384 --workers 16 --seed 1901 --levels 0 --kdt .044
+python study/w6_refinement.py --board --n 8192 --nref 16384 --workers 16 --seed 1901 --levels 6
+```
+
+The last two commands each emit one JSON line. In those rows `programmed=false`
+means the image was already running when the ensemble started.
 
 ### Reference cost
 

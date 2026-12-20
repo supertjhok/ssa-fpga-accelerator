@@ -8,9 +8,9 @@ Per case, every voxel lane on the case's lattice (lane l: trajectories l n .. l 
   trajectory (kind, index, time, statistics, counts) must equal stage1/ssa_model/voxel.py's with the
   same streams (seeded at a lane's first trajectory, the slots' and the jobs' carried on after), and every
   trajectory must show its barriers and no error;
-- moments (mode 2), --ntraj-mom per lane: the moments per grid time, voxel and species must equal those
-  of the reference's records (relative 1e-9), and the job's event count theirs.
-Writes stage3/results_vx_ensemble.json with --json.
+- moments (mode 2), --ntraj-mom per lane: check the same lane and slot completion counts, zero flags,
+  the exact event total and finite moments within 1e-9 of the reference after scaling by max(1, |reference|).
+Use --json PATH to save the image, server version, seed and per-case results.
 """
 from __future__ import annotations
 
@@ -86,6 +86,12 @@ def parse(words: list[int], nw: int):
     return recs, lanes, counts
 
 
+def complete(lanes, counts, L, n):
+    """Check barrier/error status and the FINAL count on every slot of every lane."""
+    return (set(lanes) == set(counts) == set(range(L))
+            and all(lanes[l][:2] == [n, 0] and counts[l] == [n] * B.K for l in range(L)))
+
+
 def decode(w, g: host.Geometry, ns: int):
     slot, absorbed, kind, k = w[0] & 0x3F, (w[0] >> 8) & 1, (w[0] >> 9) & 3, w[0] >> 16
     xv = sum(v << (32 * i) for i, v in enumerate(w[1:1 + g.nxw]))
@@ -149,7 +155,7 @@ def main() -> int:
             print(f"{name}: copy job failed, error {r.err}")
             bad += 1
             continue
-        recs, lanes, _ = parse(r.out, g.rec_words)
+        recs, lanes, counts = parse(r.out, g.rec_words)
         hw = [[[] for _ in range(B.K)] for _ in range(L)]
         for lane, w in recs:
             slot, rec = decode(w, g, ns)
@@ -163,7 +169,7 @@ def main() -> int:
                     print(f"{name}: lane {l} slot {k}: {len(hw[l][k])} records, want {len(want)}; first difference "
                           f"{next(((i, a_, b_) for i, (a_, b_) in enumerate(zip(hw[l][k], want)) if a_ != b_), None)}")
                     break
-        ok_bar = all(lanes[l][0] == n and lanes[l][1] == 0 for l in range(L))
+        ok_bar = complete(lanes, counts, L, n)
         # ---- moments --------------------------------------------------------------------------------
         m = a.ntraj_mom
         firsts = [l * m for l in range(L)]
@@ -177,6 +183,8 @@ def main() -> int:
             print(f"{name}: moment job failed, error {r2.err}")
             bad += 1
             continue
+        _, mom_lanes, mom_counts = parse(r2.out, g.rec_words)
+        ok_mom_bar = complete(mom_lanes, mom_counts, L, m)
         X = [[] for _ in range(nb)]
         for l, ref in enumerate(refs):
             for i, tr in enumerate(ref):
@@ -198,11 +206,14 @@ def main() -> int:
             err = max(err, float((np.abs(got - want) / scale).max()))
         # events: the reference's FINAL records of every slot (the board tallies all 64)
         ev_all = sum(rec[4][0] for ref in refs for tr in ref for rs in tr for rec in rs if rec[0] == 0)
-        ok_mom = err < 1e-9 and r2.events == ev_all
+        ok_mom = (err < 1e-9 and bool(np.isfinite(r2.mom).all()) and r2.events == ev_all
+                  and ok_mom_bar and r2.flagged == 0 and r2.records == L * m * B.K * G)
         ok = ok_rec and ok_bar and ok_mom
         bad += not ok
         dc = sum(lanes[l][2] | lanes[l][3] << 32 for l in range(L))
         row = dict(case=name, ok=ok, records=ok_rec, barriers=ok_bar, moments_rel_err=err, events=r2.events,
+                   levels=len(job.extra_leave), copy_records=len(recs), moment_records=r2.records,
+                   moment_barriers=ok_mom_bar, flagged=r2.flagged, batches=nb,
                    events_ref=ev_all, ntraj=n, ntraj_mom=m, lanes=L, nbar=job.nbar, voxels=NV, species=ns,
                    setup_s=round(ts, 2), copy_job_s=round(r.job_s, 4), mom_job_s=round(r2.job_s, 4),
                    mom_drain_s=round(r2.drain_s, 4), ms_per_traj_lane=round(1e3 * r2.job_s / m, 3),
@@ -213,7 +224,8 @@ def main() -> int:
               f"({row['ms_per_traj']} ms per trajectory)", flush=True)
     pool.shutdown()
     if a.json:
-        a.json.write_text(json.dumps(dict(image=a.image.name, rows=rows), indent=1))
+        a.json.write_text(json.dumps(dict(image=a.image.name, image_id=hex(info["image_id"]),
+                                          server_version=ver, seed=SEED, rows=rows), indent=1) + "\n")
     print("PASS" if not bad else f"FAIL ({bad})")
     return 1 if bad else 0
 

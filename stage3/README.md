@@ -287,9 +287,12 @@ diffusion unit's thin pass. All four are bit-exact on the board, 2.41 ms of PL t
 **Ensembles over 10G** use `-tclargs 4 2 1 16 0xF`. The original build directory is
 `img_vx4x16x16_net`. Use `img_vx4x16x16_refined_net` for the new voxel build with
 ID `0x55A20410` and [startup refinement](../docs/voxel_lane.md#8-startup-refinement).
-Keep the generated `image_id.txt` with the bitstream. The new image has passed implementation timing.
-Physical board results below describe the previous image. The refinement test for a board already
-serving the new image is `python stage3/net_vx_check.py --cases refine refine_short`.
+Keep the generated `image_id.txt` with the bitstream. The new image passed
+[four-lane board verification](../docs/voxel_lane.md#physical-zc706-verification) on 2026-12-20.
+All 5,120 copied records matched, and the six-cut schedule passed the three terminal
+corner means and variances at tolerance 0.20. See the [record checks](results_vx_refinement.json)
+and [statistical comparison](results_vx_lin2d.jsonl). The following measurements describe the original image.
+
 The ARM job server loops trajectories on the voxel lanes (arm/ssajob.c op 11, version 4: after a job's
 first trajectory the counts go to every lane at once and LOAD_SLOT keeps each slot's RNG; PC side
 ssafpga/board_vx.py). [net_vx_check.py](net_vx_check.py) checks the records of every trajectory and the

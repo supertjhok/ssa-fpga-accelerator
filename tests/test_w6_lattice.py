@@ -481,6 +481,21 @@ def test_thin_pass_spec():
     assert all(g.draws == 1 for g in jobs[1::2])                   # n = 90000: one normal draw
 
 
+def test_board_vx_completion_requires_every_lane_and_slot(monkeypatch):
+    monkeypatch.syspath_prepend(str(config.ROOT / "stage3"))
+    from net_vx_check import complete
+    lanes = {l: [3, 0, 100, 0, 50, 0] for l in range(4)}
+    counts = {l: [3] * 64 for l in lanes}
+    assert complete(lanes, counts, 4, 3)
+    lanes[2][1] = 1
+    assert not complete(lanes, counts, 4, 3)
+    lanes[2][1] = 0
+    counts[3][63] = 2
+    assert not complete(lanes, counts, 4, 3)
+    del counts[3]
+    assert not complete(lanes, counts, 4, 3)
+
+
 def test_board_vx_ensemble_program_and_streams():
     """Voxel ensembles on the board (ssafpga/board_vx.py, ssajob.c op 11): the set-up splits into mailbox-sized
     jobs, the ensemble job carries the slots' counts, every lane has its own job streams, and the reference

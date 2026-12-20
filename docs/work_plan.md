@@ -25,7 +25,7 @@ Fixed by the user. Nothing in this list is optional, and every status review lis
 | R8 | Approximate methods chosen automatically under an accuracy limit, checked against exact runs | 2026-12-15 |
 | R9 | Mass action of order 3 and up | model_interface §4 |
 
-## 2. Status by layer (updated 2026-12-20, W6 complete, CPU and GPU startup refinement and supervisor checks)
+## 2. Status by layer (updated 2026-12-20, W6 complete, CPU, GPU and FPGA startup refinement and supervisor checks)
 
 ✔ built; ◐ prototype or partial; ✘ not built; – not applicable.
 
@@ -91,9 +91,16 @@ through the supervisor).
 
 ## 5. Log
 
+- 2026-12-20. [Physical ZC706 verification](voxel_lane.md#physical-zc706-verification)
+  passed on the four-lane 10G image `0x55A20410`. Three cases matched all copied
+  records and event totals. On the growing 8×8 lattice at 51 barriers, six
+  startup cuts reduced the worst terminal corner mean gap from 3.091 to 0.125
+  reference SDs. The refined schedule passed all three corner means and variances
+  at tolerance 0.20. The measured job time rose from 6.70 to 7.21 s.
+
 - 2026-12-20. Both CUDA split kernels support the geometric startup schedule. The supervisor
   can select the startup depth per CPU or GPU candidate using the initial consumption rate
-  ([settings and scope](python_api.md#refining-the-first-cpu-or-cuda-splitting-step)).
+  ([settings and scope](python_api.md#refining-the-first-cpu-cuda-or-fpga-splitting-step)).
   The default remains zero extra cuts. The [driver](../study/split_startup.py) reproduces
   the [24 GPU runs](../study/split_startup_gpu.jsonl) with
   `python study/split_startup.py --device gpu --cases lin2d div2d --repeats 3`.
@@ -112,7 +119,7 @@ through the supervisor).
   At tolerance 0.1 for both mean and variance, nine uniform runs failed and three were
   unresolved. All twelve automatically refined runs were unresolved. None established
   simultaneous equivalence. The study uses direct calls to isolate the schedule effect.
-  A normal supervisor run can invoke exact fallback. FPGA support remains open.
+  A normal supervisor run can invoke exact fallback.
 
 - 2026-12-20. Supervisor and CPU splitting after W6 ([API and check semantics](python_api.md#checking-an-approximation)).
   The planner prevents simultaneous use of two standalone rates on one GPU. CPU exact runs
@@ -123,7 +130,7 @@ through the supervisor).
   final mean gap in reference SDs over values with reference mean > 1 and variance > 0.5
   was 3.830 → 0.120 at k dt 0.05 and 0.421 → 0.059 at 0.0125 with six startup cuts.
   This diagnostic covers a subset of outputs. It does not establish full-grid equivalence.
-  The cuts are opt-in on `split_cpu`. Automatic selection and GPU/FPGA refinement remain open.
+  The cuts are opt-in on `split_cpu`.
 
 - 2026-12-19: **Board voxel ensembles level with the GPU: LOAD_SLOT keeps the RNG** (voxel_lane.md §6).
   - LOAD_SLOT's command bit 8 keeps the slot's RNG state (lane_a skips the write). After a job's first
