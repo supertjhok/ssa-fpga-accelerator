@@ -192,6 +192,9 @@ class Result:
                 hits, misses = (sum(r[k] for r in runs) for k in ("hits", "misses"))
                 L.append(f"DDR proposals on {first['proposals'].upper()}  resident blocks {first['pins']}"
                          f"  {hits:,} hits  {misses:,} misses")
+                if first.get("cache"):
+                    L.append(f"Model cache {first['cache']}  FPGA tables reused for "
+                             f"{sum(r['warm_tables'] for r in runs)} groups")
         e = self.energy
         parts = []
         for dev in ("cpu", "gpu"):
@@ -593,13 +596,18 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                 if eng.paged:
                     # 16-slot BCR with resident subtrees. Miss-heavy layouts
                     # can be slower. Learn a model-specific rate after use.
-                    speed, overhead = ((21.225, .0457) if eng.variant == images.W7_DDR_PL
-                                       else (.645, .018))
+                    if eng.variant == images.W7_DDR_AUTO:
+                        # v13 BCR with warm tables vs the initial dependency load.
+                        speed, overhead = 22.077, .030 if ready and eng.program is not None else .075
+                    else:
+                        speed, overhead = (21.225, .0457) if eng.variant == images.W7_DDR_PL else (.645, .018)
                 tps = slots*width / (overhead + slots*width*events/(speed*1e6))
                 source = "W7 estimate"
             fixed = 0. if ready else E.Board.net_program_s
             if eng.paged and eng.program is None:
-                fixed += 2.99 if eng.variant == images.W7_DDR_PL else 2.60  # BCR planning and upload
+                fixed += 2.99 if eng.variant in (images.W7_DDR_PL, images.W7_DDR_AUTO) else 2.60  # BCR planning and upload
+            elif eng.paged and not ready:
+                fixed += .070  # Image switching always invalidates the staged payload.
             rates[name] = Rate(name, "board", tps, fixed,
                                events, source, min_s=slots*width/tps)
             continue

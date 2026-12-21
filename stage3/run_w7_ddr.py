@@ -45,7 +45,7 @@ def check_server(link, *_, variant=images.W7_DDR):
     ddr.upload(link, p)
     ref = p.lane.run(5, 29, deferred=True)
     checks = {}
-    accelerated = variant == images.W7_DDR_PL
+    accelerated = variant in w7.PROPOSAL_IMAGES
     modes = [ddr.SOFTWARE, ddr.NO_PIN, *range(len(p.sizes))]
     if accelerated:
         modes = [ddr.SOFTWARE, [], *([b] for b in range(len(p.sizes))), p.pins, p.pins[::-1]]
@@ -56,6 +56,10 @@ def check_server(link, *_, variant=images.W7_DDR):
     bad = p.command(29, 5)
     bad[1] ^= 1
     rejected = [(bad, 43), ([ddr.STAGE, p.ticket, 2, 0], 42)]
+    if variant == images.W7_DDR_AUTO:
+        bad_tag = p.command(29, 5)
+        bad_tag[8] ^= 1
+        rejected.append((bad_tag, 43))
     if accelerated:
         cmd = p.command(29, 5)
         rejected.extend([([*cmd[:-1], pin], 45) for pin in (0x8080, 0xff, 1)])
@@ -80,7 +84,7 @@ def check_capacity(link, variant=images.W7_DDR):
     upload = ddr.upload(link, program)
     ref = program.lane.run(16, 73, deferred=True)
     rows = []
-    modes = [ddr.SOFTWARE, [0], [0, 1, 2, 127]] if variant == images.W7_DDR_PL else [ddr.SOFTWARE, 0, 127]
+    modes = [ddr.SOFTWARE, [0], [0, 1, 2, 127]] if variant in w7.PROPOSAL_IMAGES else [ddr.SOFTWARE, 0, 127]
     for mode in modes:
         row, final = ddr.run(link, program, 73, 16, mode)
         validate(row, final, ref, program.sizes)
@@ -99,7 +103,7 @@ def benchmark(link, model, horizon, slots, seed, repeats, capacity, variant=imag
     print(model, len(p.sizes), "blocks, predicted hot", p.hot, "C events", ref["events"], flush=True)
     upload = ddr.upload(link, p)
     modes = [("arm", ddr.SOFTWARE), ("root", ddr.NO_PIN), ("resident", p.hot)]
-    if variant == images.W7_DDR_PL:
+    if variant in w7.PROPOSAL_IMAGES:
         modes = [("arm", ddr.SOFTWARE), ("one", [p.hot])]
         if len(p.pins) > 2:
             modes.append(("two", p.pins[:2]))
@@ -125,8 +129,8 @@ def benchmark(link, model, horizon, slots, seed, repeats, capacity, variant=imag
              for k, _ in modes}
     audit = []
     for s in audit_seeds:
-        # Keep the compiled model and residency decision frozen. Do not
-        # pool different trajectories with same-work timing repetitions.
+        # Keep the channel order frozen. Exercise normal adaptive residency
+        # on v13 and record its pins separately from same-work timings.
         oracle = p.lane.run(slots, s, deferred=True)
         row, final = ddr.run(link, p, s, slots)
         validate(row, final, oracle, p.sizes)
@@ -149,23 +153,31 @@ def main():
     ap.add_argument("--load", action="store_true")
     ap.add_argument("--archive", action="store_true")
     ap.add_argument("--check-capacity", action="store_true")
-    ap.add_argument("--proposals", action="store_true", help="v12 PL proposal and replay engine")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--auto", action="store_true", help="v13 autonomous DDR repair")
+    group.add_argument("--proposals", action="store_true", help="v12 PL proposal and replay engine")
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
     if not 1 <= args.slots <= 16 or args.repeats<1 or (args.archive and not args.load):
         ap.error("expected 1..16 slots, positive repeats and --load with --archive")
-    name = images.W7_DDR_PL if args.proposals else images.W7_DDR
+    name = images.W7_DDR_AUTO if args.auto else images.W7_DDR_PL if args.proposals else images.W7_DDR
     results = dict(transport="10G UDP", image_id=f"{images.RELEASES[name]:08X}",
                    server=images.W7_SERVERS[name], pl_hz=w7.PL_HZ)
     link = net.Link()
     def startup(*a):
+        results["bringup_s"] = time.perf_counter()-before if args.load else 0.
+        check_start = time.perf_counter()
         results["server_checks"] = check_server(*a, variant=name)
         if args.check_capacity:
             results["capacity_checks"] = check_capacity(link, name)
+        results["startup_checks_s"] = time.perf_counter()-check_start
     try:
+        before = time.perf_counter()
         loaded = args.load and w7.activate(link, variant=name, validate=startup)
         if not loaded:
             startup(link)
+            results["bringup_s"] = 0.
+        results["loaded"] = bool(loaded)
         print("10G", link.info())
         results.update(benchmark(link, args.model, args.T, args.slots, args.seed, args.repeats, args.capacity,
                                  name, args.audit_seeds))

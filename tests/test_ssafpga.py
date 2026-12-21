@@ -82,7 +82,10 @@ def test_supervisor_interface(tmp_path, monkeypatch):
             "--check-stages", "2", "--check-power", ".8", "--seed", "73", "--json", str(out)]
     assert main(args) == 0
     data = json.loads(out.read_text())
-    assert data["times"] == [.5, 1] and data["stats"] == r.to_json()["stats"]
+    assert data["times"] == [.5, 1] and set(data["stats"]) == set(r.stats)
+    # OpenMP reductions can merge equal seeded samples in different orders.
+    for name, values in r.stats.items():
+        assert data["stats"][name] == pytest.approx(values, rel=1e-14, abs=1e-14)
     assert main(args + ["--plan-only"]) == 0
     assert not json.loads(out.read_text())["chunks"]
     assert main(args + ["--no-cpu"]) == 2

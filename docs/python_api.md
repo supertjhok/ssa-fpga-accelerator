@@ -39,17 +39,22 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   row gives the path, release name, hexadecimal image ID and status. Verified rows
   include the server version. Invalid rows include an error. Set `SSA_IMAGE_STORE`
   to change the default sibling directory `SSA_ZC706_images`.
-- `partition(model, T, capacity=4096)` compiles a v12 DDR layout for static
+- `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans v13 DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
   compares predicted repair traffic and chooses up to four blocks for residency.
   `order` lists original zero-based reaction indices in packed order, `sizes`
   gives the length of each block, and `pins` lists resident block indices.
   `ticket` identifies the staged payload. Check `pilot` for an MFK estimate or
-  topology fallback. This does not program the board or override supervisor routing.
+  topology fallback. `cache` reports the host cache status. `decision` records
+  the source of the pin choice and the estimated savings by block. Set
+  `cache=False` for an independent plan. No board is needed for this call.
 - For an actual DDR run, use `run(model, T=0.1, prefs=Preferences(devices=("board",), n=16))`.
   Each `board_b` entry in `result.chunks` includes a `w7` dictionary with the
   integer image ID, programming status and lane usage. DDR entries add `pins`,
   `hits`, `misses`, `proposals`, `repair`, `upload_s` and `run_s`.
+  The [v13 counters](w7_ddr_auto.md) include `cache`, `pin_history`,
+  `warm_tables` (groups that reused FPGA tables), `load_s`, `repair_s`
+  and `cold_refreshes`. Service time is part of simulation time.
   See [hardware measurements](w7_design_b.md#ddr-proposal-measurements).
 
 ## Models

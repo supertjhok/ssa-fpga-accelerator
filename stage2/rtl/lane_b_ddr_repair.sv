@@ -1,0 +1,292 @@
+// v13. Walk the complete dependency index while the proposal pipe is drained.
+// The flat mass table covers cold as well as pinned reactions. A dirty bit
+// invalidates each affected PS subtree until a miss requires its refresh.
+`default_nettype none
+module lane_b_ddr_repair (
+    input wire clk,rst,init,load,begin_rowset,abort_job,
+    input wire [11:0] bus_addr,
+    input wire [31:0] bus_wdata,
+    input wire [191:0] data,
+    input wire [15:0] dirty,done,
+    input wire [3:0] cursor,
+    input wire [4:0] slots,
+    output logic [3:0] log_slot,
+    input wire [47:0] entry,
+    output wire fetch,
+    output logic [4:0] scan_slot,
+    input wire result,
+    input wire [3:0] returned,
+    input wire [23:0] value,
+    output logic [10:0] species,
+    input wire range_we,
+    input wire [10:0] range_addr,
+    input wire [23:0] high,
+    output wire set_range,
+    output logic [47:0] limits,
+    output wire restart,
+    input wire [63:0] total,
+    output logic patch,
+    output logic [63:0] new_mass,delta,
+    output logic [18:0] leaf,
+    output logic error,
+    output logic [31:0] pauses,scans,updates,patches,cycles,
+    output logic [127:0] stale,
+    output wire [63:0] peek_mass
+);
+    typedef enum logic [4:0] {IDLE,CLEAR,NEXT_SLOT,FIELD,MARK,TEST,DROP,SCAN,WAIT_SCAN,
+        SCALE,PRODUCT,ADD,WIDEN,WRITE_RANGE,LAUNCH,DRAIN,RESUME} state_t;
+    state_t state;
+    assign restart = state==RESUME;
+    assign fetch = state==SCAN;
+    assign set_range = state==WRITE_RANGE;
+
+    // CSR endpoints include 131072, hence 18 bits. Edges name flat reactions.
+    logic [35:0] rows [2048];
+    logic [17:0] pos, limit;
+    logic [2:0] gap;
+    logic [5:0] drain;
+    wire issue = state==LAUNCH && gap==0;
+    logic [47:0] fields;
+    logic [15:0] pending;
+    logic [4:0] clear_idx;
+    (* ram_style="distributed" *) logic [63:0] seen [32];
+    logic [63:0] marked;
+    logic [23:0] minimum,maximum;
+    logic [24:0] x [2];
+    logic [35:0] p [2];
+    logic [36:0] q [2];
+    logic [48:0] sum [2];
+    wire [24:0] hi = {1'b0,maximum} + sum[1][48:27];
+    always_ff @(posedge clk) begin
+        if (load && bus_addr==22) rows[bus_wdata[10:0]] <= data[35:0];
+        if (state==CLEAR) seen[clear_idx] <= 0;
+        else if (state==TEST) seen[species[10:6]] <= marked | (64'd1 << species[5:0]);
+        if (rst || init) begin
+            state <= IDLE;
+            pauses <= 0;
+            scans <= 0;
+            updates <= 0;
+            cycles <= 0;
+        end else if (abort_job || error) state <= IDLE;
+        else begin
+            if (state!=IDLE) cycles <= cycles+1;
+            case (state)
+                IDLE: if (begin_rowset) begin
+                    pauses <= pauses+1;
+                    pending <= dirty;
+                    log_slot <= cursor;
+                    clear_idx <= 0;
+                    state <= CLEAR;
+                end
+                CLEAR: begin
+                    clear_idx <= clear_idx+1'b1;
+                    if (&clear_idx) state <= NEXT_SLOT;
+                end
+                NEXT_SLOT: begin
+                    fields <= entry;
+                    if (!pending) state <= RESUME;
+                    else if (pending[log_slot]) state <= FIELD;
+                    else state <= DROP;
+                end
+                DROP: begin
+                    pending[log_slot] <= 0;
+                    log_slot <= log_slot+5'd1==slots ? 0 : log_slot+1'b1;
+                    state <= NEXT_SLOT;
+                end
+                FIELD: begin
+                    fields <= fields>>12;
+                    if (!(fields[11] || fields[23] || fields[35] || fields[47])) state <= DROP;
+                    else if (fields[11]) begin species <= fields[10:0]; state <= MARK; end
+                end
+                MARK: begin
+                    marked <= seen[species[10:6]];
+                    {limit,pos} <= rows[species];
+                    state <= TEST;
+                end
+                TEST: if (marked[species[5:0]]) state <= FIELD;
+                      else begin
+                          scans <= scans+1;
+                          minimum <= '1;
+                          maximum <= 0;
+                          scan_slot <= 0;
+                          state <= SCAN;
+                      end
+                SCAN, WAIT_SCAN: begin
+                    if (fetch) begin
+                        scan_slot <= scan_slot+1'b1;
+                        if (scan_slot+1'b1==slots) state <= WAIT_SCAN;
+                    end
+                    if (result) begin
+                        if (!done[returned]) begin
+                            if (value<minimum) minimum <= value;
+                            if (value>maximum) maximum <= value;
+                        end
+                        if (returned+5'd1==slots) state <= SCALE;
+                    end
+                end
+                // floor(x/10), exact over the 24-bit population range plus 9.
+                SCALE: begin
+                    x[0] <= {1'b0,minimum};
+                    x[1] <= {1'b0,maximum}+25'd9;
+                    state <= PRODUCT;
+                end
+                PRODUCT: begin
+                    for (int i=0; i<2; i++) begin
+                        p[i] <= x[i][11:0]*24'hcccccd;
+                        q[i] <= x[i][24:12]*24'hcccccd;
+                    end
+                    state <= ADD;
+                end
+                ADD: begin
+                    for (int i=0;i<2;i++) sum[i] <= p[i]+{q[i],12'b0};
+                    state <= WIDEN;
+                end
+                WIDEN: begin
+                    limits[23:0] <= minimum-sum[0][48:27];
+                    limits[47:24] <= hi[24] ? 24'hffffff : hi[23:0];
+                    state <= WRITE_RANGE;
+                end
+                WRITE_RANGE: begin
+                    gap <= 1;
+                    state <= pos==limit ? FIELD : LAUNCH;
+                end
+                LAUNCH: if (issue) begin
+                    updates <= updates+1;
+                    pos <= pos+1'b1;
+                    gap <= 5;
+                    if (pos+1'b1==limit) begin state <= DRAIN; drain <= 48; end
+                end else gap <= gap-1'b1;
+                DRAIN: if (!drain) state <= FIELD;
+                       else drain <= drain-1'b1;
+                RESUME: state <= IDLE;
+                default: state <= IDLE;
+            endcase
+        end
+    end
+
+    // Bank and pipeline both deep RAMs. Four stages from pos to rx.
+    wire [14:0] bank_edge [16];
+    logic [14:0] group_edge [4], rx, peek;
+    logic [3:0] sel1;
+    logic [1:0] sel2;
+    for (genvar b=0;b<16;b++) begin : dep
+        (* ram_style="block" *) logic [14:0] ids [8192];
+        logic [14:0] first,held;
+        always_ff @(posedge clk) begin
+            if (load && bus_addr==23 && bus_wdata[16:13]==b)
+                ids[bus_wdata[12:0]] <= bus_wdata[31:17];
+            first <= ids[pos[12:0]];
+            held <= first;
+        end
+        assign bank_edge[b] = held;
+    end
+    logic [3:0] sel0;
+    always_ff @(posedge clk) begin
+        sel0 <= pos[16:13];
+        sel1 <= sel0;
+        for (int b=0;b<4;b++) group_edge[b] <= bank_edge[4*b+int'(sel1[1:0])];
+        sel2 <= sel1[3:2];
+        rx <= group_edge[sel2];
+        if (load && bus_addr==25) peek <= bus_wdata[14:0];
+    end
+    // 4 x (11-bit address, offset, present), coefficient, block/leaf.
+    // RAM read during idle is for lazy PS synchronization only.
+    wire [14:0] lookup = state==IDLE ? peek : rx;
+    logic [14:0] store_rx;
+    wire fill = load && bus_addr==24;
+    wire [14:0] dest = patch ? store_rx : bus_wdata[14:0];
+    wire [170:0] bank_data [8];
+    for (genvar b=0;b<8;b++) begin : info
+        (* ram_style="block" *) logic [106:0] meta [4096];
+        (* ram_style="block" *) logic [63:0] mass [4096];
+        logic [170:0] first,held;
+        always_ff @(posedge clk) begin
+            if (fill && bus_wdata[14:12]==b) meta[bus_wdata[11:0]] <= data[106:0];
+            if ((patch || fill || (load && bus_addr==27)) && dest[14:12]==b)
+                mass[dest[11:0]] <= patch ? new_mass : data[191:128];
+            first <= {mass[lookup[11:0]],meta[lookup[11:0]]};
+            held <= first;
+        end
+        assign bank_data[b] = held;
+    end
+    logic [2:0] b0,b1;
+    logic b2;
+    logic [170:0] half0,half1,record;
+    always_ff @(posedge clk) begin
+        b0 <= lookup[14:12];
+        b1 <= b0;
+        b2 <= b1[2];
+        half0 <= bank_data[{1'b0,b1[1:0]}];
+        half1 <= bank_data[{1'b1,b1[1:0]}];
+        record <= b2 ? half1 : half0;
+    end
+    assign peek_mass = record[170:107];
+    logic [95:0] operands;
+    logic [7:0] offsets;
+    logic [31:0] coeff;
+    for (genvar k=0;k<4;k++) begin : factor
+        (* ram_style="block" *) logic [23:0] upper [2048];
+        logic [23:0] v;
+        logic present;
+        logic [1:0] dec;
+        always_ff @(posedge clk) begin
+            if (range_we) upper[range_addr] <= high;
+            v <= upper[record[14*k +: 11]];
+            present <= record[14*k+13];
+            dec <= record[14*k+11 +: 2];
+            operands[k*24 +: 24] <= present ? v : 24'd1;
+            offsets[k*2 +: 2] <= dec;
+        end
+    end
+    dly #(.W(32),.N(2)) cd (.clk,.d(record[87:56]),.q(coeff));
+    logic [9:0] valid;
+    always_ff @(posedge clk) valid <= rst || init ? 0 : {valid[8:0],issue};
+    wire ready,bad;
+    wire [63:0] next_mass,old_mass;
+    wire [18:0] index;
+    wire [14:0] reaction;
+    lane_b_rate rate (.clk,.reset(rst),.valid(valid[9]),.counts(operands),.offsets,
+        .mantissa(coeff[23:0]),.rate_shift(coeff[31:24]),.out_valid(ready),
+        .rate(next_mass),.range_error(bad));
+    dly #(.W(83),.N(27)) md (.clk,.d(record[170:88]),.q({old_mass,index}));
+    dly #(.W(15),.N(31)) jd (.clk,.d(rx),.q(reaction));
+    logic changed,apply_update;
+    logic [63:0] removed,added,diff;
+    logic [18:0] location;
+    logic [14:0] address;
+    logic [64:0] revised;
+    always_ff @(posedge clk) begin
+        changed <= ready && next_mass!=old_mass;
+        removed <= total-old_mass;
+        added <= next_mass;
+        diff <= next_mass-old_mass;
+        location <= index;
+        address <= reaction;
+        apply_update <= changed;
+        revised <= {1'b0,removed}+added;
+        if (changed) begin
+            leaf <= location;
+            store_rx <= address;
+            new_mass <= added;
+            delta <= diff;
+        end
+        patch <= apply_update;
+        if (rst || init) begin
+            patch <= 0;
+            changed <= 0;
+            apply_update <= 0;
+            patches <= 0;
+            stale <= 0;
+            error <= 0;
+        end else begin
+            if (load && bus_addr==26) stale[bus_wdata[6:0]] <= 0;
+            if (apply_update) begin
+                patches <= patches+1;
+                stale[leaf[18:12]] <= 1;
+            end
+            if ((ready && (bad || old_mass>total)) || (apply_update && revised[64])
+                || (state==SCALE && minimum>maximum)) error <= 1;
+        end
+    end
+endmodule
+`default_nettype wire

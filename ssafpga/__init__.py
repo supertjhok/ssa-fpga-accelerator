@@ -27,11 +27,13 @@ def __getattr__(name):
     raise AttributeError(name)
 
 
-def partition(model: Model, T: float, capacity: int = 4096) -> dict:
-    """Plan v12 DDR residency offline. The order lists original zero-based reaction indices."""
+def partition(model: Model, T: float, capacity: int = 4096, *, slots: int = 16, cache: bool = True) -> dict:
+    """Plan adaptive DDR residency offline. Order lists original zero-based reaction indices."""
     from . import ddr, images
-    program = ddr.compile_model(model, T, capacity, variant=images.W7_DDR_PL)
-    return dict(program.plan, T=T, pins=program.pins, sizes=program.sizes, order=program.order,
+    program = ddr.compile_model(model, T, capacity, variant=images.W7_DDR_AUTO, cache=cache)
+    decision = program.residency(slots)
+    return dict(program.plan, T=T, pins=decision["pins"], sizes=program.sizes, order=program.order,
+                decision=decision, slots=slots, cache=program.cache_status,
                 ticket=program.ticket)
 
 

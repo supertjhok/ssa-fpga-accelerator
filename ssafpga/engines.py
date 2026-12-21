@@ -1288,12 +1288,16 @@ class BoardB(Engine):
     def compile(self, p):
         from ssa_model.lane_b import LaneB, MAX_COUNT, MAX_RATE
         if self.problem is not p:
-            lane = LaneB.compile(p.network, p.T)
+            from . import ddr_cache, images
+            self.program = self.staged_link = None
+            if self.variant == images.W7_DDR_AUTO and os.environ.get("SSA_MODEL_CACHE") != "off":
+                key = ddr_cache.key(p.network, p.T, 4096)
+                self.program = ddr_cache.lookup(key, self.variant)
+            lane = self.program.lane if self.program else LaneB.compile(p.network, p.T)
             high = [min(MAX_COUNT, v+(v+9)//10) for v in lane.initial]
             if sum(r.propensity(high) for r in lane.channels) > MAX_RATE:
                 raise OverflowError("W7 initial upper rate sum overflows")
             self.lane, self.problem = lane, p
-            self.program = self.staged_link = None
         return self.lane
 
     def probe(self, p):
@@ -1317,7 +1321,6 @@ class BoardB(Engine):
         if p.lane_size is not None:
             return "fits the direct-lane images"
         try:
-            self.compile(p)
             # The supervisor only upgrades to a board-tested bundle. The
             # benchmark can load a candidate directly from its build tree.
             self.width, self.private, self.variant = 1, False, None
@@ -1337,8 +1340,13 @@ class BoardB(Engine):
                 if large:
                     return "requires a verified W7 DDR image"
                 w7.image()
+            self.compile(p)
         except (ValueError, OverflowError, OSError) as exc:
             return str(exc)
+        # No programming is required when this exact release is already idle.
+        # w7.activate checks availability again at the point of dispatch.
+        if self.variant == images.W7_DDR_AUTO and self.probe(p):
+            return None
         if foreign_board_tools() and not self.probe(p):
             return "board tools in use"
         return None
@@ -1349,15 +1357,20 @@ class BoardB(Engine):
             raise RuntimeError("board not allowed for this job")
         self.compile(p)
         if self.paged and (self.program is None or self.program.variant != self.variant):
-            from . import ddr
-            self.program = ddr.compile_model(p, p.T, 4096, self.variant)
+            from . import ddr, images
+            # Only the initial eligibility compile retains input channel
+            # order. A cached program has already applied its permutation.
+            if self.variant == images.W7_DDR_AUTO and self.program is None:
+                self.program = ddr.compile_model(p, p.T, 4096, self.variant, lane=self.lane)
+            else:
+                self.program = ddr.compile_model(p, p.T, 4096, self.variant)
             self.staged_link = None
         if Board.link is None:
             Board.link = net.Link()
         return w7.activate(Board.link, self.width, self.private, variant=self.variant)
 
     def _run_paged(self, p, n, seed, first, timeout, t0, programmed):
-        from . import ddr, images
+        from . import ddr, images, w7
 
         def stage():
             self.staged_link = None
@@ -1365,7 +1378,10 @@ class BoardB(Engine):
             self.staged_link = Board.link
             return upload["wall_s"]
 
-        upload_s = stage() if programmed or self.staged_link is not Board.link else 0.
+        auto = self.variant == images.W7_DDR_AUTO
+        # v13 checks the content tag before starting any stream, including
+        # across supervisor processes. Re-stage only on explicit rejection.
+        upload_s = stage() if programmed or (not auto and self.staged_link is not Board.link) else 0.
         parts, rows = [], []
         for offset in range(0, n, 16):
             if timeout and offset and time.perf_counter()-t0 >= timeout:
@@ -1385,9 +1401,15 @@ class BoardB(Engine):
         return Chunk(self.name, len(samples), seed, first, moments, float(sum(r["events"] for r in rows)),
                      time.perf_counter()-t0, dict(path="10G", programmed=programmed, streams=len(samples),
                      image_id=self.image_id, active_lanes=[1]*len(rows), selector="DDR",
-                     pinned=self.program.hot, blocks=len(self.program.sizes), upload_s=upload_s,
-                     pins=self.program.pins, proposals="fpga" if self.variant == images.W7_DDR_PL else "arm",
-                     repair="arm", **totals))
+                     pinned=rows[0].get("pins",self.program.pins)[0],
+                     blocks=len(self.program.sizes), upload_s=upload_s,
+                     pins=rows[0].get("pins",self.program.pins),
+                     pin_history=[r.get("pins",self.program.pins) for r in rows],
+                     cache=self.program.cache_status, warm_tables=sum(r.get("warm_tables",0) for r in rows),
+                     load_s=sum(r.get("load_s",0) for r in rows), repair_s=sum(r.get("repair_s",0) for r in rows),
+                     cold_refreshes=sum(r.get("cold_refreshes",0) for r in rows),
+                     proposals="fpga" if self.variant in w7.PROPOSAL_IMAGES else "arm",
+                     repair="fpga" if auto else "arm", **totals))
 
     def run(self, p, n, seed, first=0, threads=20, timeout=None):
         from . import w7

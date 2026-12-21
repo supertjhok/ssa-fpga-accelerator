@@ -83,6 +83,64 @@ def test_residency(model):
             model.command(3, k, b)
 
 
+def test_auto_cache_and_tag(tmp_path, tmp_path_factory, monkeypatch):
+    from ssafpga import ddr_cache
+    monkeypatch.setenv("SSA_MODEL_CACHE", str(tmp_path))
+    nw = Network("m", ["x", "y"], [7, 3], [
+        Reaction({0: 2}, {1: 1}, .01, .01, "k"),
+        Reaction({1: 1}, {0: 1}, .5, .5, ".5")], {})
+    def compile_one(t=1., cap=1):
+        return ddr.compile_model(SimpleNamespace(network=nw), t, cap, images.W7_DDR_AUTO)
+    p = compile_one()
+    assert p.cache_status == "miss"
+    q = compile_one()
+    assert q.cache_status == "hit" and q.words == p.words and q.identity == p.identity
+    assert q.lane.text() == p.lane.text() and q.order == p.order
+    assert q.command(5, 5) == p.command(5, 5)
+    assert len(q.identity) == 4 and q.command(5, 5)[8:12] == list(q.identity)
+    assert compile_one(2.).cache_key != q.cache_key
+    assert compile_one(cap=2).cache_key != q.cache_key
+    nw.reactions[0].c *= 2
+    assert compile_one().ticket != q.ticket
+    nw.reactions[0].c /= 2
+    nw.x0[0] += 1
+    assert compile_one().cache_status == "miss"
+    nw.x0[0] -= 1
+    (tmp_path / (q.cache_key+".bin")).write_bytes(b"partial")
+    assert compile_one().cache_status == "miss"
+    assert compile_one().cache_status == "hit"
+    assert len(q.residency(5)["pins"]) == 1
+    ddr_cache.learn(q, 5, [10000, 5000], [0])
+    assert compile_one().residency(5)["pins"] == [0, 1]
+    large = replace(q, order=range(24388))
+    ddr_cache.learn(large, 5, [10000, 22], [0, 1])
+    assert large.residency(5)["source"] == "reuse"
+    assert large.residency(5)["pins"] == [0, 1]
+    ddr_cache.learn(large, 5, [10000, 22], [0, 1], cold_refreshes=1)
+    assert large.residency(5)["pins"] == [0]
+    assert len(q.residency(16)["pins"]) == 1
+    assert q.command(5, 5, [1])[-1] == 129
+    ddr_cache.feedback_path(q, 5).write_text("{}")
+    assert q.residency(5)["source"] == "mfk"
+    firmware = build(tmp_path_factory, "-DSSA_W7_PROPOSALS", "-DSSA_W7_DDR_AUTO")
+    monkeypatch.setattr(net, "PROG_MAX_W", 300)
+    chunks = list(q.chunks())
+    assert max(map(len,chunks)) <= 300
+    cmd = q.command(73, 5, ddr.SOFTWARE)
+    result = firmware(*chunks, cmd)
+    result.check_returncode()
+    events, *raw = struct.unpack(f"<Q{len(result.stdout)//4-2}I", result.stdout)
+    row,final = ddr.decode(q,cmd,raw)
+    row["events"] = events
+    validate(row,final,q.lane.run(5,73,deferred=True),q.sizes)
+    cmd[8] ^= 1
+    assert b"error 43" in firmware(*chunks, cmd).stderr
+    chunks[1][3] ^= 1
+    assert b"error 42" in firmware(*chunks, cmd).stderr
+    monkeypatch.setenv("SSA_MODEL_CACHE", "off")
+    assert compile_one().cache_status == "disabled"
+
+
 @pytest.mark.skipif(not EXE.is_file(), reason="requires lane_b.exe")
 def test_split_upload(firmware, model, monkeypatch):
     monkeypatch.setattr(net, "PROG_MAX_W", 300)
@@ -150,3 +208,40 @@ def test_supervisor_reuses_and_recovers_staged_model(model, tmp_path, monkeypatc
     with pytest.raises(net.NetError, match="timeout"):
         engine.run(p, 16, 73, first=48)
     assert calls == [0, 16, 16, 32, 48]
+
+
+def test_auto_reuses_staged_model_across_engines(tmp_path, monkeypatch):
+    monkeypatch.setenv("SSA_MODEL_CACHE", str(tmp_path))
+    monkeypatch.setattr(E.Board, "link", object())
+    monkeypatch.setattr(w7, "activate", lambda *a, **kw: False)
+    nw = Network("large", list(map(str, range(513))), [0]*513, [Reaction({}, {0: 1}, 1., 1., "1")], {})
+    p = E.Problem(SimpleNamespace(network=nw, name=nw.name, species=nw.species), 1.)
+    calls = []
+
+    def run(link, program, seed, slots, first):
+        calls.append(("run", first))
+        if len(calls)==1:
+            raise ddr.StaleModel("different board payload")
+        if len(calls)==5:
+            raise net.NetError("timeout after launch")
+        return dict(events=1, hits=1, misses=0, barriers=0, scans=0, updates=0,
+                    run_s=.01, warm_tables=len(calls)>3, pins=[0]), [first]*(slots*p.N)
+
+    def upload(link, program):
+        calls.append(("stage", None))
+        return {"wall_s": .1}
+
+    monkeypatch.setattr(ddr, "run", run)
+    monkeypatch.setattr(ddr, "upload", upload)
+    def launch(first):
+        engine = E.BoardB()
+        engine.variant = images.W7_DDR_AUTO
+        return engine.run(p, 16, 73, first=first).info
+
+    assert launch(0)["cache"] == "miss"
+    repeated = launch(16)
+    assert repeated["cache"] == "hit" and repeated["upload_s"] == 0
+    assert repeated["warm_tables"] == 1 and repeated["repair"] == "fpga"
+    with pytest.raises(net.NetError, match="timeout"):
+        launch(32)
+    assert calls == [("run", 0), ("stage", None), ("run", 0), ("run", 16), ("run", 32)]

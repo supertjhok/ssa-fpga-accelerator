@@ -47,8 +47,72 @@ static void load_rx(u32 reg,u32 index,u32 j) {
     REG[reg]=index;
 }
 
+#ifdef SSA_W7_DDR_AUTO
+static u32 reusable,warm,refreshed,restored,changed[4],last_pin[CACHE];
+
+static void load_repair_tables(void) {
+    restored=0;
+    if (!warm) {
+        for (u32 i=0;i<n;i++) write64(22,i,ptr[i]|((u64)ptr[i+1]<<18));
+        for (u32 e=0;e<ptr[n];e++) REG[23]=e|(edges[e]<<17);
+    }
+    for (u32 id=0;id<blocks;id++) {
+        if (warm && !(changed[id/32]&(1u<<(id%32)))) continue;
+        Block p=page[id];
+        restored+=p.size;
+        for (u32 k=0;k<p.size;k++) {
+            u32 j=p.first+k;
+            if (!warm) {
+                // Four 14-bit factors, 32 coefficient bits and 19 tree address bits.
+                const u32 *r=channels+9*j;
+                u64 f=0;
+                for (u32 a=0;a<4 && r[1+a]!=UINT32_MAX;a++) {
+                    u32 v=r[1+a];
+                    f|=(u64)(8192|(v&2047)|((v>>16)<<11))<<(14*a);
+                }
+                u32 key=(id<<12)|k;
+                REG[16]=f;
+                REG[17]=(f>>32)|(r[0]<<24);
+                REG[18]=(r[0]>>8)|(key<<24);
+                REG[19]=key>>8;
+            }
+            REG[20]=masses[j];
+            REG[21]=masses[j]>>32;
+            REG[warm ? 27 : 24]=j;
+        }
+    }
+    refreshed=0;
+}
+
+// The FPGA repairs every leaf and the global selector. Only materialize a
+// stale cold subtree in PS DDR when a saved residual actually needs it.
+static void refresh_cold(u32 id) {
+    u32 mask=1u<<(id%32);
+    if (!(REG[28+id/32]&mask)) return;
+    changed[id/32]|=mask;
+    refreshed++;
+    Block p=page[id];
+    u64 *tree=sub+p.offset;
+    for (u32 k=0;k<p.size;k++) {
+        REG[25]=p.first+k;
+        u64 v=REG[26];
+        v|=(u64)REG[27]<<32;
+        tree[p.base+k]=masses[p.first+k]=v;
+    }
+    for (u32 k=p.base-1;k;k--) tree[k]=tree[2*k]+tree[2*k+1];
+    global[BLOCKS+id]=tree[1];
+    REG[26]=id;
+}
+#endif
+
 static void load_pl(void) {
+#ifdef SSA_W7_DDR_AUTO
+    if (REG[0]!=0x55b90101u || (REG[1]&1)) fail(39,0);
+    // Save this before init clears the PL stale bitmap.
+    if (warm) for (u32 w=0;w<4;w++) changed[w]|=REG[28+w];
+#else
     if (REG[0]!=0x55b80101u || (REG[1]&1)) fail(39,0);
+#endif
     write64(1,slots|(scale<<8),end);
     for (u32 k=0;k<slots;k++) {
         REG[18]=rng[k].b;
@@ -60,13 +124,22 @@ static void load_pl(void) {
         REG[16]=counts[0][i];
         for (u32 k=0;k<slots;k++) REG[3]=(k<<11)|i;
     }
+#ifdef SSA_W7_DDR_AUTO
+    load_repair_tables();
+#endif
     for (u32 k=1;k<BLOCKS;k++) write64(5,k,global[2*k]);
     for (u32 b=0;b<CACHE;b++) if (pin[b]<blocks) {
         Block p=page[pin[b]];
         REG[9]=(b<<8)|128|pin[b];
+#ifdef SSA_W7_DDR_AUTO
+        if (warm && pin[b]==last_pin[b] && !(changed[pin[b]/32]&(1u<<(pin[b]%32)))) continue;
+#endif
         for (u32 k=1;k<LEAVES;k++) write64(6,(b<<12)|k,sub[p.offset+2*k]);
         for (u32 k=0;k<p.size;k++) load_rx(7,(b<<12)|k,p.first+k);
     }
+#ifdef SSA_W7_DDR_AUTO
+    memset(changed,0,sizeof changed);
+#endif
 }
 
 static u32 wait_pl(u64 start) {
@@ -85,7 +158,11 @@ static void supply_cold(u32 mask,u64 start) {
         u32 id=(REG[65+4*k]>>16)&127;
         u64 rem=REG[66+4*k];
         rem|=(u64)REG[67+4*k]<<32;
-        if (id>=blocks || resident(id) || rem>=global[BLOCKS+id]) fail(37,id);
+        if (id>=blocks || resident(id)) fail(37,id);
+#ifdef SSA_W7_DDR_AUTO
+        refresh_cold(id);
+#endif
+        if (rem>=global[BLOCKS+id]) fail(37,id);
         Block p=page[id];
         u32 j=walk(sub+p.offset,p.base,&rem);
         if (j>=p.size || rem>=masses[p.first+j]) fail(38,id);
@@ -96,6 +173,7 @@ static void supply_cold(u32 mask,u64 start) {
     }
 }
 
+#ifndef SSA_W7_DDR_AUTO
 static void repair_pl(u32 state,u32 mask) {
     u32 first=(state>>4)&15, ndirty=0;
     if (!(mask&(1u<<first))) fail(47,mask);
@@ -130,6 +208,7 @@ static void repair_pl(u32 state,u32 mask) {
     }
 }
 
+#endif
 static void simulate_pl(void) {
     proposals=pauses=scans=repairs=hits=misses=patches=0;
     u64 start=ticks();
@@ -142,11 +221,18 @@ static void simulate_pl(void) {
             supply_cold(masks>>16,start);
             REG[11]=0;  // Recheck the cursor with both hot and cold exits.
         } else {
+#ifdef SSA_W7_DDR_AUTO
+            fail(47,state);
+#else
             repair_pl(state,masks&65535);
             write64(10,0,global[1]);
+#endif
         }
     }
     drain_ticks=ticks()-start;
+#ifdef SSA_W7_DDR_AUTO
+    pauses=REG[5]; scans=REG[6]; repairs=REG[7]; patches=REG[12];
+#endif
     proposals=REG[3];
     events=REG[4];
     for (u32 b=0;b<CACHE;b++) if (pin[b]<blocks) {

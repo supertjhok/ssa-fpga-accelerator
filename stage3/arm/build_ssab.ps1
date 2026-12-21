@@ -4,6 +4,7 @@ param(
     [ValidateSet("private", "shared", "auto")][string]$Five,
     [switch]$Paged,
     [switch]$Proposals,
+    [switch]$Autonomous,
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
@@ -15,7 +16,12 @@ try {
     $dest = "stage3/build/img_w7_1x4096_repair_net"
     $version = 7
     $defs = @("-DSSA_W7")
-    if ($Proposals) {
+    if ($Autonomous) {
+        if ($Five -or $Array -or $Paged -or $Proposals) { throw "Use -Autonomous alone" }
+        $dest = "stage3/build/img_w7_ddr_auto_net"
+        $version = 13
+        $defs += @("-DSSA_W7_DDR", "-DSSA_W7_PROPOSALS", "-DSSA_W7_DDR_AUTO")
+    } elseif ($Proposals) {
         if ($Five -or $Array -or $Paged) { throw "Use -Proposals alone" }
         $dest = "stage3/build/img_w7_ddr_pl_net"
         $version = 12

@@ -865,7 +865,7 @@ verified v10 archive, followed by v9 shared, v9 private, four lanes
 and finally the v7 single lane. A candidate array in a build directory
 alone cannot change supervisor dispatch. A warm array pilot uses the
 requested width up to the image's capacity. Larger models require the
-verified v12 DDR bundle or the earlier v11 bundle. The supervisor prices the MFK pilot and upload
+verified [v13 DDR bundle](w7_ddr_auto.md) with v12 and v11 fallbacks. The supervisor prices the MFK pilot and upload
 once and skips the on-board timing pilot for that path.
 The supervisor ignores rates from other W7 image IDs and widths.
 Each `board_b` chunk reports its active lane counts and pauses under
@@ -1086,6 +1086,8 @@ python stage3/run_w7_ddr.py --model egfr_net --T .1 --capacity 256 --repeats 3 -
 ```
 
 ## DDR proposal engine
+
+The [v13 extension](w7_ddr_auto.md) adds autonomous repair and model reuse to this v12 design.
 
 The [v12 lane](../stage2/rtl/lane_b_ddr.sv) and its
 [ARM handler](../stage3/arm/ssab_proposals.h) use the same staged PS DDR

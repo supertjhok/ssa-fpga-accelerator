@@ -1,4 +1,5 @@
 """Compare DDR FPGA execution, including cold replay, to deferred C and Python."""
+import argparse
 from sim import HERE, run, tool
 from gen_model import package
 from bngnet import Network, Reaction
@@ -19,7 +20,7 @@ def descriptor(r):
     return data
 
 
-def generate(f, slots, seed):
+def generate(f, slots, seed, auto=False):
     def rx(a, b, c):
         return Reaction(a, b, c, c, str(c))
 
@@ -28,6 +29,10 @@ def generate(f, slots, seed):
                  rx({d: 1}, {a: 2}, 1.), rx({a: 1}, {}, .08),
                  rx({c: 1}, {b: 2}, .75), rx({a: 1, b: 1}, {d: 1}, .003),
                  rx({a: 1}, {b: 1}, .5), rx({b: 1}, {}, .05), rx({}, {d: 1}, 4.)]
+    if auto:
+        # Put the cold channel and the last dependency at the capacity limits.
+        reactions[-1] = rx({a: 1}, {d: 1}, 1.)
+    flat = [0, 4096, 8192, 12288, 16384, 20480, 24576, 28672, 32767]
     # Exercise a sibling pair, a middle level and both ends of the cache.
     leaves = [0, 4095, 0, 1, 0, 257, 0, 2048, 0]
     x = [0]*2048
@@ -79,8 +84,22 @@ def generate(f, slots, seed):
         load(7, bnk << 12 | leaves[j], payload, 6)
     for key, value in nodes.items():
         load(6, key, value)
+    if auto:
+        edge = 131072-sum(len(dict(r.factors)) for r in lane.channels)
+        for i in (a,b,c,d):
+            first = edge
+            for j,r in enumerate(lane.channels):
+                if i in dict(r.factors):
+                    op(23, edge | (flat[j] << 17))
+                    edge += 1
+            load(22, i, first | (edge<<18))
+        for j,r in enumerate(lane.channels):
+            factors = sum((i | (dec<<11) | 8192) << (k*14) for k,(i,dec) in enumerate(r.factors))
+            key = (j//2)<<12 | leaves[j]
+            coeff = r.mantissa | ((r.shift & 255)<<24)
+            load(24, flat[j], factors | (coeff<<56) | (key<<88) | (masses[j]<<128), 6)
     load(10, 0, sum(masses))
-    for lo, hi, dirty, t in pauses:
+    for lo, hi, dirty, t in ([] if auto else pauses):
         done = sum(1 << k for k,v in enumerate(t) if v == lane.end)
         op(1, done << 16 | next(iter(dirty)) << 4, 2)
         op(2, sum(1 << k for k in dirty), 1)
@@ -93,6 +112,16 @@ def generate(f, slots, seed):
                 masses[j] = v
         load(10, 0, sum(masses))
     op(1, ((1 << slots)-1) << 16 | 2, 2)
+    if auto:
+        op(5, len(pauses), 1)
+        op(6, sum(v for _,_,v in ref["repair_origins"]), 1)
+        op(7, ref["updates"], 1)
+        if pauses:
+            for j,r in enumerate(lane.channels):
+                mass = r.propensity(pauses[-1][1])
+                op(25,flat[j])
+                op(26,mass & 0xffffffff,1)
+                op(27,mass >> 32,1)
     op(3, ref["candidates"], 1)
     op(4, ref["events"], 1)
     for j in range(4):
@@ -105,15 +134,18 @@ def generate(f, slots, seed):
 
 
 if __name__ == "__main__":
-    build = HERE / "build/w7_ddr_sim"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--auto",action="store_true")
+    auto = parser.parse_args().auto
+    build = HERE / ("build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
     build.mkdir(parents=True, exist_ok=True)
     model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
     (build / "lane_model_pkg.sv").write_text(package(model, LaneConfig(count_bits=17), 50., 64, 16, 16))
     with (build / "program.txt").open("w") as f:
         for slots in (16, 5, 1):
-            generate(f, slots, 73)
-    rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr"]
-    run([tool("xvlog"), "-sv", "lane_model_pkg.sv", *(str(HERE/f"rtl/{s}.sv") for s in rtl),
+            generate(f, slots, 73, auto)
+    rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr_repair", "lane_b_ddr"]
+    run([tool("xvlog"), "-sv", *(["-d", "DDR_AUTO"] if auto else []), "lane_model_pkg.sv", *(str(HERE/f"rtl/{s}.sv") for s in rtl),
          str(HERE/"tb/tb_lane_b_ddr.sv")], build)
     run([tool("xelab"), "-O3", "tb_lane_b_ddr", "-s", "ddr"], build)
     out = run([tool("xsim"), "ddr", "--runall"], build)

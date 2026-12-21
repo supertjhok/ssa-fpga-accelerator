@@ -8,10 +8,17 @@ typedef uint64_t u64;
 typedef int64_t s64;
 enum { D_N=2048, D_M=32768, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
        COEFF=3072, MODEL_WORDS=3+BLOCKS+D_N+9*D_M+COEFF,
-       STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128, HEADER=12 };
+       STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128,
+#ifdef SSA_W7_DDR_AUTO
+       TAG=4, HEADER=16
+#else
+       TAG=0, HEADER=12
+#endif
+};
+
 typedef struct { u64 a,b; } Stream;
 typedef struct { u32 first, size, base, offset; } Block;
-static u32 model[MODEL_WORDS], received, token;
+static u32 model[MODEL_WORDS], received, token, identity[4];
 static u32 n,m,blocks,mode,slots,scale;
 #ifdef SSA_W7_PROPOSALS
 enum { CACHE=4, PROPOSALS=130 };
@@ -311,14 +318,19 @@ static void simulate(void) {
 static void run_program(const u32 *a,u32 words) {
     if (nsp || nval || words<4) fail(30,words);
     if (a[0]==STAGE) {
-        if (!a[2]) { received=0; token=a[1]; }
-        if (a[1]!=token || a[2]!=received || words-3>MODEL_WORDS-received) fail(42,a[2]);
-        memcpy(model+received,a+3,4*(words-3));
-        received+=words-3;
+#ifdef SSA_W7_DDR_AUTO
+        reusable=0;
+#endif
+        if (words<=3+TAG) fail(42,a[2]);
+        if (!a[2]) { received=0; token=a[1]; memcpy(identity,a+3,4*TAG); }
+        if (a[1]!=token || a[2]!=received || memcmp(identity,a+3,4*TAG) ||
+            words-3-TAG>MODEL_WORDS-received) fail(42,a[2]);
+        memcpy(model+received,a+3+TAG,4*(words-3-TAG));
+        received+=words-3-TAG;
         records=received;
         return;
     }
-    if (a[0]!=RUN || words<8 || a[1]!=token || a[2]!=received) fail(43,words);
+    if (a[0]!=RUN || words<8+TAG || a[1]!=token || a[2]!=received || memcmp(identity,a+8,4*TAG)) fail(43,words);
     mode=a[3]; slots=a[4]; scale=a[5]; end=join(a+6);
     u32 extra=0;
 #ifdef SSA_W7_PROPOSALS
@@ -331,22 +343,47 @@ static void run_program(const u32 *a,u32 words) {
         for (u32 i=0;i<b;i++) if (v && pin[i]==pin[b]) fail(45,b);
     }
 #endif
-    if (!slots || slots>SLOTS || !end || scale>117 || words!=8+4*slots+extra) fail(44,slots);
+    if (!slots || slots>SLOTS || !end || scale>117 || words!=8+TAG+4*slots+extra) fail(44,slots);
     for (u32 k=0;k<slots;k++) {
-        rng[k]=(Stream){join(a+8+4*k),join(a+10+4*k)};
+        rng[k]=(Stream){join(a+8+TAG+4*k),join(a+10+TAG+4*k)};
         if (!(rng[k].a|rng[k].b)) fail(44,k);
     }
     u64 before=ticks();
-    prepare();
+#ifdef SSA_W7_DDR_AUTO
+    // Only a completed job on the same upload can leave reusable tables.
+    // Invalidate before any path that can fail via longjmp.
+    warm=reusable && mode==PROPOSALS;
+    reusable=0;
+    if (warm && !refreshed && !memcmp(pin,last_pin,sizeof pin)) {
+        if (out_cap<HEADER+blocks+n*slots) fail(30,m);
+        memset(selections,0,sizeof selections);
+        // Counts are read back in place. Restore the initial row for broadcast.
+        memcpy(counts[0],channels-n,4*n);
+        load_pl();
+    } else
+#endif
+        prepare();
     u64 load=ticks()-before;
 #ifdef SSA_W7_PROPOSALS
     if (mode==PROPOSALS) simulate_pl();
     else
 #endif
         simulate();
+#ifdef SSA_W7_DDR_AUTO
+    if (mode==PROPOSALS) {
+        memcpy(last_pin,pin,sizeof pin);
+        reusable=1;
+    }
+#endif
     out[0]=proposals; out[1]=pauses; out[2]=scans; out[3]=repairs;
     out[4]=hits; out[5]=misses; out[6]=patches; out[7]=mode;
     out[8]=load; out[9]=load>>32; out[10]=n; out[11]=blocks;
+#ifdef SSA_W7_DDR_AUTO
+    out[12]=warm;
+    out[13]=mode==PROPOSALS ? REG[13] : 0;
+    out[14]=mode==PROPOSALS ? refreshed : 0;
+    out[15]=mode==PROPOSALS ? restored : 0;
+#endif
     memcpy(out+HEADER,selections,blocks*4);
     nout=HEADER+blocks;
     for (u32 k=0;k<slots;k++) { memcpy(out+nout,counts[k],4*n); nout+=n; }

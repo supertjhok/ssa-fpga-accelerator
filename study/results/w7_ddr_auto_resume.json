@@ -1,0 +1,144 @@
+{
+  "cache": "hit",
+  "ticket": 1776134893,
+  "runs": [
+    {
+      "seed": 79,
+      "first": 16,
+      "candidates": 5481378,
+      "barriers": 314,
+      "scans": 329,
+      "updates": 38697,
+      "hits": 5481378,
+      "misses": 0,
+      "patches": 1999,
+      "mode": 130,
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "load_s": 0.01876231,
+      "selections": [
+        5293720,
+        0,
+        0,
+        19952,
+        0,
+        0,
+        19,
+        0,
+        167687,
+        0,
+        0
+      ],
+      "warm_tables": true,
+      "repair_s": 0.001349905,
+      "cold_refreshes": 0,
+      "restored": 8645,
+      "events": 4425778,
+      "run_s": 0.2010090975,
+      "wall_s": 0.23346649995073676,
+      "udp": {
+        "requests": 153,
+        "retries": 0
+      },
+      "run_events_s": 22017799.468006663,
+      "wall_events_s": 18956801.086810626,
+      "checked": 17952
+    },
+    {
+      "seed": 89,
+      "first": 32,
+      "candidates": 5472138,
+      "barriers": 318,
+      "scans": 326,
+      "updates": 38576,
+      "hits": 5472138,
+      "misses": 0,
+      "patches": 2046,
+      "mode": 130,
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "load_s": 0.01876087,
+      "selections": [
+        5293710,
+        0,
+        0,
+        9688,
+        0,
+        0,
+        17,
+        0,
+        168723,
+        0,
+        0
+      ],
+      "warm_tables": true,
+      "repair_s": 0.001345805,
+      "cold_refreshes": 0,
+      "restored": 8645,
+      "events": 4429788,
+      "run_s": 0.20072798,
+      "wall_s": 0.2307174000889063,
+      "udp": {
+        "requests": 151,
+        "retries": 0
+      },
+      "run_events_s": 22068612.457515888,
+      "wall_events_s": 19200060.326152228,
+      "checked": 17952
+    },
+    {
+      "seed": 73,
+      "first": 0,
+      "candidates": 5473684,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "hits": 5473684,
+      "misses": 0,
+      "patches": 2083,
+      "mode": 130,
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "load_s": 0.0187615775,
+      "selections": [
+        5294916,
+        0,
+        0,
+        11033,
+        0,
+        0,
+        22,
+        0,
+        167713,
+        0,
+        0
+      ],
+      "warm_tables": true,
+      "repair_s": 0.00133983,
+      "cold_refreshes": 0,
+      "restored": 8645,
+      "events": 4428967,
+      "run_s": 0.2006179525,
+      "wall_s": 0.23136960016563535,
+      "udp": {
+        "requests": 152,
+        "retries": 0
+      },
+      "run_events_s": 22076623.47665521,
+      "wall_events_s": 19142389.47912493,
+      "checked": 17952
+    }
+  ]
+}

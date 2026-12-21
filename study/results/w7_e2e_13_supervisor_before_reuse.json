@@ -1,0 +1,283 @@
+{
+  "model": "BCR",
+  "T": 0.1,
+  "slots": 16,
+  "seed": 73,
+  "capacity": 4096,
+  "image": "img_w7_ddr_auto_net",
+  "transport": "10G UDP",
+  "supervisor": true,
+  "fixed": false,
+  "first_s": 5.981663399841636,
+  "repeat_median_s": 2.5246199999237433,
+  "repeat_events_s": 1754310.3517098723,
+  "trials": [
+    {
+      "parse_s": 0.2468882999382913,
+      "analysis_s": 0.49276799988001585,
+      "setup_s": 3.1205083997920156,
+      "production_s": 0.4199091999325901,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 5.981663399841636,
+      "end_to_end_events_s": 740423.9764004869,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438187777,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.06646839994937181,
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3,
+          6
+        ]
+      ],
+      "cache": "miss",
+      "warm_tables": 0,
+      "load_s": 0.063130335,
+      "repair_s": 0.00133983,
+      "cold_refreshes": 0,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473684,
+      "misses": 0,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.2006179875,
+      "t": [
+        0.001,
+        0.414
+      ]
+    },
+    {
+      "parse_s": 0.29328680015169084,
+      "analysis_s": 0.4261437999084592,
+      "setup_s": 0.0013375000562518835,
+      "production_s": 0.27222079993225634,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 2.5344326000194997,
+      "end_to_end_events_s": 1747518.1624344336,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438187777,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "pins": [
+        0,
+        8,
+        3
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3
+        ]
+      ],
+      "cache": "hit",
+      "warm_tables": 1,
+      "load_s": 0.0358021225,
+      "repair_s": 0.00133983,
+      "cold_refreshes": 1,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473662,
+      "misses": 22,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.201189675,
+      "t": [
+        0.001,
+        0.266
+      ]
+    },
+    {
+      "parse_s": 0.26281669992022216,
+      "analysis_s": 0.4166969999205321,
+      "setup_s": 0.0012753999326378107,
+      "production_s": 0.27233890001662076,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 2.495007500052452,
+      "end_to_end_events_s": 1775131.7380436293,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438187777,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "pins": [
+        0,
+        8,
+        3
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3
+        ]
+      ],
+      "cache": "hit",
+      "warm_tables": 1,
+      "load_s": 0.035807915,
+      "repair_s": 0.00133983,
+      "cold_refreshes": 1,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473662,
+      "misses": 22,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.2011893725,
+      "t": [
+        0.0,
+        0.267
+      ]
+    },
+    {
+      "parse_s": 0.2640876998193562,
+      "analysis_s": 0.4353879999835044,
+      "setup_s": 0.0017757001332938671,
+      "production_s": 0.27054439997300506,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 2.514807399827987,
+      "end_to_end_events_s": 1761155.5462668599,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438187777,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "pins": [
+        0,
+        8,
+        3
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3
+        ]
+      ],
+      "cache": "hit",
+      "warm_tables": 1,
+      "load_s": 0.0357789525,
+      "repair_s": 0.00133983,
+      "cold_refreshes": 1,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473662,
+      "misses": 22,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.2011883075,
+      "t": [
+        0.0,
+        0.264
+      ]
+    },
+    {
+      "parse_s": 0.27295299991965294,
+      "analysis_s": 0.4634981998242438,
+      "setup_s": 0.0013515001628547907,
+      "production_s": 0.2695817998610437,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 2.5501731999684125,
+      "end_to_end_events_s": 1736731.8423920614,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438187777,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "pins": [
+        0,
+        8,
+        3
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3
+        ]
+      ],
+      "cache": "hit",
+      "warm_tables": 1,
+      "load_s": 0.0357764575,
+      "repair_s": 0.00133983,
+      "cold_refreshes": 1,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473662,
+      "misses": 22,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.2011884875,
+      "t": [
+        0.0,
+        0.264
+      ]
+    }
+  ]
+}

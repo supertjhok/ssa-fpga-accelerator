@@ -50,7 +50,10 @@ file hashes, image IDs or firmware versions yield exit status 1.
 
 Compile the [DDR block plan](w7_design_b.md#ddr-proposal-engine) offline.
 `--capacity N` sets the reaction limit per block (1–4096, default 4096).
-The text report shows the layout, pilot mode and up to four resident block IDs.
+`--slots N` selects the stream count (1–16, default 16) for adaptive residency.
+`--no-cache` bypasses both the cached layout and prior selection histogram.
+The text report shows the layout, cache status, pilot mode, decision source
+and up to four resident block IDs.
 The predicted firing share estimates activity. The board measures the actual cache hit rate.
 `--json` writes the full plan including the packed reaction order to standard output.
 
@@ -201,6 +204,9 @@ and tables for the same model and T next time.
 
 ### Board (stage 3)
 
+For the v13 server use `python stage3/run_w7_ddr.py --auto --slots 16 --check-capacity`.
+[End-to-end benchmarks](w7_ddr_auto.md#reproduce) use `stage3/bench_w7_ddr.py`.
+
 Run `python stage3/run_w7_ddr.py --proposals --slots 16 --check-capacity` to
 check the resident v12 server and benchmark DDR proposals. See the
 [W7 reproduction steps](w7_design_b.md#reproduce-the-proposal-comparison)
@@ -266,6 +272,7 @@ The program needs the OpenMP runtime DLL from `$SSA_MINGW_BIN` on PATH.
 | `SSA_ARM_WORK` | `C:/temp/ssa_arm` | `stage3/arm/mk_ssarun.py`, `stage3/run_board.py` |
 | `SSA_VETH` | `C:/temp/fdfd_board_build/verilog-ethernet` | `build_image.tcl` with NET = 1: the verilog-ethernet checkout (commit 77320a9) |
 | `SSA_FDFD_ZC706` | `C:/dev/FDFD_PE_ZC706/boards/zc706` | `build_image.tcl` with NET = 1: FDFD_PE's 10G PHY wrapper, gearbox shim, Si5324 start-up and GTX wizard script |
+| `SSA_MODEL_CACHE` | `.ssa_cache/ddr` in the checkout | [DDR model and residency cache](w7_ddr_auto.md). Set to `off` to disable disk reuse. |
 | `SSA_IMAGE_STORE` | sibling `SSA_ZC706_images` | Verified 10G bundles for the supervisor and `images` |
 | `SSA_NET_IP` | `169.254.241.2` | `ssafpga/net.py`: the board's address |
 | `SSA_NET_LOCAL` | unset | `ssafpga/net.py`: the PC address to send from (pins the 10G adapter when several share 169.254/16) |

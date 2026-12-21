@@ -76,7 +76,10 @@ These are geometry limits. The supervisor also checks reaction features, arithme
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
 pilot estimates activity and helps choose blocks. The FPGA generates proposals and random
 draws, selects reactions and tests acceptance. On misses the ARM completes the lookup
-in PS DDR using the original draw. It also services deferred bound repairs.
+in PS DDR using the original draw. The [v13 image](docs/w7_ddr_auto.md) also
+repairs bounds in the FPGA. Repeated runs reuse compiled models, adjust block
+residency from measured proposals and skip uploads when the board already
+holds the same model.
 
 Inspect installed bundles and plan a layout offline. The BCR example requires
 `python stage0/fetch_third_party.py` first.
@@ -96,14 +99,22 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [egfr_net](docs/w7_design_b.md#autonomous-five-lane-service) | Five resident lanes, v10 | 582.9 M/s |
 | [multisite2](docs/w7_design_b.md#autonomous-five-lane-service) | Five resident lanes, v10 | 295.4 M/s |
 | [BCR](study/results/w7_ddr_pl_bcr16.json) | ARM proposals, v12 | 0.734 M/s |
-| [BCR](study/results/w7_ddr_pl_bcr16.json) | FPGA proposals, four resident blocks, v12 | **17.414 M/s** |
+| [BCR](study/results/w7_ddr_pl_bcr16.json) | FPGA proposals, four resident blocks, v12 | 17.414 M/s |
+| [BCR](docs/w7_ddr_auto.md#zc706-measurements) | Autonomous repair, four reused blocks, v13 | **19.107 M/s** |
 
 BCR has 24,388 reactions and 1,122 species. At T = 0.1 the 16-stream run accepted
-4,428,967 events. FPGA proposals improved staged host throughput **23.74×** on
+4,428,967 events. On v12, FPGA proposals improved staged host throughput **23.74×** on
 the same image. Including upload gives 13.32 M/s. Including compilation, MFK and
 upload for a single launch gives 1.37 M/s. A cold image change took 92.6 s separately.
 See the [measurement protocol and controls](docs/w7_design_b.md#ddr-proposal-measurements)
 for simulation time, cache misses and verification against C.
+
+In [matched v12 and v13 tests](docs/w7_ddr_auto.md#zc706-measurements),
+repeated BCR jobs over 10G improved from 17.380 to 19.107 M/s. From model
+file to JSON, median repeated time fell from **2.677 to 0.611 seconds**
+on the direct DDR path and from **6.218 to 2.516 seconds** through the
+supervisor. First direct execution took 3.336 seconds on v13, about 100 ms
+longer than on v12. These timings exclude the image change.
 
 <details>
 <summary>Earlier direct-lane energy measurements and software baselines</summary>

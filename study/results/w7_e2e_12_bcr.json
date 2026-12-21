@@ -1,0 +1,276 @@
+{
+  "model": "BCR",
+  "T": 0.1,
+  "slots": 16,
+  "seed": 73,
+  "capacity": 4096,
+  "image": "img_w7_ddr_pl_net",
+  "transport": "10G UDP",
+  "supervisor": false,
+  "fixed": false,
+  "first_s": 3.2329092000145465,
+  "repeat_median_s": 2.706108249956742,
+  "repeat_events_s": 1636655.518148913,
+  "trials": [
+    {
+      "parse_s": 0.24926599999889731,
+      "compile_s": 2.6059234999120235,
+      "cache": "disabled",
+      "decision": "fixed",
+      "upload": {
+        "words": 223700,
+        "chunks": 5,
+        "retries": 0,
+        "wall_s": 0.06671039992943406
+      },
+      "end_to_end_s": 3.2329092000145465,
+      "end_to_end_events_s": 1369963.3135319953,
+      "candidates": 5473684,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "hits": 5473684,
+      "misses": 0,
+      "patches": 2083,
+      "mode": 130,
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "load_s": 0.0362102375,
+      "selections": [
+        5294916,
+        0,
+        0,
+        11033,
+        0,
+        0,
+        22,
+        0,
+        167713,
+        0,
+        0
+      ],
+      "events": 4428967,
+      "run_s": 0.2086798825,
+      "wall_s": 0.2576888999901712,
+      "udp": {
+        "requests": 161,
+        "retries": 0
+      },
+      "run_events_s": 21223737.271368265,
+      "wall_events_s": 17187263.402377557,
+      "checked": 17952
+    },
+    {
+      "parse_s": 0.26691309991292655,
+      "compile_s": 2.030825699912384,
+      "cache": "disabled",
+      "decision": "fixed",
+      "upload": {
+        "words": 223700,
+        "chunks": 5,
+        "retries": 0,
+        "wall_s": 0.06245839991606772
+      },
+      "end_to_end_s": 2.621041900012642,
+      "end_to_end_events_s": 1689773.4446666562,
+      "candidates": 5473684,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "hits": 5473684,
+      "misses": 0,
+      "patches": 2083,
+      "mode": 130,
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "load_s": 0.0362821925,
+      "selections": [
+        5294916,
+        0,
+        0,
+        11033,
+        0,
+        0,
+        22,
+        0,
+        167713,
+        0,
+        0
+      ],
+      "events": 4428967,
+      "run_s": 0.2087027425,
+      "wall_s": 0.2580055999569595,
+      "udp": {
+        "requests": 163,
+        "retries": 0
+      },
+      "run_events_s": 21221412.55522792,
+      "wall_events_s": 17166166.163598157,
+      "checked": 17952
+    },
+    {
+      "parse_s": 0.2743834999855608,
+      "compile_s": 2.1058530998416245,
+      "cache": "disabled",
+      "decision": "fixed",
+      "upload": {
+        "words": 223700,
+        "chunks": 5,
+        "retries": 0,
+        "wall_s": 0.06276919995434582
+      },
+      "end_to_end_s": 2.702271099900827,
+      "end_to_end_events_s": 1638979.523617206,
+      "candidates": 5473684,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "hits": 5473684,
+      "misses": 0,
+      "patches": 2083,
+      "mode": 130,
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "load_s": 0.036245445,
+      "selections": [
+        5294916,
+        0,
+        0,
+        11033,
+        0,
+        0,
+        22,
+        0,
+        167713,
+        0,
+        0
+      ],
+      "events": 4428967,
+      "run_s": 0.2086890625,
+      "wall_s": 0.25690430006943643,
+      "udp": {
+        "requests": 161,
+        "retries": 0
+      },
+      "run_events_s": 21222803.662745863,
+      "wall_events_s": 17239754.254027408,
+      "checked": 17952
+    },
+    {
+      "parse_s": 0.2917450999375433,
+      "compile_s": 2.1328622000291944,
+      "cache": "disabled",
+      "decision": "fixed",
+      "upload": {
+        "words": 223700,
+        "chunks": 5,
+        "retries": 0,
+        "wall_s": 0.0708298000972718
+      },
+      "end_to_end_s": 2.7538614999502897,
+      "end_to_end_events_s": 1608275.143858886,
+      "candidates": 5473684,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "hits": 5473684,
+      "misses": 0,
+      "patches": 2083,
+      "mode": 130,
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "load_s": 0.0360776125,
+      "selections": [
+        5294916,
+        0,
+        0,
+        11033,
+        0,
+        0,
+        22,
+        0,
+        167713,
+        0,
+        0
+      ],
+      "events": 4428967,
+      "run_s": 0.20869832,
+      "wall_s": 0.25567049998790026,
+      "udp": {
+        "requests": 161,
+        "retries": 0
+      },
+      "run_events_s": 21221862.2555275,
+      "wall_events_s": 17322948.874467734,
+      "checked": 17952
+    },
+    {
+      "parse_s": 0.27478249999694526,
+      "compile_s": 2.1070380001328886,
+      "cache": "disabled",
+      "decision": "fixed",
+      "upload": {
+        "words": 223700,
+        "chunks": 5,
+        "retries": 0,
+        "wall_s": 0.06940119992941618
+      },
+      "end_to_end_s": 2.709945400012657,
+      "end_to_end_events_s": 1634338.0940366231,
+      "candidates": 5473684,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "hits": 5473684,
+      "misses": 0,
+      "patches": 2083,
+      "mode": 130,
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "load_s": 0.03624394,
+      "selections": [
+        5294916,
+        0,
+        0,
+        11033,
+        0,
+        0,
+        22,
+        0,
+        167713,
+        0,
+        0
+      ],
+      "events": 4428967,
+      "run_s": 0.208682735,
+      "wall_s": 0.2559498001355678,
+      "udp": {
+        "requests": 162,
+        "retries": 0
+      },
+      "run_events_s": 21223447.162507236,
+      "wall_events_s": 17304045.549768467,
+      "checked": 17952
+    }
+  ]
+}

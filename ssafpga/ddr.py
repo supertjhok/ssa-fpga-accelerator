@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import cached_property
+import hashlib
 import struct
+import os
 import time
 import zlib
 
-from . import images, net, w7
+from . import ddr_cache, images, net, w7
 from ssa_model.lane_b import LaneB
 from ssa_model.xoroshiro import stream_states
 
@@ -32,6 +35,11 @@ class Program:
     words: list[int]
     ticket: int
     variant: str = images.W7_DDR
+    cache_key: str | None = None
+    cache_status: str = "disabled"
+
+    def residency(self, slots):
+        return ddr_cache.residency(self, slots)
 
     @property
     def hot(self):
@@ -40,17 +48,27 @@ class Program:
     @property
     def pins(self):
         weights = self.plan["residency"]["weights"]
-        count = 4 if self.variant == images.W7_DDR_PL else 1
+        count = 4 if self.variant in w7.PROPOSAL_IMAGES else 1
         return sorted(range(len(weights)), key=weights.__getitem__, reverse=True)[:count]
 
+    @cached_property
+    def identity(self):
+        if self.variant != images.W7_DDR_AUTO:
+            return ()
+        payload = struct.pack(f"<{len(self.words)}I", *self.words)
+        return struct.unpack("<4I", hashlib.sha256(payload).digest()[:16])
+
     def chunks(self):
-        for i in range(0, len(self.words), net.PROG_MAX_W-3):
-            yield [STAGE, self.ticket, i, *self.words[i:i+net.PROG_MAX_W-3]]
+        step = net.PROG_MAX_W-3-len(self.identity)
+        for i in range(0, len(self.words), step):
+            yield [STAGE, self.ticket, i, *self.identity, *self.words[i:i+step]]
 
     def command(self, seed, slots, mode=None, first=0):
         extra = []
-        if self.variant == images.W7_DDR_PL:
+        if self.variant in w7.PROPOSAL_IMAGES:
             if mode != SOFTWARE:
+                if mode is None and self.variant == images.W7_DDR_AUTO:
+                    mode = self.residency(slots)["pins"]
                 pins = self.pins if mode is None else mode
                 if (not isinstance(pins, (list, tuple)) or len(pins) > 4 or len(set(pins)) != len(pins)
                         or any(not 0 <= b < len(self.sizes) for b in pins)):
@@ -65,14 +83,33 @@ class Program:
             raise ValueError("expected 1..16 slots, unsigned 64-bit seed and stream indices")
         seeds = [w for state in stream_states(seed, first+slots, first) for x in state for w in pair(x)]
         return [RUN, self.ticket, len(self.words), mode, slots, self.lane.frac+self.lane.ft,
-                *pair(self.lane.end), *seeds, *extra]
+                *pair(self.lane.end), *self.identity, *seeds, *extra]
 
 
-def compile_model(model, horizon, capacity=4096, variant=images.W7_DDR):
-    from study.w7_partition import plan
+def compile_model(model, horizon, capacity=4096, variant=images.W7_DDR, *, cache=None, lane=None):
+    """Reuse an immutable packed model. Seed, stream offset and pins are job inputs."""
     if variant not in w7.DDR_IMAGES:
         raise ValueError("expected a DDR image")
-    lane = LaneB.compile(model.network, horizon)
+    if cache is None:
+        cache = variant == images.W7_DDR_AUTO
+    if not cache or os.environ.get("SSA_MODEL_CACHE") == "off":
+        return _compile(model, horizon, capacity, variant, lane)
+    key = ddr_cache.key(model.network, horizon, capacity)
+    program = ddr_cache.lookup(key, variant)
+    if program is None:
+        program = _compile(model, horizon, capacity, variant, lane)
+        program.cache_key = key
+        try:
+            ddr_cache.save(program)
+            program.cache_status = "miss"
+        except OSError:
+            program.cache_status = "unavailable"
+    return program
+
+
+def _compile(model, horizon, capacity, variant, lane):
+    from study.w7_partition import plan
+    lane = lane or LaneB.compile(model.network, horizon)
     n, m = len(lane.initial), len(lane.channels)
     if n > 2048 or m > 32768:
         raise ValueError("DDR image supports 2048 species and 32768 reactions")
@@ -120,7 +157,7 @@ def upload(link, program):
     chunks = retries = 0
     for part in program.chunks():
         r = submit(link, part)
-        if r.records != part[2]+len(part)-3 or r.out:
+        if r.records != part[2]+len(part)-3-len(program.identity) or r.out:
             raise net.NetError("DDR staging acknowledgment mismatch")
         retries += r.udp["retries"]
         chunks += 1
@@ -133,14 +170,18 @@ def decode(program, command, out):
     pins = [mode] if mode < count else []
     if mode == PROPOSALS:
         pins = [v-128 for v in command[-1].to_bytes(4, "little") if v]
-    if (len(out) != HEADER+count+n*slots or out[7] != mode or out[10:12] != [n, count]
-            or sum(out[HEADER:HEADER+count]) != out[0] or out[4]+out[5] != out[0]
-            or out[4] != sum(out[HEADER+b] for b in pins)):
+    header = 16 if program.variant == images.W7_DDR_AUTO else HEADER
+    if (len(out) != header+count+n*slots or out[7] != mode or out[10:12] != [n, count]
+            or sum(out[header:header+count]) != out[0] or out[4]+out[5] != out[0]
+            or out[4] != sum(out[header+b] for b in pins)):
         raise net.NetError("inconsistent DDR selector reply")
     row = dict(candidates=out[0], barriers=out[1], scans=out[2], updates=out[3],
                hits=out[4], misses=out[5], patches=out[6], mode=mode, pins=pins,
-               load_s=(out[8] | out[9] << 32)/net.GT_HZ, selections=out[HEADER:HEADER+count])
-    return row, out[HEADER+count:]
+               load_s=(out[8] | out[9] << 32)/net.GT_HZ, selections=out[header:header+count])
+    if header == 16:
+        row.update(warm_tables=bool(out[12]), repair_s=out[13]/w7.PL_HZ,
+                   cold_refreshes=out[14], restored=out[15])
+    return row, out[header+count:]
 
 
 def run(link, program, seed, slots, mode=None, first=0):
@@ -152,4 +193,6 @@ def run(link, program, seed, slots, mode=None, first=0):
         raise net.NetError("invalid DDR slot count or timing")
     row.update(events=r.events, run_s=r.drain_s, wall_s=r.wall_s, udp=r.udp,
                run_events_s=r.events/r.drain_s, wall_events_s=r.events/r.wall_s)
+    if mode is None and program.variant == images.W7_DDR_AUTO:
+        ddr_cache.learn(program, slots, row["selections"], row["pins"], row["cold_refreshes"])
     return row, final

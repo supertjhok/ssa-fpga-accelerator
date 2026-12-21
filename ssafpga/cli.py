@@ -117,12 +117,13 @@ def cmd_board(a) -> int:
 
 
 def cmd_partition(a) -> int:
-    p = partition(_load(a), a.T, a.capacity)
+    p = partition(_load(a), a.T, a.capacity, slots=a.slots, cache=not a.no_cache)
     if a.json:
         print(json.dumps(p, indent=2, allow_nan=False))
     else:
         noun = "block" if p["blocks"] == 1 else "blocks"
         print(f"{p['blocks']} {noun}, layout {p['chosen']}, pilot {p['pilot']['mode']}")
+        print(f"Model cache {p['cache']}  residency source {p['decision']['source']}")
         print("Resident blocks  " + ", ".join(map(str, p["pins"])))
         weights = p["residency"]["weights"]
         if p["pilot"]["mode"] == "diag" and sum(weights):
@@ -189,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
     model_args(p)
     p.add_argument("T", type=float, help="end time")
     p.add_argument("--capacity", type=int, default=4096, help="reactions per block (1..4096)")
+    p.add_argument("--slots", type=int, default=16, help="concurrent streams for residency planning (1..16)")
+    p.add_argument("--no-cache", action="store_true", help="compute a fresh plan without reading or writing cache files")
     p.add_argument("--json", action="store_true", help="include reaction order, weights and block sizes")
     p.set_defaults(fn=cmd_partition)
 
