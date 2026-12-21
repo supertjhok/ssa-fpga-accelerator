@@ -65,7 +65,11 @@
 #define OUT_ADDR    0x08000000u
 #define JOB_MAGIC   0x4A4F4231u          /* "JOB1" */
 #define BOOT_MAGIC  0x55A0B007u
-#ifdef SSA_W7_FIVE
+#if defined(SSA_W7_DDR)
+#define VERSION     11u
+#elif defined(SSA_W7_AUTO)
+#define VERSION     10u
+#elif defined(SSA_W7_FIVE)
 #define VERSION     9u              /* five lanes, six bits per lane in F001 */
 #elif defined(SSA_W7_ARRAY)
 #define VERSION     8u              /* W7 multi-lane jobs and result pages */
@@ -147,7 +151,9 @@ static void fail(uint32_t code, uint32_t pc)
     longjmp(job_env, 1);
 }
 
-#ifdef SSA_W7
+#ifdef SSA_W7_DDR
+#include "ssab_ddr.h"
+#elif defined(SSA_W7)
 #include "ssab.h"
 #else
 static void put(uint32_t w, uint32_t pc)

@@ -1,10 +1,12 @@
-/* W7 v8/v9. Read one lane per mailbox reply. The PL holds every completed
+/* W7 v8-v10. Read one lane per mailbox reply. The PL holds every completed
  * count bank until the next model load. No input program is reused after
  * the first response, which may overlap the mailbox program area. */
 enum { ARRAY_HEADER = 24, FETCH = 0x57475047 };
 #ifdef SSA_W7_FIVE
 enum { LANES = 5, STATUS_BITS = 6 };
-#ifdef SSA_W7_SHARED
+#ifdef SSA_W7_AUTO
+#define ARRAY_ID 0x55b60501u
+#elif defined(SSA_W7_SHARED)
 #define ARRAY_ID 0x55b50502u
 #else
 #define ARRAY_ID 0x55b50501u
@@ -59,6 +61,11 @@ static void run_program(const u32 *a, u32 words) {
     active = 0; // invalidate previous pages even if this model is rejected
     if (words < 6) fail(1,words);
     u32 n = a[0], m = a[1], lanes = a[5];
+    u32 automatic_service = 0;
+#ifdef SSA_W7_AUTO
+    automatic_service = lanes & 256;
+    lanes &= ~256u;
+#endif
     if (!lanes || lanes>LANES || !n || n>N || !m || m>P ||
         words != 6+4*SLOTS*lanes+n+4*m || out_cap < ARRAY_HEADER+SLOTS*n ||
         a[2]>117 || !(a[3] | a[4])) fail(1,m);
@@ -82,6 +89,10 @@ static void run_program(const u32 *a, u32 words) {
     REG = PAGE(15);
     send(2,a[2],a[3] | ((u64)a[4]<<32));
     dependencies(n,m);
+    if (automatic_service) for (u32 i=0; i<n; i++) {
+        REG[16] = first[i] | (first[i+1]<<15);
+        REG[15] = i;
+    }
     for (u32 e=0; e<first[n]; e++) REG[13] = (edges[e]<<14) | e;
     load_model(x,n,m);
     for (u32 l=0; l<lanes; l++) {
@@ -94,7 +105,7 @@ static void run_program(const u32 *a, u32 words) {
     u32 pending = (1u<<lanes)-1;
     REG = PAGE(15);
     u64 run = ticks();
-    send(1,pending,tree[1]);
+    send(1,pending | automatic_service,tree[1]);
     while (pending) {
         // The status snapshot identifies stopped lanes. Service each
         // once per pass, even if another lane immediately stops again.
@@ -103,13 +114,14 @@ static void run_program(const u32 *a, u32 words) {
         if (now-run > 8000000000ull) fail(6,pending);
         for (u32 l=0; l<lanes; l++,status>>=STATUS_BITS) {
             if (!(pending & (1u<<l)) || (status & 1)) continue;
-            if (status & 4) fail(7,l);
+            if (status & 4) fail(automatic_service ? 13 : 7,l);
             if (status & 2) {
                 elapsed[l] = now-run;
                 pending &= ~(1u<<l);
                 continue;
             }
             REG = PAGE(l);
+            if (automatic_service) fail(8,l);
             u64 start = ticks();
             service_pause(&stats[l],n,1,1);
             REG[14] = 0;
@@ -117,6 +129,15 @@ static void run_program(const u32 *a, u32 words) {
         }
     }
     run_ticks = ticks()-run;
+    if (automatic_service) for (u32 l=0; l<lanes; l++) {
+        REG = PAGE(l);
+        stats[l].pauses = REG[20];
+        stats[l].scans = REG[21];
+        stats[l].updates = REG[22];
+        // PL cycles at 200 MHz, exported as 400 MHz global timer ticks.
+        stats[l].scan_ticks = 2ull*REG[23];
+        stats[l].repair_ticks = 2ull*REG[24];
+    }
     load_ticks = run-begin;
     species = n;
     ticket = MB[W_CMD_SEQ];

@@ -32,11 +32,17 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
     wire busy = running || drain != 0;
     logic scanning;
     logic repairing;
-    wire load = bus_we && !busy && !scanning && !repairing;
-    wire repair = load && bus_addr == 12;
+    localparam bit AUTO_SERVICE = IMAGE_ID == 32'h55B60501;
+    wire owned, local_scan, local_repair, local_range, local_resume, local_fault;
+    wire [8:0] local_species;
+    wire [29:0] local_edges;
+    wire [47:0] local_limits;
+    wire [31:0] pauses, scans, updates, scan_cycles, repair_cycles;
+    wire load = bus_we && !busy && !scanning && !repairing && !owned;
+    wire repair = (load && bus_addr == 12) || local_repair;
     wire set_edge = load && bus_addr == 13;
-    wire resume_job = load && bus_addr == 14;
-    wire scan = load && bus_addr == 10;
+    wire resume_job = (load && bus_addr == 14) || local_resume;
+    wire scan = (load && bus_addr == 10) || local_scan;
     wire start = load && bus_addr == 1;
     wire init = load && bus_addr == 2;
     wire seed = load && bus_addr == 3;
@@ -45,7 +51,8 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
     wire set_rx = load && bus_addr == 6;
     wire set_mass = load && bus_addr == 7;
     wire set_node = load && bus_addr == 8;
-    always_ff @(posedge clk) if (load) begin
+    always_ff @(posedge clk) if (local_scan) species <= local_species;
+    else if (load) begin
         if (bus_addr[11:2] == 4) data[bus_addr[1:0]*32 +: 32] <= bus_wdata;
         if (bus_addr == 9 || scan) species <= bus_wdata[8:0];
         if (init) begin
@@ -205,8 +212,8 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
             repairing <= 0;
             pending <= '0;
         end else if (repair) begin
-            edge_ptr <= bus_wdata[14:0];
-            edge_end <= bus_wdata[29:15];
+            edge_ptr <= local_repair ? local_edges[14:0] : bus_wdata[14:0];
+            edge_end <= local_repair ? local_edges[29:15] : bus_wdata[29:15];
             gap <= 0;
             repairing <= 1;
         end else if (repairing) begin
@@ -354,7 +361,9 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
     end
 
     logic [47:0] bounds [512];
-    always_ff @(posedge clk) if (set_range) bounds[bus_wdata[8:0]] <= data[47:0];
+    wire [8:0] range_addr = local_range ? local_species : bus_wdata[8:0];
+    wire [47:0] range_data = local_range ? local_limits : data[47:0];
+    always_ff @(posedge clk) if (set_range || local_range) bounds[range_addr] <= range_data;
     wire [39:0] record;
     for (genvar i=0; i<4; i++) begin : changes
         wire [8:0] addr = meta[9*i +: 9];
@@ -376,6 +385,21 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
         assign record[10*i +: 10] = {outside[i],addresses[9*i +: 9]};
     end
     logic [39:0] log_mem [64];
+    if (AUTO_SERVICE) begin : g_service
+        wire [5:0] log_slot;
+        lane_b_service controller (.clk, .rst, .init, .start, .enable(bus_wdata[8]),
+            .busy, .finished(&done), .fault, .scanning, .repairing,
+            .row_we(load && bus_addr == 15), .row_index(bus_wdata[8:0]), .row_data(data[29:0]),
+            .dirty, .slot(log_slot), .entry(log_mem[log_slot]), .minimum, .maximum,
+            .owned, .scan(local_scan), .set_bounds(local_range), .repair(local_repair),
+            .restart(local_resume), .species(local_species), .edges(local_edges),
+            .limits(local_limits), .pauses, .scans, .updates, .scan_cycles, .repair_cycles,
+            .error(local_fault));
+    end else begin
+        assign {owned,local_scan,local_repair,local_range,local_resume,local_fault} = '0;
+        assign {local_species,local_edges,local_limits} = '0;
+        assign {pauses,scans,updates,scan_cycles,repair_cycles} = '0;
+    end
     always_ff @(posedge clk) begin
         if (rst || start || resume_job || init) begin
             dirty <= 0;
@@ -399,7 +423,7 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
         bus_rvalid <= bus_re && !peek;
         case (bus_addr)
             0: bus_rdata <= IMAGE_ID;
-            1: bus_rdata <= {27'd0,repairing,scanning,fault,&done,busy};
+            1: bus_rdata <= {27'd0,repairing,scanning,fault || local_fault,&done,busy || owned};
             2: bus_rdata <= cycles;
             3: bus_rdata <= proposals;
             4: bus_rdata <= events;
@@ -411,6 +435,11 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
             11: bus_rdata <= {8'd0,maximum};
             12: bus_rdata <= total[31:0];
             13: bus_rdata <= total[63:32];
+            20: bus_rdata <= pauses;
+            21: bus_rdata <= scans;
+            22: bus_rdata <= updates;
+            23: bus_rdata <= scan_cycles;
+            24: bus_rdata <= repair_cycles;
             default: bus_rdata <= bus_addr[6] ? 32'(log_mem[bus_addr[5:0]][39:32])
                                              : log_mem[bus_addr[5:0]][31:0];
         endcase

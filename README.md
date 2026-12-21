@@ -62,17 +62,19 @@ add affine source rates and count thresholds. The ARM job server can
 evaluate observables before it reduces records to moments.
 The [saved image store](stage3/README.md#saved-10g-images) keeps the runtime
 bundles outside the build tree. [Design B](docs/w7_design_b.md) covers the
-large-network C model and W7 10G image. The supervisor's `board_b` engine
-runs static mass-action groups of 64 trajectories. The [five-lane
-array](docs/w7_design_b.md#five-lane-throughput) runs up to 320 trajectories
-at once. On `egfr_net` it reached 606.76 million accepted events/s
-including ARM service and 575.28 million/s with 10G transfers, 4.82×
-the throughput with one active lane on the same image. Sharing read-only
-tables between pairs of lanes saves 39 BRAM tiles. The [MFK partition
-study](docs/w7_design_b.md#planning-larger-networks-with-mfk) evaluates
-traffic for larger networks offline.
-[FPGA tree repair](docs/w7_design_b.md#tree-repair-measurements) cut mean
-service per pause from 32.88 to 2.88 microseconds on this workload.
+large-network C model and W7 10G images. The supervisor's `board_b` engine
+runs static mass-action models through order four. The [autonomous five-lane
+array](docs/w7_design_b.md#autonomous-five-lane-service) runs up to 320
+trajectories at once. FPGA pause handling raised `multisite2` throughput
+over 10G from 231.3 to 295.4 million accepted events/s in 12 paired tests.
+On `egfr_net` the array reached 616.5 million/s in simulation and
+582.9 million/s over 10G in four paired tests.
+
+For larger coupled models the [DDR selector](docs/w7_design_b.md#ddr-backed-selection)
+supports up to 32,768 reactions, 2,048 species and 16 trajectories.
+On BCR the MFK-selected subtree resolved 96.73% of proposals. Pinning
+it raised host throughput from 510k to 643k events/s over 10G. ARM-only
+selection reached 732k/s on the same board.
 
 ## Verification
 

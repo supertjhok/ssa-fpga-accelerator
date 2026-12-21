@@ -1247,7 +1247,7 @@ class Board(Engine):
 
 
 class BoardB(Engine):
-    """One to five independent groups of 64 trajectories per W7 Ethernet job."""
+    """Resident W7 arrays or a PS DDR-backed coupled network over 10G."""
     name, device, method = "board_b", "board", "shared-bound RSSA, Design B over 10G"
     uses_streams = True
     supports = frozenset({"mass_action", "order3"})
@@ -1258,14 +1258,20 @@ class BoardB(Engine):
         self.problem = self.lane = None
         self.width = 1
         self.private = False
+        self.variant = self.program = self.staged_link = None
+
+    @property
+    def paged(self):
+        from . import images
+        return self.variant == images.W7_DDR
 
     @property
     def image_id(self):
         from . import images, w7
-        return images.RELEASES[w7.release(self.width, self.private)]
+        return images.RELEASES[w7.release(self.width, self.private, self.variant)]
 
     def streams(self, p):
-        return 64
+        return 16 if self.paged else 64
 
     def capable(self, p):
         why = super().capable(p)
@@ -1273,8 +1279,8 @@ class BoardB(Engine):
             return why
         if p.lattice is not None or not p.plain:
             return "requires a static non-lattice mass-action network"
-        if not (0 < p.M <= 4096 and 0 < p.N <= 512):
-            return "W7 supports up to 4096 reactions and 512 species"
+        if not (0 < p.M <= 32768 and 0 < p.N <= 2048):
+            return "W7 supports up to 32768 reactions and 2048 species with the DDR image"
         if p.max_order > 4:
             return "W7 supports at most fourth-order reactions"
         return None
@@ -1287,13 +1293,14 @@ class BoardB(Engine):
             if sum(r.propensity(high) for r in lane.channels) > MAX_RATE:
                 raise OverflowError("W7 initial upper rate sum overflows")
             self.lane, self.problem = lane, p
+            self.program = self.staged_link = None
         return self.lane
 
     def probe(self, p):
         from . import net, w7
         link = Board.link or net.Link(timeout=.2, tries=2)
         try:
-            if w7.serving(link, self.width, self.private) and w7.idle(link):
+            if w7.serving(link, self.width, self.private, self.variant) and w7.idle(link):
                 Board.link = link
                 link.tries = 8
                 return True
@@ -1311,19 +1318,24 @@ class BoardB(Engine):
             return "fits the direct-lane images"
         try:
             self.compile(p)
-            # The supervisor only upgrades to a board-tested array. The
+            # The supervisor only upgrades to a board-tested bundle. The
             # benchmark can load a candidate directly from its build tree.
-            self.width, self.private = 1, False
-            for width, private in ((5, False), (5, True), (4, False)):
-                if not (images.store() / w7.release(width, private)).is_dir():
+            self.width, self.private, self.variant = 1, False, None
+            large = p.M > 4096 or p.N > 512
+            options = ((1, False, images.W7_DDR),) if large else (
+                (5, False, images.W7_AUTO), (5, False, None), (5, True, None), (4, False, None))
+            for width, private, variant in options:
+                if not (images.store() / w7.release(width, private, variant)).is_dir():
                     continue
                 try:
-                    w7.image(width, private)
-                    self.width, self.private = width, private
+                    w7.image(width, private, variant)
+                    self.width, self.private, self.variant = width, private, variant
                     break
                 except (ValueError, OSError):
                     continue
-            if self.width == 1:
+            else:
+                if large:
+                    return "requires a verified W7 DDR image"
                 w7.image()
         except (ValueError, OverflowError, OSError) as exc:
             return str(exc)
@@ -1336,15 +1348,52 @@ class BoardB(Engine):
         if not self.allow:
             raise RuntimeError("board not allowed for this job")
         self.compile(p)
+        if self.paged and self.program is None:
+            from . import ddr
+            self.program = ddr.compile_model(p, p.T)
         if Board.link is None:
             Board.link = net.Link()
-        return w7.activate(Board.link, self.width, self.private)
+        return w7.activate(Board.link, self.width, self.private, variant=self.variant)
+
+    def _run_paged(self, p, n, seed, first, timeout, t0, programmed):
+        from . import ddr
+
+        def stage():
+            self.staged_link = None
+            upload = ddr.upload(Board.link, self.program)
+            self.staged_link = Board.link
+            return upload["wall_s"]
+
+        upload_s = stage() if programmed or self.staged_link is not Board.link else 0.
+        parts, rows = [], []
+        for offset in range(0, n, 16):
+            if timeout and offset and time.perf_counter()-t0 >= timeout:
+                raise subprocess.TimeoutExpired("board_b", timeout)
+            try:
+                row, counts = ddr.run(Board.link, self.program, seed, 16, first=first+offset)
+            except ddr.StaleModel:
+                # Only firmware error 43 guarantees no streams were started.
+                upload_s += stage()
+                row, counts = ddr.run(Board.link, self.program, seed, 16, first=first+offset)
+            parts.append(np.asarray(counts).reshape(16, p.N))
+            rows.append(row)
+        samples = np.concatenate(parts)
+        moments = [Moments.from_samples(samples[i::BATCHES]) for i in range(min(len(samples), BATCHES))]
+        totals = {k: sum(r[k] for r in rows) for k in
+                  ("hits", "misses", "barriers", "scans", "updates", "run_s")}
+        return Chunk(self.name, len(samples), seed, first, moments, float(sum(r["events"] for r in rows)),
+                     time.perf_counter()-t0, dict(path="10G", programmed=programmed, streams=len(samples),
+                     image_id=self.image_id, active_lanes=[1]*len(rows), selector="DDR",
+                     pinned=self.program.hot, blocks=len(self.program.sizes), upload_s=upload_s,
+                     repair="arm", **totals))
 
     def run(self, p, n, seed, first=0, threads=20, timeout=None):
         from . import w7
         t0 = time.perf_counter()
         programmed = self.prepare(p)
         first = first or 0
+        if self.paged:
+            return self._run_paged(p, n, seed, first, timeout, t0, programmed)
         groups, work = [], 0
         totals = dict.fromkeys(("run_s", "service_s", "scan_s", "repair_s", "flush_s",
                                 "barriers", "species_scans", "recomputed", "mass_and_node_writes"), 0)
@@ -1360,7 +1409,7 @@ class BoardB(Engine):
                 row, counts = w7.run(Board.link, self.lane, seed, first+offset)
             else:
                 row, counts = w7.run_array(Board.link, self.lane, seed, first+offset, active,
-                                           width=self.width, private=self.private)
+                                           width=self.width, private=self.private, variant=self.variant)
                 row.update(flush_s=0., mass_and_node_writes=0)
             groups.append(np.asarray(counts).reshape(active*w7.SLOTS, p.N))
             work += row["events"]
@@ -1370,7 +1419,8 @@ class BoardB(Engine):
         parts = [Moments.from_samples(samples[i::BATCHES]) for i in range(BATCHES)]
         return Chunk(self.name, len(samples), seed, first, parts, float(work), time.perf_counter()-t0,
                      dict(path="10G", programmed=programmed, streams=len(samples),
-                          image_id=self.image_id, active_lanes=widths, reduction="fpga", repair="fpga", **totals))
+                          image_id=self.image_id, active_lanes=widths, reduction="fpga", repair="fpga",
+                          service="fpga" if self.variant else "arm", **totals))
 
 
 class BoardVx(_SplitSchedule, Engine):

@@ -1,0 +1,107 @@
+"""Exercise split uploads and the firmware's DDR selector with no board attached."""
+import shutil
+import struct
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from ssafpga import config, ddr, engines as E, images, net, w7
+from stage3.run_w7_ddr import validate
+from ssa_model.lane_b import EXE
+from bngnet import Network, Reaction
+
+
+@pytest.fixture(scope="module")
+def firmware(tmp_path_factory):
+    env = config.tool_env()
+    gcc = shutil.which("gcc", path=env["PATH"])
+    if gcc is None:
+        pytest.skip("requires GCC")
+    binary = tmp_path_factory.mktemp("firmware") / "ddr.exe"
+    subprocess.run([gcc, "-O3", "-std=c11", str(config.ROOT/"stage3/arm/test_ddr.c"),
+                    "-o", str(binary)], check=True, env=env)
+
+    def call(*chunks):
+        payload = b"".join(struct.pack(f"<{1+len(c)}I", len(c), *c) for c in chunks)
+        return subprocess.run([str(binary)], input=payload, capture_output=True, env=env)
+    return call
+
+
+@pytest.fixture(scope="module")
+def model():
+    reactions = [Reaction(a, b, c, c, str(c)) for a, b, c in [
+        ({}, {0: 1}, .25), ({1: 1}, {}, 3.), ({0: 1}, {}, .1), ({}, {1: 1}, 24.)]]
+    nw = Network("demo", ["x", "y"], [9, 5], reactions, {})
+    return ddr.compile_model(SimpleNamespace(network=nw), 3., 2)
+
+
+def test_residency(model):
+    assert model.sizes == [2, 2] and sorted(model.order) == list(range(4))
+    assert set(model.order[2*model.hot:2*model.hot+2]) == {1, 3}
+    assert model.plan["residency"]["share"] > .9
+    assert model.command(3, 16)[3] == model.hot
+    assert images.RELEASES[images.W7_DDR] in w7.SUPPORTED_IDS
+    for k, b in [(0, 1), (17, 0), (3, 2), (1, -1)]:
+        with pytest.raises(ValueError):
+            model.command(3, k, b)
+
+
+@pytest.mark.skipif(not EXE.is_file(), reason="requires lane_b.exe")
+def test_split_upload(firmware, model, monkeypatch):
+    monkeypatch.setattr(net, "PROG_MAX_W", 300)
+    chunks = list(model.chunks())
+    assert len(chunks) > 1 and all(len(c) <= 300 for c in chunks)
+    cmd = model.command(73, 16, ddr.SOFTWARE, first=32)
+    result = firmware(*chunks, cmd)
+    result.check_returncode()
+    events, *raw = struct.unpack(f"<Q{len(result.stdout)//4-2}I", result.stdout)
+    row, final = ddr.decode(model, cmd, raw)
+    row["events"] = events
+    validate(row, final, model.lane.run(16, 73, deferred=True, first=32), model.sizes)
+    raw[ddr.HEADER] += 1
+    with pytest.raises(net.NetError):
+        ddr.decode(model, cmd, raw)
+    assert b"error 42" in firmware(chunks[0], chunks[2]).stderr
+    cmd[1] ^= 1
+    assert b"error 43" in firmware(*chunks, cmd).stderr
+
+
+def test_supervisor_reuses_and_recovers_staged_model(model, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ROOT", tmp_path / "repo")
+    monkeypatch.setenv("SSA_IMAGE_STORE", str(tmp_path / "saved"))
+    monkeypatch.setattr(E, "foreign_board_tools", lambda: [])
+    monkeypatch.setattr(E.Board, "link", object())
+    build = config.ROOT / "stage3/build" / images.W7_DDR
+    build.mkdir(parents=True)
+    for file in images.FILES:
+        (build/file).write_bytes(b"test")
+    (build/"image_id.txt").write_text("55B70101")
+    (build/"ssajob.version").write_text("11")
+    nw = Network("large", list(map(str, range(513))), [0]*513, [Reaction({}, {0: 1}, 1., 1., "1")], {})
+    p = E.Problem(SimpleNamespace(network=nw, name=nw.name, species=nw.species), 1.)
+    engine = E.BoardB()
+    assert "verified" in engine.eligible(p)
+    images.archive(images.W7_DDR, images.server(build), 11)
+    assert engine.eligible(p) is None and engine.paged and engine.streams(p) == 16
+    monkeypatch.setattr(w7, "activate", lambda *a, **kw: False)
+    monkeypatch.setattr(ddr, "compile_model", lambda *a: model)
+    calls = []
+
+    def submit(link, program, seed, slots, first):
+        calls.append(first)
+        if len(calls) == 2:
+            raise ddr.StaleModel("replaced")
+        if len(calls) == 5:
+            raise net.NetError("timeout")
+        return dict(events=5, hits=6, misses=1, barriers=1, scans=1, updates=1,
+                    run_s=.01), [first]*(slots*p.N)
+
+    monkeypatch.setattr(ddr, "run", submit)
+    monkeypatch.setattr(ddr, "upload", lambda *a: {"wall_s": .1})
+    one = engine.run(p, 17, 73)
+    assert one.n == 32 and one.work == 10 and one.info["upload_s"] == .2
+    assert engine.run(p, 16, 73, first=32).info["upload_s"] == 0
+    with pytest.raises(net.NetError, match="timeout"):
+        engine.run(p, 16, 73, first=48)
+    assert calls == [0, 16, 16, 32, 48]

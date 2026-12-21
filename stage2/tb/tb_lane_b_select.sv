@@ -7,7 +7,7 @@ module tb_lane_b_select;
     logic [63:0] wr_left, target;
     wire ready, wr_ready, out_valid;
     wire [D-1:0] reaction;
-    lane_b_select #(.DEPTH(D)) dut(.patch(patch), .leaf(wr_node), .delta(wr_left), .*);
+    lane_b_select #(.DEPTH(D)) dut(.patch(patch), .leaf(wr_node), .delta(wr_left), .remainder(), .*);
     always #2.5 clk=~clk;
     logic [D:0] checks [2*D];
     int fd, n, sent, seen, writes, holds, patches;

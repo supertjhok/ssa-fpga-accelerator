@@ -1,7 +1,8 @@
 # Reuse the ssarun BSP and linker script. Keep both release ELFs intact.
 param(
     [switch]$Array,
-    [ValidateSet("private", "shared")][string]$Five,
+    [ValidateSet("private", "shared", "auto")][string]$Five,
+    [switch]$Paged,
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
@@ -13,12 +14,21 @@ try {
     $dest = "stage3/build/img_w7_1x4096_repair_net"
     $version = 7
     $defs = @("-DSSA_W7")
-    if ($Five) {
+    if ($Paged) {
+        if ($Five -or $Array) { throw "Use -Paged alone" }
+        $dest = "stage3/build/img_w7_ddr_net"
+        $version = 11
+        $defs += "-DSSA_W7_DDR"
+    } elseif ($Five) {
         if ($Array) { throw "Use -Five or -Array, not both" }
         $dest = "stage3/build/img_w7_5x4096_net"
         $version = 9
         $defs += @("-DSSA_W7_ARRAY", "-DSSA_W7_FIVE")
-        if ($Five -eq "shared") {
+        if ($Five -eq "auto") {
+            $defs += "-DSSA_W7_AUTO"
+            $dest = "stage3/build/img_w7_5x4096_auto_net"
+            $version = 10
+        } elseif ($Five -eq "shared") {
             $defs += "-DSSA_W7_SHARED"
             $dest = "stage3/build/img_w7_5x4096_shared_net"
         }

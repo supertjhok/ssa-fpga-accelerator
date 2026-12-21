@@ -104,7 +104,11 @@ module ssa_zc706_net_top #(
         .bus_we, .bus_re, .bus_addr, .bus_wdata, .bus_rdata, .bus_rvalid);
 
     if (DESIGN_B) begin : g_b
-        if (L == 1) begin : g_single
+        if (DESIGN_B == 2) begin : g_paged
+            lane_b_paged #(.IMAGE_ID(IMAGE_ID)) u_b (.clk, .rst, .bus_we(bus_we && !mb_sel),
+                .bus_re(bus_re && !mb_sel), .bus_addr(bus_addr[11:0]), .bus_wdata,
+                .bus_rdata(t_rdata), .bus_rvalid(t_rvalid));
+        end else if (L == 1) begin : g_single
             lane_b u_b (.clk, .rst, .bus_we(bus_we && !mb_sel), .bus_re(bus_re && !mb_sel),
                 .bus_addr(bus_addr[11:0]), .bus_wdata, .bus_rdata(t_rdata), .bus_rvalid(t_rvalid));
         end else begin : g_array

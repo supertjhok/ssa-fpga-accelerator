@@ -3,7 +3,9 @@
 # enable is gated. A constant WE and a constant enable are not.
 set w7_masses [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && NAME =~ *u_b/masses*}]
 set w7_nodes [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && NAME =~ *u_b/sel/*}]
-if {![llength $w7_masses]} { error "No W7 mass RAMs found for port checks" }
+if {[info exists paged_select] && $paged_select} {
+    if {[llength $w7_nodes] < 12} { error "Missing resident selector RAMs" }
+} elseif {![llength $w7_masses]} { error "No W7 mass RAMs found for port checks" }
 set w7_shared [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && NAME =~ *g_tables*}]
 set w7_slots [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && (NAME =~ *u_b/streams* || NAME =~ *u_b/times*)}]
 set w7_all [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && (NAME =~ *u_b/* || NAME =~ *g_tables*)}]
@@ -28,6 +30,6 @@ if {[info exists share_tables] && $share_tables && ![llength $w7_shared]} {
 }
 if {$w7_bad} { error "W7 RAM writes on every clock. Check write port inference." }
 if {[llength $w7_slots]} { error "W7 slot times and RNG streams must use distributed RAM." }
-if {[info exists lanes] && [llength $w7_masses] < 8*$lanes} {
+if {(![info exists paged_select] || !$paged_select) && [info exists lanes] && [llength $w7_masses] < 8*$lanes} {
     error "Incomplete W7 mass RAM coverage for $lanes lanes"
 }

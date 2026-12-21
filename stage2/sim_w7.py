@@ -9,7 +9,7 @@ from ssa_model.lane_b import LaneB, MAX_COUNT
 from ssa_model.xoroshiro import stream_states
 
 
-def program(f, lane, seed, repair=False, expect_overflow=False, first=0):
+def program(f, lane, seed, repair=False, expect_overflow=False, first=0, auto=False):
     def write(addr, value):
         print(f"0 {addr:x} {value:x}", file=f)
 
@@ -47,6 +47,8 @@ def program(f, lane, seed, repair=False, expect_overflow=False, first=0):
                 write(13, edge | j << 14)
                 edge += 1
         ranges.append(begin | edge << 15)
+        if auto:
+            load(15, i, ranges[-1])
     upper = [min(MAX_COUNT, v+(v+9)//10) for v in lane.initial]
     old = {}
 
@@ -101,10 +103,14 @@ def program(f, lane, seed, repair=False, expect_overflow=False, first=0):
         write(12, ranges[0])
         read(1, 4, 2)
         return
-    trace, final = lane.reference(64, seed, deferred=True, on_pause=pause, first=first)
+    trace, final = lane.reference(64, seed, deferred=True, on_pause=None if auto else pause, first=first)
     result = lane.run(seed=seed, trace=True, deferred=True, first=first)
     assert result["trace"] == trace and result["final"] == final
     read(1, 2, 2)
+    if auto:
+        read(20, result["update_barriers"])
+        read(21, sum(n for _, _, n in result["repair_origins"]))
+        read(22, result["updates"])
     write(10, 0)
     read(1, 2, 2)
     read(10, MAX_COUNT)
@@ -125,7 +131,7 @@ def array_program(f, model, active, five):
     jobs = []
     for lane in range(active):
         buf = io.StringIO()
-        program(buf, model, 73, repair=True, first=64*lane)
+        program(buf, model, 73, repair=True, first=64*lane, auto=five == "auto")
         rows = [(int(op), int(addr, 16), int(data, 16))
                 for op, addr, data in (line.split() for line in buf.getvalue().splitlines())]
         start = rows.index((0, 1, 0))
@@ -138,7 +144,7 @@ def array_program(f, model, active, five):
         for op, addr, value in rows:
             print(f"{op} {index*4096+addr:x} {value:x}", file=f)
 
-    image = {None: 0x55B40401, "private": 0x55B50501, "shared": 0x55B50502}[five]
+    image = {None: 0x55B40401, "private": 0x55B50501, "shared": 0x55B50502, "auto": 0x55B60501}[five]
     for i in range(5 if five else 4):
         page(i, [(1, 0, image)])
     page(7, [(1, 0, 0)])
@@ -149,7 +155,7 @@ def array_program(f, model, active, five):
     page(15, jobs[0][1])
     mask = (1 << active)-1
     packed = sum(1 << ((6 if five else 8)*i) for i in range(active))
-    page(15, [(0, 1, mask), (1, 1, packed)])
+    page(15, [(0, 1, mask | (256 if five == "auto" else 0)), (1, 1, packed)])
     for i, (_, _, checks) in enumerate(jobs):
         page(i, checks)
     page(15, [(1, 1, 2*packed)])
@@ -158,7 +164,7 @@ def array_program(f, model, active, five):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--array", action="store_true")
-    ap.add_argument("--five", choices=("private", "shared"))
+    ap.add_argument("--five", choices=("private", "shared", "auto"))
     args = ap.parse_args()
     array = args.array or bool(args.five)
     build = HERE / (f"build/w7_five_{args.five}" if args.five else
@@ -197,7 +203,7 @@ def vectors(f, array, five):
 
 
 def simulate(build, array, five):
-    rtl = ["ssa_common", "lane_b_counts", "lane_b_rate", "lane_b_select", "lane_b"]
+    rtl = ["ssa_common", "lane_b_counts", "lane_b_rate", "lane_b_select", "lane_b_service", "lane_b"]
     if array:
         rtl.append("lane_b_array")
     defs = ["-d", "W7_ARRAY"] if array else []
@@ -205,6 +211,8 @@ def simulate(build, array, five):
         defs += ["-d", "W7_FIVE"]
         if five == "shared":
             defs += ["-d", "W7_SHARED"]
+        if five == "auto":
+            defs += ["-d", "W7_AUTO"]
     run([tool("xvlog"), "-sv", *defs,
          "lane_model_pkg.sv", *(str(HERE / f"rtl/{s}.sv") for s in rtl),
          str(HERE / "tb/tb_lane_b.sv")], build)

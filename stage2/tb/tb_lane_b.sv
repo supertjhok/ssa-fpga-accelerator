@@ -8,10 +8,14 @@ module tb_lane_b;
 `ifdef W7_ARRAY
     logic [15:0] bus_addr;
 `ifdef W7_FIVE
+`ifdef W7_AUTO
+    lane_b_array #(.L(5), .SHARE_TABLES(1), .IMAGE_ID(32'h55B60501)) dut (.*);
+`else
 `ifdef W7_SHARED
     lane_b_array #(.L(5), .SHARE_TABLES(1), .IMAGE_ID(32'h55B50502)) dut (.*);
 `else
     lane_b_array #(.L(5), .IMAGE_ID(32'h55B50501)) dut (.*);
+`endif
 `endif
 `else
     lane_b_array dut (.*);

@@ -20,7 +20,8 @@ module lane_b_select #(parameter int DEPTH = 12) (
     output wire ready,
     input wire [63:0] target,
     output wire out_valid,
-    output wire [DEPTH-1:0] reaction
+    output wire [DEPTH-1:0] reaction,
+    output wire [63:0] remainder
 );
     wire [63:0] residual [DEPTH+1];
     wire [DEPTH-1:0] prefix [DEPTH+1];
@@ -43,6 +44,7 @@ module lane_b_select #(parameter int DEPTH = 12) (
         else busy <= {busy[2*DEPTH-2:0], valid && ready};
     assign out_valid = busy[2*DEPTH-1];
     assign reaction = prefix[DEPTH];
+    assign remainder = residual[DEPTH];
 
     for (genvar d=0; d<DEPTH; d++) begin : g_level
         localparam int SIZE = 1 << d;

@@ -1,6 +1,6 @@
 """Plan bounded reaction blocks with MFK, then audit repair traffic on independent C streams.
 
-The mapping is advisory. The BRAM images service a complete network per lane.
+The DDR selector consumes this mapping. The BRAM images service a complete network per lane.
 Counts below model a partitioned implementation with multicast. Use repairs
 for a common count store or populations for replicated reactant counts.
 """
@@ -56,7 +56,7 @@ def predict(model, horizon, sources):
         exits += firings[j]*np.minimum(1., (delta/width[i])**2)
     if not (np.isfinite(exits).all() and np.isfinite(activity).all()):
         raise ValueError("nonfinite MFK pilot")
-    return activity[j], exits, float(activity.sum())
+    return activity, exits
 
 
 def pack(m, capacity, consumers, sources, weights, *, density):
@@ -167,10 +167,11 @@ def plan(model, horizon, capacity, objective="repairs", species_limit=512):
     unit = np.ones(len(sources))
     weights = {"topology": unit}
     try:
-        activity, exits, events = predict(model, horizon, sources)
-        weights.update(mfk_activity=activity, mfk_excursions=exits)
-        pilot = dict(mode="diag", expected_events=events)
+        activity, exits = predict(model, horizon, sources)
+        weights.update(mfk_activity=[activity[j] for j, _, _ in sources], mfk_excursions=exits)
+        pilot = dict(mode="diag", expected_events=float(activity.sum()))
     except (ValueError, FloatingPointError, OverflowError) as exc:
+        activity = np.ones(m)
         pilot = dict(mode="topology", reason=str(exc))
     pilot["wall_s"] = time.perf_counter()-t0
     addresses = [set(rx.reactants) | set(rx.net()) for rx in nw.reactions]
@@ -195,7 +196,14 @@ def plan(model, horizon, capacity, objective="repairs", species_limit=512):
         scores[metric] = costs
         choices[metric] = min(costs, key=costs.get)
     best = choices[objective]
+    # Residency is per reaction, not per outgoing edge. A channel with
+    # multiple changed species contributes its activity exactly once.
+    mass = np.bincount(layouts[best], weights=activity)
+    hot = int(np.argmax(mass))
+    residency = dict(block=hot, weight="expected_firings" if pilot["mode"] == "diag" else "size",
+                     share=float(mass[hot]/mass.sum()) if mass.sum() else 0., weights=mass.tolist())
     return dict(pilot=pilot, capacity=capacity, blocks=len(sizes[best]), objective=objective,
+                residency=residency,
                 species_limit=species_limit, max_species=max(sizes[best]),
                 block_counts={k: len(v) for k, v in sizes.items()},
                 predicted_cost=scores, choices=choices, chosen=best, plan_s=time.perf_counter()-t0), layouts

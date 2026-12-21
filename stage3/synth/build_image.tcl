@@ -13,10 +13,12 @@
 # reaction count (16, 24 or 32), reported by the image over UDP. vxmask (decimal or 0x..): the lanes built
 # as voxel-slot lanes (lane_a + the diffusion unit; docs/voxel_lane.md); GEOM2 bits 31:16 report it.
 
-# Optional sixth argument 1 selects the 10G W7 lane.
+# Sixth argument 1 selects a resident W7 array, 2 the DDR-backed selector.
 # Seventh argument 1 enables pairwise descriptor and dependency sharing on W7 x5.
-set design_b [expr {[lindex $argv 5] eq "1"}]
+# Eighth argument 1 enables autonomous service on the paired five-lane array.
+set design_b [expr {[lindex $argv 5] eq "2" ? 2 : [lindex $argv 5] eq "1"}]
 set share_tables [expr {[lindex $argv 6] eq "1"}]
+set auto_service [expr {[lindex $argv 7] eq "1"}]
 set lanes [lindex $argv 0]
 set bp    [lindex $argv 1]
 if {$bp == ""} { set bp 2 }
@@ -28,7 +30,10 @@ set vxmask [lindex $argv 4]
 if {$vxmask == ""} { set vxmask 0 }
 set vxmask [expr {$vxmask}]
 set nn 16
-if {$design_b} {
+if {$design_b == 2} {
+    if {!$use_net || $lanes != 1 || $vxmask || $mm != 32768 || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2" }
+    set nn 2048
+} elseif {$design_b} {
     if {!$use_net || $lanes ni {1 4 5} || $vxmask || $mm != 4096} { error "W7 requires -tclargs <1,4,5> 2 1 4096 0 1" }
     set nn 512
 }
@@ -36,10 +41,15 @@ if {$design_b} {
 set revision [expr {$vxmask ? 2 : 3}]
 set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$design_b} { set image_id "32'h55B30101" }
+if {$design_b == 2} { set image_id "32'h55B70101" }
 if {$design_b && $lanes == 4} { set image_id "32'h55B40401" }
 if {$share_tables && (!$design_b || $lanes != 5)} { error "Shared tables require W7 with five lanes" }
 if {$design_b && $lanes == 5} {
     set image_id [expr {$share_tables ? "32'h55B50502" : "32'h55B50501"}]
+}
+if {$auto_service} {
+    if {!$share_tables} { error "Autonomous service requires paired W7 tables" }
+    set image_id "32'h55B60501"
 }
 if {$use_net} {
     foreach v {SSA_VETH SSA_FDFD_ZC706} {
@@ -123,8 +133,9 @@ if {[info exists ::env(SSA_BD_ONLY)]} { puts "BD_ONLY done"; exit }
 
 # ---- RTL ------------------------------------------------------------------------------------------
 read_verilog -sv lane_model_pkg.sv
+if {$design_b == 2} { read_verilog -sv $s2/lane_b_paged.sv }
 if {$design_b} {
-    foreach f {ssa_common.sv lane_b_select.sv lane_b_counts.sv lane_b_rate.sv lane_b.sv lane_b_array.sv} {
+    foreach f {ssa_common.sv lane_b_select.sv lane_b_counts.sv lane_b_rate.sv lane_b_service.sv lane_b.sv lane_b_array.sv} {
         read_verilog -sv $s2/$f
     }
 } else {
@@ -185,14 +196,17 @@ if {[get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]] < 0} {
 report_utilization -file reports/util_impl.txt
 report_utilization -hierarchical -hierarchical_depth 3 -file reports/util_impl_hier.txt
 report_timing_summary -max_paths 20 -file reports/timing_impl.txt
-if {$design_b && $lanes == 5} {
+if {$design_b} {
     report_bus_skew -file reports/bus_skew.txt
     report_route_status -file reports/route_status.txt
 }
 report_timing -max_paths 300 -nworst 1 -unique_pins -file reports/paths_impl.txt
 report_power -file reports/power_impl.txt
 write_checkpoint -force image_routed.dcp
-if {$design_b} {
+if {$design_b == 2} {
+    set paged_select 1
+    source [file join [file dirname [file normalize [info script]]] ../../stage2/check_w7_ram.tcl]
+} elseif {$design_b} {
     source [file join [file dirname [file normalize [info script]]] ../../stage2/check_w7_ram.tcl]
 }
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]

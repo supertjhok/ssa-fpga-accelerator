@@ -1,0 +1,304 @@
+/* Coupled W7 RSSA for large models. PS DDR holds a sparse dependency
+ * index, per-block sum trees, counts and descriptors. The PL stores the
+ * global left sums and one chosen subtree. A miss reuses its residual.
+ * This is the same deferred exact-integer process as stage1/c/lane_b.c. */
+#include <string.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int64_t s64;
+enum { D_N=2048, D_M=32768, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
+       COEFF=3072, MODEL_WORDS=3+BLOCKS+D_N+9*D_M+COEFF,
+       STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128, HEADER=12 };
+typedef struct { u64 a,b; } Stream;
+typedef struct { u32 first, size, base, offset; } Block;
+static u32 model[MODEL_WORDS], received, token;
+static u32 n,m,blocks,mode,slots,scale;
+static u64 end, global[2*BLOCKS], sub[4*D_M+2*LEAVES], masses[D_M];
+static u32 edges[4*D_M], ptr[D_N+1], cursor[D_N], counts[SLOTS][D_N], hi[D_N], lo[D_N];
+static uint8_t owner[D_M], marked[D_N];
+static u32 dirty[4*SLOTS], selections[BLOCKS];
+static Block page[BLOCKS];
+static const u32 *channels;
+static s64 coeff[2][256][3];
+static Stream rng[SLOTS];
+static u64 clock_at[SLOTS];
+static u32 proposals, pauses, scans, repairs, hits, misses, patches;
+
+static inline u64 join(const u32 *p) { return p[0] | ((u64)p[1]<<32); }
+static inline u64 rotate(u64 a, int k) { return (a<<k) | (a>>(64-k)); }
+static inline u64 draw(Stream *s) {
+    u64 a=s->a, b=s->b^a;
+    s->a=rotate(a,24)^b^(b<<16);
+    s->b=rotate(b,37);
+    return rotate(a*5,7)*9;
+}
+static inline u64 mulhi(u64 a,u64 b) {
+    u64 a0=(u32)a, a1=a>>32, b0=(u32)b, b1=b>>32;
+    u64 t=a1*b0+((a0*b0)>>32);
+    return a1*b1+(t>>32)+((a0*b1+(u32)t)>>32);
+}
+static inline s64 poly(u32 which, u64 x, int bits) {
+    const s64 *c=coeff[which][x>>(bits-8)];
+    s64 t=(x>>(bits-32))&0xffffff;
+    s64 mid=c[1]+((c[2]*t+0x800000)>>24);
+    return (c[0]+((mid*t+0x800000)>>24)+8)>>4;
+}
+static inline u64 mantissa(u64 a, int *shift) {
+    int k=40-__builtin_clzll(a);
+    if (k<=0) return a;
+    *shift+=k;
+    return (a+(1ull<<(k-1)))>>k;
+}
+static inline u64 wait_ticks(u64 u,u64 total) {
+    u=(u>>11)+1;
+    if (u == (1ull<<53)) return 0;
+    int z=__builtin_clzll(u)-10, e=__builtin_clzll(total);
+    u64 l=(u64)z*762123384786ull-poly(0,(u<<z)-(1ull<<53),53);
+    if (!l) return 0;
+    u64 r=poly(1,(total<<e)-(1ull<<63),63);
+    if (!r) fail(33,1);
+    int shift=(int)scale-74-(63-e);
+    u64 a=mantissa(l,&shift), b=mantissa(r,&shift), p=a*b;
+    if (shift>=0) return shift>=64 || p>(UINT64_MAX>>shift) ? UINT64_MAX : p<<shift;
+    return shift<=-64 ? 0 : (p+(1ull<<(-shift-1)))>>-shift;
+}
+
+// 24-bit mantissa times at most four 24-bit counts, round half up.
+static u64 rate(u32 j,const u32 *x) {
+    const u32 *r=channels+9*j;
+    int shift=(int8_t)(r[0]>>24);
+    u32 p[6]={r[0]&MAX_COUNT};
+    if (!p[0]) return 0;
+    for (u32 k=1; k<=4 && r[k]!=UINT32_MAX; k++) {
+        u32 v=x[r[k]&65535], dec=r[k]>>16;
+        if (v<=dec) return 0;
+        u64 carry=0;
+        for (u32 w=0; w<4; w++) {
+            carry+=(u64)p[w]*(v-dec);
+            p[w]=(u32)carry;
+            carry>>=32;
+        }
+    }
+    u64 a=join(p);
+    if (shift>=0) {
+        if (p[2] || p[3] || a>(UINT64_MAX>>shift)) fail(34,j);
+        return a<<shift;
+    }
+    u32 s=-shift, b=s/32, t=s%32;
+    if (s<64 && (join(p+2)>>s)) fail(34,j);
+    u64 v=join(p+b)>>t;
+    if (t) v|=(u64)p[b+2]<<(64-t);
+    v+=(p[(s-1)/32]>>((s-1)%32))&1;
+    if (!v) fail(34,j);
+    return v;
+}
+static void interval(u32 i,u32 mn,u32 mx) {
+    lo[i]=mn-mn/10;
+    mx+=(mx+9)/10;
+    hi[i]=mx>MAX_COUNT ? MAX_COUNT : mx;
+}
+static inline void write64(u32 reg,u32 index,u64 value) {
+    REG[2]=(u32)value;
+    REG[3]=(u32)(value>>32);
+    REG[reg]=index;
+}
+static void update(u32 j,int live) {
+    u64 next=rate(j,hi), old=masses[j];
+    if (next==old) return;
+    if (next>UINT64_MAX-(global[1]-old)) fail(35,j);
+    masses[j]=next;
+    u32 id=owner[j], local=j-page[id].first;
+    u64 delta=next-old;
+    u64 *tree=sub+page[id].offset;
+    for (u32 k=page[id].base+local; k; k>>=1) tree[k]+=delta;
+    for (u32 k=BLOCKS+id; k; k>>=1) global[k]+=delta;
+    if (live && mode!=SOFTWARE) {
+        write64(6,(id<<12)|local,delta);
+        patches++;
+    }
+}
+
+static inline u32 walk(const u64 *tree,u32 base,u64 *target) {
+    u32 k=1;
+    while (k<base) {
+        k*=2;
+        if (*target>=tree[k]) { *target-=tree[k]; k++; }
+    }
+    return k-base;
+}
+static u32 choose(u64 target) {
+    u32 id,local;
+    if (mode==SOFTWARE) id=walk(global,BLOCKS,&target);
+    else {
+        REG[2]=(u32)target;
+        REG[7]=(u32)(target>>32);
+        u32 result=REG[8];
+        id=(result>>12)&127;
+        if (id>=blocks || ((result>>19)!= (id==mode))) fail(36,result);
+        if (id==mode) {
+            hits++;
+            local=result&4095;
+            goto selected;
+        }
+        u32 a=REG[9];
+        target=a|((u64)REG[10]<<32);
+    }
+    misses++;
+    if (id>=blocks || target>=global[BLOCKS+id]) fail(37,id);
+    local=walk(sub+page[id].offset,page[id].base,&target);
+selected:
+    if (local>=page[id].size || !masses[page[id].first+local]) fail(38,id);
+    selections[id]++;
+    return page[id].first+local;
+}
+
+static void prepare(void) {
+    if (received<3) fail(30,received);
+    n=model[0]; m=model[1]; blocks=model[2];
+    if (!n || n>D_N || !m || m>D_M || !blocks || blocks>BLOCKS ||
+        (mode>=blocks && mode!=NO_PIN && mode!=SOFTWARE) ||
+        received!=3+blocks+COEFF+n+9*m || out_cap<HEADER+blocks+n*slots) fail(30,m);
+    u32 first=0, offset=0;
+    for (u32 b=0; b<blocks; b++) {
+        u32 size=model[3+b], base=(b==mode ? LEAVES : 1);
+        if (!size || size>LEAVES || first+size>m) fail(31,b);
+        while (base<size) base*=2;
+        page[b]=(Block){first,size,base,offset};
+        memset(owner+first,b,size);
+        offset+=2*base;
+        first+=size;
+    }
+    if (first!=m || offset>4*D_M+2*LEAVES) fail(31,first);
+    memcpy(coeff,model+3+blocks,sizeof coeff);
+    // Bound the signed Horner intermediates even for malformed uploads.
+    for (int a=0;a<2;a++) for (int b=0;b<256;b++) for (int k=0;k<3;k++) {
+        s64 limit=1ll<<(k==0 ? 45 : k==1 ? 37 : 28);
+        if (coeff[a][b][k]<0-limit || coeff[a][b][k]>limit) fail(33,b);
+    }
+    const u32 *initial=model+3+blocks+COEFF;
+    channels=initial+n;
+    for (u32 i=0;i<n;i++) {
+        if (initial[i]>MAX_COUNT) fail(32,i);
+        interval(i,initial[i],initial[i]);
+    }
+    for (u32 k=0;k<slots;k++) memcpy(counts[k],initial,4*n);
+    memset(clock_at,0,sizeof clock_at);
+    memset(global,0,sizeof global);
+    memset(sub,0,offset*sizeof(u64));
+    memset(masses,0,m*sizeof(u64));
+    memset(marked,0,n);
+    memset(selections,0,sizeof selections);
+    memset(ptr,0,(n+1)*sizeof(u32));
+    for (u32 j=0;j<m;j++) {
+        const u32 *r=channels+9*j;
+        int shift=(int8_t)(r[0]>>24);
+        if (shift < -120 || shift>63) fail(32,j);
+        for (int k=1;k<=8;k++) {
+            if (r[k]==UINT32_MAX) continue;
+            u32 i=r[k]&65535;
+            if (i>=n || (k!=1 && k!=5 && r[k-1]==UINT32_MAX)) fail(32,j);
+            if (k<=4) {
+                u32 dec=0;
+                for (int h=1;h<k;h++) dec+=((r[h]&65535)==i);
+                if (dec!=(r[k]>>16)) fail(32,j);
+                if (!dec) ptr[i+1]++;
+            } else {
+                int d=(int16_t)(r[k]>>16);
+                if (!d || d< -128 || d>127) fail(32,j);
+            }
+        }
+        update(j,0);
+    }
+    for (u32 i=0;i<n;i++) { ptr[i+1]+=ptr[i]; cursor[i]=ptr[i]; }
+    for (u32 j=0;j<m;j++) for (u32 k=1;k<=4;k++) {
+        u32 f=channels[9*j+k];
+        if (f<n) edges[cursor[f]++]=j;
+    }
+    if (mode!=SOFTWARE) {
+        if (REG[0]!=0x55b70101u) fail(39,0);
+        REG[1]=mode<blocks ? mode|128 : 0;
+        for (u32 k=1;k<BLOCKS;k++) write64(4,k,global[2*k]);
+        if (mode<blocks)
+            for (u32 k=1;k<LEAVES;k++) write64(5,k,sub[page[mode].offset+2*k]);
+    }
+}
+
+static void simulate(void) {
+    u32 live=slots, restart=slots, ndirty=0;
+    proposals=pauses=scans=repairs=hits=misses=patches=0;
+    u64 start=ticks();
+    while (live) for (u32 k=0;k<slots;k++) {
+        if (k==restart) {
+            pauses++;
+            for (u32 d=0;d<ndirty;d++) {
+                u32 i=dirty[d], mn=MAX_COUNT, mx=0;
+                marked[i]=0;
+                for (u32 h=0;h<slots;h++) if (clock_at[h]<end) {
+                    u32 v=counts[h][i];
+                    if (v<mn) mn=v;
+                    if (v>mx) mx=v;
+                }
+                interval(i,mn,mx);
+                scans++;
+                for (u32 e=ptr[i];e<ptr[i+1];e++) { update(edges[e],1); repairs++; }
+            }
+            restart=slots;
+            ndirty=0;
+        }
+        if (clock_at[k]==end) continue;
+        Stream *s=&rng[k];
+        u64 total=global[1], dt=total ? wait_ticks(draw(s),total) : UINT64_MAX;
+        if (dt>=end-clock_at[k]) { clock_at[k]=end; live--; continue; }
+        clock_at[k]+=dt;
+        if (!(++proposals & 4095) && (ticks()-start>120ull*400000000 || !proposals)) fail(40,k);
+        u32 j=choose(mulhi(draw(s),total));
+        u32 *row=counts[k];
+        if (mulhi(draw(s),masses[j])>=rate(j,row)) continue;
+        events++;
+        const u32 *r=channels+9*j;
+        for (u32 a=5;a<=8 && r[a]!=UINT32_MAX;a++) {
+            u32 i=r[a]&65535;
+            u32 v=row[i]+(int16_t)(r[a]>>16);
+            if (v>MAX_COUNT) fail(41,i);
+            row[i]=v;
+            if ((v<lo[i] || v>hi[i]) && !marked[i]) {
+                if (restart==slots) restart=k;
+                dirty[ndirty++]=i;
+                marked[i]=1;
+            }
+        }
+    }
+    drain_ticks=ticks()-start;
+}
+
+// The upload spans multiple mailbox jobs. Sequence the chunks by word
+// offset and require a matching model ticket and exact length at launch.
+static void run_program(const u32 *a,u32 words) {
+    if (nsp || nval || words<4) fail(30,words);
+    if (a[0]==STAGE) {
+        if (!a[2]) { received=0; token=a[1]; }
+        if (a[1]!=token || a[2]!=received || words-3>MODEL_WORDS-received) fail(42,a[2]);
+        memcpy(model+received,a+3,4*(words-3));
+        received+=words-3;
+        records=received;
+        return;
+    }
+    if (a[0]!=RUN || words<8 || a[1]!=token || a[2]!=received) fail(43,words);
+    mode=a[3]; slots=a[4]; scale=a[5]; end=join(a+6);
+    if (!slots || slots>SLOTS || !end || scale>117 || words!=8+4*slots) fail(44,slots);
+    for (u32 k=0;k<slots;k++) {
+        rng[k]=(Stream){join(a+8+4*k),join(a+10+4*k)};
+        if (!(rng[k].a|rng[k].b)) fail(44,k);
+    }
+    u64 before=ticks();
+    prepare();
+    u64 load=ticks()-before;
+    simulate();
+    out[0]=proposals; out[1]=pauses; out[2]=scans; out[3]=repairs;
+    out[4]=hits; out[5]=misses; out[6]=patches; out[7]=mode;
+    out[8]=load; out[9]=load>>32; out[10]=n; out[11]=blocks;
+    memcpy(out+HEADER,selections,blocks*4);
+    nout=HEADER+blocks;
+    for (u32 k=0;k<slots;k++) { memcpy(out+nout,counts[k],4*n); nout+=n; }
+    records=slots;
+}

@@ -196,16 +196,19 @@ def test_array_requires_verified_archive(tmp_path, monkeypatch):
     images.archive(images.W7_ARRAY, images.server(build), 8)
     assert board.eligible(p) is None and board.width == 4
     assert board.image_id == w7.ARRAY_ID
-    for name in (images.W7_FIVE, images.W7_SHARED):
+    for name in (images.W7_FIVE, images.W7_SHARED, images.W7_AUTO):
         build = config.ROOT / "stage3/build" / name
         build.mkdir(parents=True)
         for file in images.FILES:
             (build/file).write_bytes(b"test")
         (build/"image_id.txt").write_text(f"{images.RELEASES[name]:08X}")
-        (build/"ssajob.version").write_text("9")
-        images.archive(name, images.server(build), 9)
+        version = images.W7_SERVERS[name]
+        (build/"ssajob.version").write_text(str(version))
+        images.archive(name, images.server(build), version)
         assert board.eligible(p) is None and board.width == 5
         assert board.image_id == images.RELEASES[name]
+    images.server(w7.image(5, variant=images.W7_AUTO)).write_bytes(b"damaged")
+    assert board.eligible(p) is None and board.image_id == images.RELEASES[images.W7_SHARED]
     images.server(w7.image(5)).write_bytes(b"damaged")
     assert board.eligible(p) is None and board.width == 5 and board.private
     images.server(w7.image(5, True)).write_bytes(b"damaged")
@@ -214,12 +217,15 @@ def test_array_requires_verified_archive(tmp_path, monkeypatch):
     assert board.eligible(p) is None and board.width == 1
 
 
-@pytest.mark.parametrize("width, private", [(4, False), (5, True), (5, False)])
-def test_array_wire_and_pages(monkeypatch, width, private):
+@pytest.mark.parametrize("width, private, variant, arm", [
+    (4, False, None, False), (5, True, None, False), (5, False, None, False),
+    (5, False, images.W7_AUTO, False), (5, False, images.W7_AUTO, True)])
+def test_array_wire_and_pages(monkeypatch, width, private, variant, arm):
     lane = LaneB.compile(problem().network, 1.)
     link = ArrayLink()
     link.width = width
-    name = w7.release(width, private)
+    name = w7.release(width, private, variant)
+    autonomous = variant == images.W7_AUTO and not arm
     link.image_id, link.version = images.RELEASES[name], images.W7_SERVERS[name]
     if width == 5:
         assert not w7.serving(link, 5, not private)
@@ -229,7 +235,7 @@ def test_array_wire_and_pages(monkeypatch, width, private):
     def job(connection, words, **kwargs):
         assert connection is link
         if words[0] != w7.FETCH:
-            assert words[5] == width
+            assert words[5] == width + 256*autonomous
             for i in range(width):
                 single = w7.encode(lane, 99, 128+64*i)
                 assert words[6+256*i:6+256*(i+1)] == single[6:262]
@@ -241,12 +247,12 @@ def test_array_wire_and_pages(monkeypatch, width, private):
         starts.append(i)
         out = [200000, 120, 100, 2, 3, 4, i, 10,
                500, 0, 800000, 0, 100, 0, 40, 0, 120, 0,
-               700000, 0, ticket if i else 37, width, 200, 0]
+               700000, 0, ticket if i else 37, width, 0 if autonomous else 200, 0]
         return net.JobResult(net.ST_DONE, 64, 0, 100, .002, .0025 if i == 0 else .0001,
                              .003, out+[i, 0]*64, None, udp=dict(requests=6, retries=0))
 
     monkeypatch.setattr(net, "run_job", job)
-    opts = dict(width=width, private=private)
+    opts = dict(width=width, private=private, variant=variant, arm_service=arm)
     row, counts = w7.run_array(link, lane, 99, 128, **opts)
     assert starts == list(range(width)) and counts == sum(([i, 0]*64 for i in starts), [])
     assert row["run_s"] == .002 and row["run_events_s"] == 50000*width

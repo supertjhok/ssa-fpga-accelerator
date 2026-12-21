@@ -11,20 +11,25 @@ ARRAY_ID = images.RELEASES[images.W7_ARRAY]
 ARRAY_HEADER = 24
 FETCH = 0x57475047
 BUILDS = {1: images.W7, 4: images.W7_ARRAY, 5: images.W7_SHARED}
-SUPPORTED_IDS = {images.RELEASES[name] for name in (*BUILDS.values(), images.W7_FIVE)}
+SUPPORTED_IDS = {images.RELEASES[name] for name in
+                 (*BUILDS.values(), images.W7_FIVE, images.W7_AUTO, images.W7_DDR)}
 SLOTS = 64
 HEADER = 20
 PL_HZ = 200e6
 
 
-def release(width, private=False):
+def release(width, private=False, variant=None):
+    if variant is not None:
+        if private or (width, variant) not in ((5, images.W7_AUTO), (1, images.W7_DDR)):
+            raise ValueError("incompatible W7 image selection")
+        return variant
     if private and width != 5:
         raise ValueError("only the five-lane image has a private-table comparison build")
     return images.W7_FIVE if private else BUILDS[width]
 
 
-def image(width=1, private=False):
-    name = release(width, private)
+def image(width=1, private=False, variant=None):
+    name = release(width, private, variant)
     path = images.installed(config.ROOT / "stage3/build" / name)
     if (any(not (path / f).is_file() for f in images.FILES)
             or int((path / "image_id.txt").read_text(), 16) != images.RELEASES[name]
@@ -33,11 +38,12 @@ def image(width=1, private=False):
     return path
 
 
-def serving(link, width=1, private=False):
-    name = release(width, private)
+def serving(link, width=1, private=False, variant=None):
+    name = release(width, private, variant)
     info = link.info()
-    return (info["image_id"] == images.RELEASES[name] and info["lanes"] == width and info["M"] == 4096
-            and info["N"] == 512 and net.serving(link)
+    geometry = (32768, 2048) if name == images.W7_DDR else (4096, 512)
+    return (info["image_id"] == images.RELEASES[name] and info["lanes"] == width
+            and (info["M"], info["N"]) == geometry and net.serving(link)
             and link.words(net.A_VERSION, 1) == [images.W7_SERVERS[name]])
 
 
@@ -47,17 +53,17 @@ def idle(link):
     return status != net.ST_RUNNING and done == link.words(net.A_CMD, 2)[1]
 
 
-def activate(link, width=1, private=False, *, validate=None):
+def activate(link, width=1, private=False, *, validate=None, variant=None):
     """Switch once from an idle release, rolling back if startup or validation fails."""
     from .engines import Board, foreign_board_tools
-    if serving(link, width, private):
+    if serving(link, width, private, variant):
         if not idle(link):
             raise net.NetError("W7 board is busy")
         return False
-    target = image(width, private)
+    target = image(width, private, variant)
     old = link.info()["image_id"]
     name = next((n for n, ident in images.RELEASES.items() if ident == old), None)
-    if not name or name == release(width, private):
+    if not name or name == release(width, private, variant):
         raise net.NetError("expected an active SSA release or a matching W7 server")
     previous = images.store() / name
     images.verify(previous)
@@ -68,7 +74,7 @@ def activate(link, width=1, private=False, *, validate=None):
     Board.loaded = None
     try:
         net.bring_up(target, link)
-        if not serving(link, width, private) or not idle(link):
+        if not serving(link, width, private, variant) or not idle(link):
             raise net.NetError("W7 10G server did not start")
         if validate is not None:
             validate(link, width, private)
@@ -132,16 +138,18 @@ def run(link, lane, seed, first=0, *, fpga=True, repair=None):
     return metrics, out[HEADER:]
 
 
-def run_array(link, lane, seed, first=0, groups=None, *, width=4, private=False):
+def run_array(link, lane, seed, first=0, groups=None, *, width=4, private=False,
+              variant=None, arm_service=False):
     """Launch consecutive groups together. Fetch each completed bank exactly once."""
     if groups is None:
         groups = width
     if width not in (4, 5) or not 1 <= groups <= width:
         raise ValueError("W7 groups exceed the array width")
-    if not serving(link, width, private) or not idle(link):
-        version = images.W7_SERVERS[release(width, private)]
+    if not serving(link, width, private, variant) or not idle(link):
+        version = images.W7_SERVERS[release(width, private, variant)]
         raise net.NetError(f"W7 array needs an idle {width}-lane 10G server v{version}")
-    words = _encode(lane, seed, first, groups, groups)
+    autonomous = variant == images.W7_AUTO and not arm_service
+    words = _encode(lane, seed, first, groups | (256 if autonomous else 0), groups)
     pages, counts = [], []
     requests = retries = 0
     job_s = 0.
@@ -163,6 +171,8 @@ def run_array(link, lane, seed, first=0, groups=None, *, width=4, private=False)
         job_s += result.job_s
         load, run_s, drain, scan, repair, elapsed, service = [
             (out[i] | out[i+1] << 32)/net.GT_HZ for i in (8, 10, 12, 14, 16, 18, 22)]
+        if autonomous and service:
+            raise net.NetError("unexpected ARM pause service")
         if (not out[0] or not 0 < elapsed <= run_s or result.drain_s != run_s
                 or (index and run_s != pages[0]["run_s"])):
             raise net.NetError(f"invalid W7 array timing on page {index}")

@@ -534,18 +534,19 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             continue
         lr = learned.get(name, {}).get("rate")
         if name == "board_b":
-            # A full 64-slot group is the smallest job. Never change the
+            # Price whole groups (64 resident slots or 16 DDR slots). Never change the
             # resident image for a pilot. Include cold-start cost even when
             # a previous run supplied the throughput.
             ready = eng.probe(p)
-            width = min(eng.width, max(1, -(-(prefs.n or eng.width*64)//64)))
+            slots = eng.streams(p)
+            width = min(eng.width, max(1, -(-(prefs.n or eng.width*slots)//slots)))
             if lr and lr["image_id"] == eng.image_id and lr.get("width", 1) == width:
                 tps = lr["traj_per_s"]
                 events = lr.get("events_per_traj")
                 source = "log"
-            elif ready:
+            elif ready and not eng.paged:
                 try:
-                    c = eng.run(p, 64*width, 7_000_001)
+                    c = eng.run(p, slots*width, 7_000_001)
                 except RuntimeError as ex:
                     prof["excluded"][name] = str(ex)
                     del prof["eligible"][name]
@@ -566,18 +567,28 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                     speed, overhead = {1: (121.92, .0273), 2: (243.40, .0370),
                                        3: (364.56, .0504), 4: (485.72, .0637)}[width]
                 elif eng.width == 5:
+                    from . import images
                     # Mean accepted rate and median wall minus run per wave.
-                    # study/results/w7_{five,service}_{private,shared}.json
-                    if eng.private:
+                    # w7_auto_{egfr,service} and w7_{five,service}_{private,shared}
+                    if eng.variant == images.W7_AUTO:
+                        speed, overhead = {1: (123.52, .0243), 2: (246.68, .0379), 3: (370.01, .0489),
+                                           4: (493.37, .0583), 5: (616.53, .0982)}[width]
+                    elif eng.private:
                         speed, overhead = {1: (121.89, .0272), 2: (243.32, .0402), 3: (364.79, .0506),
                                            4: (485.96, .0628), 5: (606.91, .0746)}[width]
                     else:
                         speed, overhead = {1: (121.88, .0274), 2: (243.29, .0379), 3: (364.76, .0469),
                                            4: (485.90, .0622), 5: (606.76, .0737)}[width]
-                tps = 64*width / (overhead + 64*width*events/(speed*1e6))
-                source = "W7 estimate including image load"
-            rates[name] = Rate(name, "board", tps, 0. if ready else E.Board.net_program_s,
-                               events, source, min_s=64*width/tps)
+                if eng.paged:
+                    # BCR with a resident subtree. Host planning is paid once.
+                    speed, overhead = .645, .018
+                tps = slots*width / (overhead + slots*width*events/(speed*1e6))
+                source = "W7 estimate"
+            fixed = 0. if ready else E.Board.net_program_s
+            if eng.paged and eng.program is None:
+                fixed += 2.60  # 16-slot BCR model preparation and initial DDR upload
+            rates[name] = Rate(name, "board", tps, fixed,
+                               events, source, min_s=slots*width/tps)
             continue
         if lr and name == "board":
             # the board's per-call costs depend on the path (10G or JTAG) and on whether the image is loaded
@@ -1334,7 +1345,8 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
         elif name == "board_b":
             extra["image_id"] = cs[0].info["image_id"]
             extra["width"] = max(max(c.info["active_lanes"]) for c in cs)
-            extra["service_s"] = sum(c.info["service_s"] for c in cs)
+            if "service_s" in cs[0].info:
+                extra["service_s"] = sum(c.info["service_s"] for c in cs)
         ev = sum(c.work for c in cs) / sum(c.n for c in cs) if name in ("lane_c", "rssa_cpu", "ode_cpu", "ode_gpu", "dm_gpu", "board", "board_b", "ir_ref") \
             else None
         tps = tot_n / busy

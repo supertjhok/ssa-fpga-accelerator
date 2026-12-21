@@ -1,0 +1,439 @@
+{
+  "transport": "10G UDP",
+  "image_id": "55B70101",
+  "server": 11,
+  "pl_hz": 200000000.0,
+  "server_checks": {
+    "129": 0,
+    "128": 0,
+    "0": 523,
+    "1": 406,
+    "2": 22
+  },
+  "model": "BCR",
+  "T": 0.1,
+  "slots": 8,
+  "seed": 73,
+  "compile_s": 3.49393290001899,
+  "species": 1122,
+  "reactions": 24388,
+  "block_sizes": [
+    1365,
+    1051,
+    1680,
+    1667,
+    849,
+    1580,
+    1517,
+    2579,
+    4096,
+    4096,
+    3908
+  ],
+  "plan": {
+    "pilot": {
+      "mode": "diag",
+      "expected_events": 276716.2627179,
+      "wall_s": 2.5276665999554098
+    },
+    "capacity": 4096,
+    "blocks": 11,
+    "objective": "repairs",
+    "residency": {
+      "block": 0,
+      "weight": "expected_firings",
+      "share": 0.9691277792710409,
+      "weights": [
+        268173.4171759795,
+        1.4655341673097798e-15,
+        5.248448222889261e-22,
+        2.285913525407076,
+        6.774957909071869e-15,
+        1.4707983493330184e-23,
+        0.07000942545524956,
+        7.408341119202678e-21,
+        8540.488503175215,
+        0.001115437866321369,
+        3.5570483521660285e-07
+      ]
+    },
+    "species_limit": 512,
+    "max_species": 512,
+    "block_counts": {
+      "input": 19,
+      "first_fit": 13,
+      "topology": 10,
+      "topology_density": 9,
+      "mfk_activity": 11,
+      "mfk_activity_density": 11,
+      "mfk_excursions": 12,
+      "mfk_excursions_density": 11
+    },
+    "predicted_cost": {
+      "repairs": {
+        "input": 39.39570955068091,
+        "first_fit": 33.60960045188435,
+        "topology": 24.104850187458766,
+        "topology_density": 33.7174947239392,
+        "mfk_activity": 14.532516958039563,
+        "mfk_activity_density": 14.284536607829704,
+        "mfk_excursions": 10.23239638417307,
+        "mfk_excursions_density": 4.381974196799545
+      },
+      "populations": {
+        "input": 2503232.076376153,
+        "first_fit": 2486151.119561341,
+        "topology": 1257918.3566768682,
+        "topology_density": 1477303.8591724357,
+        "mfk_activity": 587549.8581550297,
+        "mfk_activity_density": 587549.5999514431,
+        "mfk_excursions": 2066749.794521807,
+        "mfk_excursions_density": 1677221.7470287269
+      }
+    },
+    "choices": {
+      "repairs": "mfk_excursions_density",
+      "populations": "mfk_activity_density"
+    },
+    "chosen": "mfk_excursions_density",
+    "plan_s": 3.0613798999693245
+  },
+  "ticket": 1776134893,
+  "upload": {
+    "words": 223700,
+    "chunks": 5,
+    "retries": 0,
+    "wall_s": 0.0762099998537451
+  },
+  "runs": [
+    {
+      "candidates": 2733276,
+      "barriers": 313,
+      "scans": 322,
+      "updates": 37572,
+      "hits": 0,
+      "misses": 2733276,
+      "patches": 0,
+      "mode": 129,
+      "load_s": 0.009064715,
+      "selections": [
+        2644689,
+        0,
+        0,
+        4616,
+        0,
+        0,
+        312,
+        0,
+        83659,
+        0,
+        0
+      ],
+      "events": 2215779,
+      "run_s": 3.0224585625,
+      "wall_s": 3.035664399852976,
+      "udp": {
+        "requests": 1198,
+        "retries": 0
+      },
+      "run_events_s": 733104.839712753,
+      "wall_events_s": 729915.6652847775,
+      "checked": 8976,
+      "selector": "arm",
+      "with_upload_events_s": 712039.9847143015
+    },
+    {
+      "candidates": 2733276,
+      "barriers": 313,
+      "scans": 322,
+      "updates": 37572,
+      "hits": 0,
+      "misses": 2733276,
+      "patches": 1964,
+      "mode": 128,
+      "load_s": 0.00895371,
+      "selections": [
+        2644689,
+        0,
+        0,
+        4616,
+        0,
+        0,
+        312,
+        0,
+        83659,
+        0,
+        0
+      ],
+      "events": 2215779,
+      "run_s": 4.3437496425,
+      "wall_s": 4.357221800135449,
+      "udp": {
+        "requests": 1680,
+        "retries": 0
+      },
+      "run_events_s": 510107.4376663963,
+      "wall_events_s": 508530.2290397795,
+      "checked": 8976,
+      "selector": "root",
+      "with_upload_events_s": 499788.6738678152
+    },
+    {
+      "candidates": 2733276,
+      "barriers": 313,
+      "scans": 322,
+      "updates": 37572,
+      "hits": 0,
+      "misses": 2733276,
+      "patches": 1964,
+      "mode": 5,
+      "load_s": 0.01047711,
+      "selections": [
+        2644689,
+        0,
+        0,
+        4616,
+        0,
+        0,
+        312,
+        0,
+        83659,
+        0,
+        0
+      ],
+      "events": 2215779,
+      "run_s": 4.3440079525,
+      "wall_s": 4.37575799995102,
+      "udp": {
+        "requests": 1582,
+        "retries": 0
+      },
+      "run_events_s": 510077.10488301644,
+      "wall_events_s": 506376.0381686561,
+      "checked": 8976,
+      "selector": "cold_pin",
+      "with_upload_events_s": 497707.75533363444
+    },
+    {
+      "candidates": 2733276,
+      "barriers": 313,
+      "scans": 322,
+      "updates": 37572,
+      "hits": 2644689,
+      "misses": 88587,
+      "patches": 1964,
+      "mode": 0,
+      "load_s": 0.010507835,
+      "selections": [
+        2644689,
+        0,
+        0,
+        4616,
+        0,
+        0,
+        312,
+        0,
+        83659,
+        0,
+        0
+      ],
+      "events": 2215779,
+      "run_s": 3.43337158,
+      "wall_s": 3.4529750999063253,
+      "udp": {
+        "requests": 1212,
+        "retries": 0
+      },
+      "run_events_s": 645365.3350273261,
+      "wall_events_s": 641701.4128077874,
+      "checked": 8976,
+      "selector": "resident",
+      "with_upload_events_s": 627844.3712546101
+    },
+    {
+      "candidates": 2733276,
+      "barriers": 313,
+      "scans": 322,
+      "updates": 37572,
+      "hits": 2644689,
+      "misses": 88587,
+      "patches": 1964,
+      "mode": 0,
+      "load_s": 0.0105201175,
+      "selections": [
+        2644689,
+        0,
+        0,
+        4616,
+        0,
+        0,
+        312,
+        0,
+        83659,
+        0,
+        0
+      ],
+      "events": 2215779,
+      "run_s": 3.4333432275,
+      "wall_s": 3.4480025998782367,
+      "udp": {
+        "requests": 1238,
+        "retries": 0
+      },
+      "run_events_s": 645370.6644451702,
+      "wall_events_s": 642626.8356289082,
+      "checked": 8976,
+      "selector": "resident",
+      "with_upload_events_s": 628730.2304544599
+    },
+    {
+      "candidates": 2733276,
+      "barriers": 313,
+      "scans": 322,
+      "updates": 37572,
+      "hits": 0,
+      "misses": 2733276,
+      "patches": 1964,
+      "mode": 5,
+      "load_s": 0.010494515,
+      "selections": [
+        2644689,
+        0,
+        0,
+        4616,
+        0,
+        0,
+        312,
+        0,
+        83659,
+        0,
+        0
+      ],
+      "events": 2215779,
+      "run_s": 4.343981145,
+      "wall_s": 4.360175799811259,
+      "udp": {
+        "requests": 1477,
+        "retries": 0
+      },
+      "run_events_s": 510080.25266187015,
+      "wall_events_s": 508185.70207557123,
+      "checked": 8976,
+      "selector": "cold_pin",
+      "with_upload_events_s": 499455.8859527762
+    },
+    {
+      "candidates": 2733276,
+      "barriers": 313,
+      "scans": 322,
+      "updates": 37572,
+      "hits": 0,
+      "misses": 2733276,
+      "patches": 1964,
+      "mode": 128,
+      "load_s": 0.0089579175,
+      "selections": [
+        2644689,
+        0,
+        0,
+        4616,
+        0,
+        0,
+        312,
+        0,
+        83659,
+        0,
+        0
+      ],
+      "events": 2215779,
+      "run_s": 4.34373532,
+      "wall_s": 4.35714489989914,
+      "udp": {
+        "requests": 1497,
+        "retries": 0
+      },
+      "run_events_s": 510109.11963208654,
+      "wall_events_s": 508539.2042048662,
+      "checked": 8976,
+      "selector": "root",
+      "with_upload_events_s": 499797.34311897913
+    },
+    {
+      "candidates": 2733276,
+      "barriers": 313,
+      "scans": 322,
+      "updates": 37572,
+      "hits": 0,
+      "misses": 2733276,
+      "patches": 0,
+      "mode": 129,
+      "load_s": 0.00891341,
+      "selections": [
+        2644689,
+        0,
+        0,
+        4616,
+        0,
+        0,
+        312,
+        0,
+        83659,
+        0,
+        0
+      ],
+      "events": 2215779,
+      "run_s": 3.0223075125,
+      "wall_s": 3.0609131001401693,
+      "udp": {
+        "requests": 1057,
+        "retries": 0
+      },
+      "run_events_s": 733141.4790969257,
+      "wall_events_s": 723894.775025966,
+      "checked": 8976,
+      "selector": "arm",
+      "with_upload_events_s": 706309.2296264365
+    }
+  ],
+  "means": {
+    "arm": {
+      "run_events_s": 733123.1594048394,
+      "wall_events_s": 726905.2201553718,
+      "with_upload_events_s": 709174.607170369,
+      "load_s": 0.008989062499999999,
+      "run_s": 3.0223830375,
+      "wall_s": 3.0482887499965727
+    },
+    "root": {
+      "run_events_s": 510108.27864924143,
+      "wall_events_s": 508534.71662232286,
+      "with_upload_events_s": 499793.00849339715,
+      "load_s": 0.00895581375,
+      "run_s": 4.3437424812500005,
+      "wall_s": 4.357183350017294
+    },
+    "cold_pin": {
+      "run_events_s": 510078.6787724433,
+      "wall_events_s": 507280.8701221137,
+      "with_upload_events_s": 498581.8206432053,
+      "load_s": 0.0104858125,
+      "run_s": 4.3439945487500005,
+      "wall_s": 4.367966899881139
+    },
+    "resident": {
+      "run_events_s": 645367.9997362482,
+      "wall_events_s": 642164.1242183478,
+      "with_upload_events_s": 628287.3008545351,
+      "load_s": 0.010513976250000001,
+      "run_s": 3.43335740375,
+      "wall_s": 3.450488849892281
+    }
+  },
+  "sha256": {
+    "ssa_zc706.bit": "b432cfb44056bee840bd39af17fa3c7e5fd55f2b169022e47de8f96ed2cb8154",
+    "ssa_zc706_ps7_init.tcl": "bec6c7f4aba2189e34c5c2afc35c05adc64e3ece95166fd045723cb0f45ab706",
+    "image_id.txt": "4a1ea6bc615f6a41f96381088d39cb83c30dc7c172ecfcf29fc95ec7deada36c",
+    "ssajob.elf": "81fdfb39b4ef397d63e0f7b7322b6723384c52e9fb36893da2110090335478bb",
+    "ssajob.version": "412a8da13330793d63a3a17bed32c76be361edad27fe0f6a0ceb144d3f0aa50e"
+  }
+}
