@@ -9,7 +9,9 @@ typedef int64_t s64;
 enum { D_N=2048, D_M=32768, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
        COEFF=3072, MODEL_WORDS=3+BLOCKS+D_N+9*D_M+COEFF,
        STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128,
-#ifdef SSA_W7_DDR_HP
+#ifdef SSA_W7_MIG
+       TAG=4, HEADER=22, THERMAL=0x57474433
+#elif defined(SSA_W7_DDR_HP)
        TAG=4, HEADER=18
 #elif defined(SSA_W7_DDR_AUTO)
        TAG=4, HEADER=16
@@ -333,6 +335,15 @@ static void simulate(void) {
 // offset and require a matching model ticket and exact length at launch.
 static void run_program(const u32 *a,u32 words) {
     if (nsp || nval || words<4) fail(30,words);
+#ifdef SSA_W7_MIG
+    if (a[0]==THERMAL) {
+        if (words!=4 || a[1]>1 || a[2] || a[3] || out_cap<2) fail(50,4);
+        out[0]=temperature_status();
+        out[1]=a[1] ? recalibrate(out[0]) : out[0];
+        nout=2;
+        return;
+    }
+#endif
     if (a[0]==STAGE) {
 #ifdef SSA_W7_DDR_AUTO
         reusable=0;
@@ -365,6 +376,11 @@ static void run_program(const u32 *a,u32 words) {
         if (!(rng[k].a|rng[k].b)) fail(44,k);
     }
     u64 before=ticks();
+#ifdef SSA_W7_MIG
+    written_lines=0;
+    u32 initial_temp=temperature_status();
+    if (mode==PROPOSALS && drifted(initial_temp)) recalibrate(initial_temp);
+#endif
 #ifdef SSA_W7_DDR_AUTO
     // Only a completed job on the same upload can leave reusable tables.
     // Invalidate before any path that can fail via longjmp.
@@ -389,6 +405,17 @@ static void run_program(const u32 *a,u32 words) {
     if (mode==PROPOSALS) {
         memcpy(last_pin,pin,sizeof pin);
         reusable=1;
+    }
+#endif
+#ifdef SSA_W7_MIG
+    out[18]=initial_temp;
+    out[19]=temperature_status();
+    out[20]=mode==PROPOSALS ? REG[135] : 0;
+    out[21]=written_lines;
+    if (mode==PROPOSALS && drifted(out[19])) {
+        // Never publish a result outside the calibration envelope.
+        reusable=0;
+        fail(51,out[19]);
     }
 #endif
     out[0]=proposals; out[1]=pauses; out[2]=scans; out[3]=repairs;

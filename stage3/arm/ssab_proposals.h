@@ -54,7 +54,9 @@ static void load_repair_tables(void) {
     restored=0;
     if (!warm) {
         for (u32 i=0;i<n;i++) write64(22,i,ptr[i]|((u64)ptr[i+1]<<18));
+#ifndef SSA_W7_MIG
         for (u32 e=0;e<ptr[n];e++) emit(23,e|(edges[e]<<17));
+#endif
     }
     for (u32 id=0;id<blocks;id++) {
 #ifdef SSA_W7_DDR_HP
@@ -133,10 +135,52 @@ static void publish_setup(u32 words) {
 #endif
 
 static u32 wait_pl(u64 start);
+#ifdef SSA_W7_MIG
+// Tagged, redundant 64-byte DDR lines hold 32 bytes of payload. A reset
+// invalidates the PL copy, while the upload in PS DDR survives.
+static uint16_t edge_ids[4*D_M] __attribute__((aligned(128)));
+static u32 written_lines;
+static u32 temperature_status(void) {
+    u64 start=ticks();
+    while (!(REG[134]&1)) if (ticks()-start>4000000000ull) fail(50,0);
+    return REG[133];
+}
+static int drifted(u32 t) {
+    int diff=(int)(t&4095)-(int)((t>>12)&4095);
+    // XADC 503.975 / 4096 degrees C per code. 25 codes exceed 3 C.
+    return diff>24 || diff< -24;
+}
+static u32 recalibrate(u32 previous) {
+    if (REG[1]&1) fail(50,1);
+    reusable=0;
+    list_slots=0;
+    REG[133]=0x52454341;
+    u64 start=ticks();
+    u32 current;
+    do {
+        if (ticks()-start>4000000000ull) fail(50,2);
+        current=REG[133];
+    } while (!(REG[134]&1) || (current>>24)!=(((previous>>24)+1)&255));
+    if (drifted(current)) fail(50,3);
+    return current;
+}
+static void transfer_lines(const void *source,u32 block,u32 count) {
+    if (!count) return;
+    hp_barrier();
+    REG[131]=(u32)(uintptr_t)source;
+    REG[132]=(block<<16)|count;
+    wait_pl(ticks());
+    written_lines+=count;
+}
+#endif
 static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
+#ifdef SSA_W7_MIG
+    if (REG[0]!=0x55bb0101u || (REG[1]&1)) fail(39,0);
+#else
     if (REG[0]!=0x55ba0101u || (REG[1]&1)) fail(39,0);
+#endif
     used=0;
 #else
     if (REG[0]!=0x55b90101u || (REG[1]&1)) fail(39,0);
@@ -193,6 +237,15 @@ static void load_pl(void) {
     list_size=used;
     publish_setup(used);
     wait_pl(ticks());
+#ifdef SSA_W7_MIG
+    if (!warm) {
+        u32 ne=ptr[n];
+        for (u32 e=0;e<ne;e++) edge_ids[e]=(uint16_t)edges[e];
+        if (ne) Xil_DCacheFlushRange((INTPTR)edge_ids,2*ne);
+        transfer_lines(packed,0,(m+1)/2);
+        transfer_lines(edge_ids,1,(ne+15)/16);
+    }
+#endif
 #endif
 #endif
 }

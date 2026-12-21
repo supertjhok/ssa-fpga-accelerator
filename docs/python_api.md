@@ -58,6 +58,14 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   On [v14](w7_ddr_hp.md), `descriptor_reads` counts 16-byte HP0 descriptor
   reads, `setup_bytes` counts the padded command stream, and `reused_lists`
   counts groups that reused its body. `cold_refreshes` is zero.
+  On [v15](w7_ddr_mig.md), `descriptor_reads` counts PL DDR3 reads.
+  Each group in `dram` includes its temperature samples, reset flag,
+  lines written and dependency-line reads. A post-run temperature
+  rejection triggers one idle reset and replay. `thermal_replay` then
+  includes the rejected sample, discarded wall time and reset details.
+  Use `ddr.temperature(link)`
+  for a live sample or `ddr.temperature(link, recalibrate=True)` to
+  recalibrate an idle v15 server. Its next job repopulates PL memory.
   See [hardware measurements](w7_design_b.md#ddr-proposal-measurements).
 
 ## Models

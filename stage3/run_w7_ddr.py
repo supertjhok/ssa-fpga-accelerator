@@ -71,6 +71,27 @@ def check_server(link, *_, variant=images.W7_DDR):
     return checks
 
 
+def check_recalibration(link):
+    """Reset only MIG and prove the next job restores PL data from the same PS ticket."""
+    variant = images.W7_DDR_MIG
+    p = ddr.compile_model(Model.load(resolve("multisite2")), 1., 64, variant)
+    ddr.upload(link, p)
+    ref = p.lane.run(8, 73, deferred=True)
+    runs = []
+    for step in range(3):
+        if step == 2:
+            reset = ddr.temperature(link, recalibrate=True)
+        row, final = ddr.run(link, p, 73, 8, [])
+        validate(row, final, ref, p.sizes)
+        if not row["edge_reads"] or row["descriptor_reads"] != row["candidates"]:
+            raise RuntimeError("expected both PL memory streams")
+        if step == 2 and (row["warm_tables"] or not row["written_lines"]):
+            raise RuntimeError("failed to restore PL tables after recalibration")
+        runs.append(row)
+    print("PASS PL DDR recalibration and restore over 10G", reset, flush=True)
+    return dict(ticket=p.ticket, reset=reset, runs=runs)
+
+
 def check_capacity(link, variant=images.W7_DDR):
     """All descriptor, edge, root, slot and species addresses in one upload."""
     from bngnet import Network, Reaction
@@ -154,6 +175,7 @@ def main():
     ap.add_argument("--archive", action="store_true")
     ap.add_argument("--check-capacity", action="store_true")
     group = ap.add_mutually_exclusive_group()
+    group.add_argument("--mig", action="store_true", help="v15 PL DDR3")
     group.add_argument("--hp", action="store_true", help="v14 direct DDR over HP0")
     group.add_argument("--auto", action="store_true", help="v13 autonomous DDR repair")
     group.add_argument("--proposals", action="store_true", help="v12 PL proposal and replay engine")
@@ -161,7 +183,8 @@ def main():
     args = ap.parse_args()
     if not 1 <= args.slots <= 16 or args.repeats<1 or (args.archive and not args.load):
         ap.error("expected 1..16 slots, positive repeats and --load with --archive")
-    name = images.W7_DDR_HP if args.hp else images.W7_DDR_AUTO if args.auto else images.W7_DDR_PL if args.proposals else images.W7_DDR
+    name = (images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
+            images.W7_DDR_AUTO if args.auto else images.W7_DDR_PL if args.proposals else images.W7_DDR)
     results = dict(transport="10G UDP", image_id=f"{images.RELEASES[name]:08X}",
                    server=images.W7_SERVERS[name], pl_hz=w7.PL_HZ)
     link = net.Link()
@@ -169,6 +192,8 @@ def main():
         results["bringup_s"] = time.perf_counter()-before if args.load else 0.
         check_start = time.perf_counter()
         results["server_checks"] = check_server(*a, variant=name)
+        if args.mig and args.check_capacity:
+            results["calibration_checks"] = check_recalibration(link)
         if args.check_capacity:
             results["capacity_checks"] = check_capacity(link, name)
         results["startup_checks_s"] = time.perf_counter()-check_start

@@ -13,12 +13,12 @@
 # reaction count (16, 24 or 32), reported by the image over UDP. vxmask (decimal or 0x..): the lanes built
 # as voxel-slot lanes (lane_a + the diffusion unit; docs/voxel_lane.md); GEOM2 bits 31:16 report it.
 
-# Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair, 5 direct HP0 reads.
+# Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair, 5 HP0, 6 PL DDR3.
 # Seventh argument 1 enables pairwise descriptor and dependency sharing on W7 x5.
 # Eighth argument 1 enables autonomous service on the paired five-lane array.
 set design_b [lindex $argv 5]
 if {$design_b eq ""} {set design_b 0}
-if {$design_b ni {0 1 2 3 4 5}} {error "Unknown W7 architecture"}
+if {$design_b ni {0 1 2 3 4 5 6}} {error "Unknown W7 architecture"}
 set share_tables [expr {[lindex $argv 6] eq "1"}]
 set auto_service [expr {[lindex $argv 7] eq "1"}]
 set lanes [lindex $argv 0]
@@ -33,7 +33,7 @@ if {$vxmask == ""} { set vxmask 0 }
 set vxmask [expr {$vxmask}]
 set nn 16
 if {$design_b >= 2} {
-    if {!$use_net || $lanes != 1 || $vxmask || $mm != 32768 || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3, 4 or 5" }
+    if {!$use_net || $lanes != 1 || $vxmask || $mm != 32768 || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3, 4, 5 or 6" }
     set nn 2048
 } elseif {$design_b} {
     if {!$use_net || $lanes ni {1 4 5} || $vxmask || $mm != 4096} { error "W7 requires -tclargs <1,4,5> 2 1 4096 0 1" }
@@ -44,6 +44,7 @@ set revision [expr {$vxmask ? 2 : 3}]
 set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$design_b} { set image_id "32'h55B30101" }
 if {$design_b == 2} { set image_id "32'h55B70101" }
+if {$design_b == 6} { set image_id "32'h55BB0101" }
 if {$design_b == 5} { set image_id "32'h55BA0101" }
 if {$design_b == 4} { set image_id "32'h55B90101" }
 if {$design_b == 3} { set image_id "32'h55B80101" }
@@ -101,7 +102,7 @@ set_property -dict [list CONFIG.PROTOCOL {AXI4} CONFIG.DATA_WIDTH {64} CONFIG.AD
     CONFIG.HAS_REGION {0} CONFIG.HAS_CACHE {1} CONFIG.HAS_PROT {1} CONFIG.HAS_BURST {1} \
     CONFIG.HAS_BRESP {1} CONFIG.HAS_WSTRB {1} CONFIG.MAX_BURST_LENGTH {16} \
     CONFIG.NUM_WRITE_OUTSTANDING {8} CONFIG.NUM_READ_OUTSTANDING {1}] $sd
-if {$design_b == 5} { set_property -dict [list CONFIG.READ_WRITE_MODE READ_WRITE CONFIG.HAS_RRESP 1] $sd }
+if {$design_b >= 5} { set_property -dict [list CONFIG.READ_WRITE_MODE READ_WRITE CONFIG.HAS_RRESP 1] $sd }
 connect_bd_intf_net $sd [get_bd_intf_pins ic2/S00_AXI]
 connect_bd_intf_net [get_bd_intf_pins ic2/M00_AXI] [get_bd_intf_pins ps7/S_AXI_HP0]
 set clk [get_bd_pins ps7/FCLK_CLK0]
@@ -140,7 +141,7 @@ if {[info exists ::env(SSA_BD_ONLY)]} { puts "BD_ONLY done"; exit }
 # ---- RTL ------------------------------------------------------------------------------------------
 read_verilog -sv lane_model_pkg.sv
 if {$design_b == 2} { read_verilog -sv $s2/lane_b_paged.sv }
-if {$design_b == 5} { read_verilog -sv $s2/lane_b_ddr_hp.sv }
+if {$design_b >= 5} { read_verilog -sv $s2/lane_b_ddr_hp.sv }
 if {$design_b >= 4} { read_verilog -sv $s2/lane_b_ddr_repair.sv }
 if {$design_b >= 3} { read_verilog -sv $s2/lane_b_ddr.sv }
 if {$design_b} {
@@ -154,6 +155,13 @@ if {$design_b} {
 }
 foreach f {ssa_axil.sv ssa_zc706_top.sv} { read_verilog -sv $s3/$f }
 if {$use_net} {
+    if {$design_b == 6} {
+        source $fdfd/synth/zc706_mig.tcl
+        create_zc706_mig
+        set_property verilog_define SSA_MIG [current_fileset]
+        read_verilog -sv $fdfd/rtl/zc706_ddr_recal.sv
+        read_verilog -sv $s3/ssa_mig_bridge.sv
+    }
     source $fdfd/synth/zc706_gtx_10g.tcl
     create_zc706_gtx_10g
     foreach f {rtl/i2c_master.v rtl/zc706_si5324_init.v} { read_verilog $fdfd/$f }
@@ -170,6 +178,7 @@ if {$use_net} {
         lib/axis/rtl/axis_async_fifo_adapter.v lib/axis/rtl/axis_adapter.v lib/axis/rtl/sync_reset.v
     } { read_verilog $veth/$f }
     foreach f {ssa_net_mbox.sv ssa_net.sv ssa_zc706_net_top.sv} { read_verilog -sv $s3/$f }
+    if {$design_b != 6} { read_xdc $here/ssa_net_clock.xdc }
     read_xdc $here/ssa_net.xdc
     synth_design -top ssa_zc706_net_top -part xc7z045ffg900-2 -flatten_hierarchy rebuilt -retiming \
         -generic L=$lanes -generic BP=$bp -generic IMAGE_ID=$image_id -generic MM=$mm -generic NN=$nn -generic VXMASK=$vxmask -generic DESIGN_B=$design_b -generic SHARE_TABLES=$share_tables
@@ -177,6 +186,15 @@ if {$use_net} {
         source $veth/$f
     }
     proc mmcm_clk {pat} { get_clocks -of_objects [get_pins -hier -filter "NAME =~ $pat"] }
+    if {$design_b == 6} {
+        # The MIG XDC owns the LVDS input. Bank 34 shares the DCI
+        # reference on bank 33, as in FDFD_PE_ZC706.
+        set_property DCI_CASCADE {34} [get_iobanks 33]
+        set ui [get_clocks -of_objects [get_pins u_mig/ui_clk]]
+        create_clock -period 10.000 -name cfgmclk [get_pins -hierarchical -filter {NAME =~ *u_ddr_recal/u_startup/CFGMCLK}]
+        set_clock_groups -asynchronous -group [get_clocks cfgmclk] -group $ui -group [get_clocks clk_fpga_0]
+        set_property CLOCK_DEDICATED_ROUTE FALSE [get_pins u_net/u_sys_mmcm/CLKIN1]
+    }
     set_clock_groups -asynchronous \
         -group [get_clocks clk_fpga_0] \
         -group [mmcm_clk */u_sys_mmcm/CLKOUT0] \
@@ -193,14 +211,14 @@ if {!$design_b} {
 }
 report_utilization -file reports/util_synth.txt
 opt_design
-if {$design_b == 5} {
+if {$design_b >= 5} {
     write_checkpoint -force hp_opt.dcp
     # Leave margin for routed BRAM paths during placement only.
     set_clock_uncertainty -setup 0.150 [get_clocks clk_fpga_0]
 }
 place_design
 phys_opt_design
-if {$design_b == 5} { set_clock_uncertainty -setup 0.000 [get_clocks clk_fpga_0] }
+if {$design_b >= 5} { set_clock_uncertainty -setup 0.000 [get_clocks clk_fpga_0] }
 route_design
 # a routed design a little short of timing: post-route physical optimisation (images that meet timing
 # skip it, so they build as before)
@@ -223,6 +241,11 @@ if {$design_b >= 2} {
     source [file join [file dirname [file normalize [info script]]] ../../stage2/check_w7_ram.tcl]
 } elseif {$design_b} {
     source [file join [file dirname [file normalize [info script]]] ../../stage2/check_w7_ram.tcl]
+}
+if {$design_b == 6} {
+    set dci [get_property DCI_CASCADE [get_iobanks 33]]
+    puts "ZC706_DCI_CASCADE bank33=$dci"
+    if {$dci ne "34"} { error "Missing bank 34 DCI reference" }
 }
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 set whs [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]

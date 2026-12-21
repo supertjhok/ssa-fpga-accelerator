@@ -2,7 +2,11 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0) (
+    output wire edge_req,
+    output wire [12:0] edge_line,
+    input wire edge_valid,
+    input wire [255:0] edge_data,
     input wire [14:0] hp_lookup,
     input wire clk,rst,init,load,begin_rowset,abort_job,
     input wire [11:0] bus_addr,
@@ -46,7 +50,28 @@ module lane_b_ddr_repair #(parameter bit HP=0) (
     logic [17:0] pos, limit;
     logic [2:0] gap;
     logic [5:0] drain;
-    wire issue = state==LAUNCH && gap==0;
+    // v15 fetches a full line of 16 CSR edges only on a line change.
+    logic [255:0] edge_buffer;
+    logic [12:0] edge_tag;
+    logic edge_pending,edge_cached;
+    assign edge_line = pos[16:4];
+    wire edge_hit = !MIG || (edge_cached && edge_tag==edge_line);
+    assign edge_req = MIG && state==LAUNCH && !edge_hit && !edge_pending;
+    always_ff @(posedge clk) begin
+        if (rst || init || abort_job) begin
+            edge_cached <= 0;
+            edge_pending <= 0;
+        end else if (edge_req) begin
+            edge_pending <= 1;
+            edge_tag <= edge_line;
+            edge_cached <= 0;
+        end else if (edge_pending && edge_valid) begin
+            edge_pending <= 0;
+            edge_cached <= 1;
+            edge_buffer <= edge_data;
+        end
+    end
+    wire issue = state==LAUNCH && gap==0 && edge_hit;
     logic [47:0] fields;
     logic [15:0] pending;
     logic [4:0] clear_idx;
@@ -156,7 +181,7 @@ module lane_b_ddr_repair #(parameter bit HP=0) (
                     pos <= pos+1'b1;
                     gap <= 5;
                     if (pos+1'b1==limit) begin state <= DRAIN; drain <= 48; end
-                end else gap <= gap-1'b1;
+                end else if (gap!=0) gap <= gap-1'b1;
                 DRAIN: if (!drain) state <= FIELD;
                        else drain <= drain-1'b1;
                 RESUME: state <= IDLE;
@@ -170,7 +195,16 @@ module lane_b_ddr_repair #(parameter bit HP=0) (
     logic [14:0] group_edge [4], rx, peek;
     logic [3:0] sel1;
     logic [1:0] sel2;
-    for (genvar b=0;b<16;b++) begin : dep
+    if (MIG) begin : external_edges
+        for (genvar b=0;b<16;b++) begin : unpack
+            logic [14:0] first,held;
+            always_ff @(posedge clk) begin
+                first <= edge_buffer[16*b +: 15];
+                held <= first;
+            end
+            assign bank_edge[b] = held;
+        end
+    end else for (genvar b=0;b<16;b++) begin : dep
         (* ram_style="block" *) logic [14:0] ids [8192];
         logic [14:0] first,held;
         always_ff @(posedge clk) begin
@@ -183,7 +217,7 @@ module lane_b_ddr_repair #(parameter bit HP=0) (
     end
     logic [3:0] sel0;
     always_ff @(posedge clk) begin
-        sel0 <= pos[16:13];
+        sel0 <= MIG ? pos[3:0] : pos[16:13];
         sel1 <= sel0;
         for (int b=0;b<4;b++) group_edge[b] <= bank_edge[4*b+int'(sel1[1:0])];
         sel2 <= sel1[3:2];

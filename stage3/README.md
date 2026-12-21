@@ -283,6 +283,7 @@ to a new computer. A Git clone contains the source and build instructions.
 | [W7 PS DDR and FPGA proposals](../docs/w7_design_b.md#ddr-proposal-engine) | 55B80101 | v12 |
 | [W7 autonomous DDR repair](../docs/w7_ddr_auto.md) | 55B90101 | v13 |
 | [W7 direct DDR reads via HP0](../docs/w7_ddr_hp.md) | 55BA0101 | v14 |
+| [W7 PL DDR3 with temperature monitoring](../docs/w7_ddr_mig.md) | 55BB0101 | v15 |
 
 W7 uses the same 10G mailbox and separate handlers. For v10 use
 `stage3/arm/build_ssab.ps1 -Five auto` and
@@ -295,11 +296,13 @@ For v13 use `stage3/arm/build_ssab.ps1 -Autonomous` and
 `python stage3/run_w7_ddr.py --auto --slots 16 --check-capacity --load --archive`.
 For v14 use `stage3/arm/build_ssab.ps1 -Direct` and
 `python stage3/run_w7_ddr.py --hp --slots 16 --check-capacity --load --archive`.
+For v15 use `stage3/arm/build_ssab.ps1 -Mig` and
+`python stage3/run_w7_ddr.py --mig --slots 16 --check-capacity --load --archive`.
 The supervisor checks each saved bundle's hashes, image ID, geometry
 and server version. The five-lane image runs groups of 64 streams.
 The DDR images take groups of 16 for a larger coupled model. The supervisor
-prefers a verified v14 bundle for direct DDR reads, with v13 as the first
-fallback. Both support autonomous repair, cached models and adaptive residency.
+prefers a verified v15 bundle with v14 and v13 as fallbacks.
+All three support autonomous repair, cached models and adaptive residency.
 Version 12 uses FPGA proposals with
 ARM repairs. Version 11 pins one block and uses ARM proposals.
 Run `ssafpga images` to verify saved releases offline.

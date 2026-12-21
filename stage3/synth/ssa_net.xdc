@@ -1,11 +1,6 @@
 # 10G images (ssa_zc706_net_top): the pins of FDFD_PE's zc706 10G designs
 # (boards/zc706/constraints/zc706_10g_echo.xdc), less the push-button.
 
-# 200 MHz LVDS system clock (bank 34): the network MMCM's input
-set_property -dict {PACKAGE_PIN H9 IOSTANDARD LVDS} [get_ports clk_200mhz_p]
-set_property -dict {PACKAGE_PIN G9 IOSTANDARD LVDS} [get_ports clk_200mhz_n]
-create_clock -period 5.000 -name sysclk_200m [get_ports clk_200mhz_p]
-
 # GPIO LEDs: [0] MMCM, [1] Si5324 programmed, [2] GT ready, [3] 10G link up
 set_property -dict {PACKAGE_PIN Y21 IOSTANDARD LVCMOS25} [get_ports {led[0]}]
 set_property -dict {PACKAGE_PIN G2  IOSTANDARD LVCMOS15} [get_ports {led[1]}]

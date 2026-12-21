@@ -596,7 +596,10 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                 if eng.paged:
                     # 16-slot BCR with resident subtrees. Miss-heavy layouts
                     # can be slower. Learn a model-specific rate after use.
-                    if eng.variant == images.W7_DDR_HP:
+                    if eng.variant == images.W7_DDR_MIG:
+                        # PL DDR3, four-block BCR (w7_mig_15_bcr).
+                        speed, overhead = 22.024, .013 if ready and eng.program is not None else .052
+                    elif eng.variant == images.W7_DDR_HP:
                         # Direct HP0, four-block BCR (w7_hp_14_bcr20).
                         speed, overhead = 22.077, .012 if ready and eng.program is not None else .048
                     elif eng.variant == images.W7_DDR_AUTO:

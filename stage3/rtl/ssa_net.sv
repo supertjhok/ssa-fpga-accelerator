@@ -33,8 +33,14 @@ module ssa_net #(
 );
     // ---- clocks: 200 MHz LVDS -> 125 MHz (I2C, GT DRP) and 156.25 MHz (MAC, UDP, mailbox) ----
     wire clk_200m_ibufg, clkfb, mmcm_locked, clk_125m_raw, clk_156m_raw, clk_125m, clk_156m;
+`ifdef SSA_MIG
+    // MIG owns the LVDS pair. Keep the network and mailbox alive on
+    // PS FCLK0 even when recalibration halts the MIG user clock.
+    assign clk_200m_ibufg = clk;
+`else
     IBUFGDS #(.DIFF_TERM("FALSE"), .IBUF_LOW_PWR("FALSE")) u_sysclk_ibuf (
         .I(clk_200mhz_p), .IB(clk_200mhz_n), .O(clk_200m_ibufg));
+`endif
     MMCME2_BASE #(.BANDWIDTH("OPTIMIZED"), .CLKIN1_PERIOD(5.0), .CLKFBOUT_MULT_F(6.25), .DIVCLK_DIVIDE(1),
                   .CLKOUT0_DIVIDE_F(10.0), .CLKOUT1_DIVIDE(8)) u_sys_mmcm (
         .CLKIN1(clk_200m_ibufg), .CLKFBIN(clkfb), .CLKFBOUT(clkfb), .CLKOUT0(clk_125m_raw),

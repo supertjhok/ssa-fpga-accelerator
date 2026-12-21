@@ -99,10 +99,67 @@ def test_hp_firmware_restore(tmp_path_factory, model):
     assert [v for v,a in repin if a==7] == [0,1]
 
 
+def test_mig_drift_and_restore(tmp_path_factory, model):
+    fw = build(tmp_path_factory, "-DSSA_W7_PROPOSALS", "-DSSA_W7_DDR_AUTO", "-DSSA_W7_DDR_HP", "-DSSA_W7_MIG")
+    p = replace(model, variant=images.W7_DDR_MIG)
+    cmd = p.command(73, 16, [])
+    result = fw(*p.chunks(), *([cmd]*5), [ddr.THERMAL, 1, 0, 0], cmd)
+    result.check_returncode()
+    rows = list(struct.iter_unpack("<22I", result.stdout))
+    assert [r[19] >> 24 for r in rows] == [0,0,1,1,2,3]
+    assert [r[12] for r in rows] == [0,1,0,1,0,0]
+    assert [r[21] for r in rows] == [3,0,3,0,3,3]
+    for reply in rows:
+        row, _ = ddr.decode(p, cmd, list(reply)+[0]*34)
+        assert row["recalibrated"] == (abs(row["thermal_before"]["drift_c"]) > 3)
+    raw = list(rows[2])+[0]*34
+    raw[19] = raw[18]
+    with pytest.raises(net.NetError, match="calibration"):
+        ddr.decode(p, cmd, raw)
+    raw[19] = rows[2][19]
+    raw[12] = 1
+    with pytest.raises(net.NetError, match="restore"):
+        ddr.decode(p, cmd, raw)
+
+
+def test_mig_replay_after_discard(monkeypatch, model):
+    p = replace(model, variant=images.W7_DDR_MIG)
+    cmd = p.command(73, 2, [0], first=16)
+    hot = (2600 << 12) | 2625
+    cool = (1 << 24) | (2625 << 12) | 2625
+    fail = SimpleNamespace(status=net.ST_ERROR, err=(51, hot), wall_s=.3)
+    reset = SimpleNamespace(status=net.ST_DONE, out=[hot, cool], wall_s=.7)
+    raw = [15,0,0,0,10,5,0,ddr.PROPOSALS,0,0,2,2,0,0,5,4,4096,0,
+           cool,cool,0,3,10,5,1,2,3,4]
+    success = SimpleNamespace(status=net.ST_DONE, records=2, events=10, drain_s=.1,
+                              wall_s=.12, udp={}, out=raw)
+    sent = []
+    replies = iter([fail, reset, success, fail, reset, fail,
+                    SimpleNamespace(status=net.ST_ERROR, err=(46,4))])
+    def job(link, words, **kwargs):
+        sent.append(words)
+        return next(replies)
+    monkeypatch.setattr(ddr, "require_idle", lambda *args: None)
+    monkeypatch.setattr(net, "run_job", job)
+    ticks = iter([0., 1.12, 2., 3.])
+    monkeypatch.setattr(ddr, "time", SimpleNamespace(perf_counter=lambda: next(ticks)))
+    row, counts = ddr.run(None, p, 73, 2, [0], first=16)
+    assert counts == [1,2,3,4] and row["recalibrated"]
+    assert row["wall_s"] == 1.12 and row["wall_events_s"] == 10/1.12
+    assert row["thermal_replay"]["discarded_s"] == .3
+    assert sent == [cmd, [ddr.THERMAL,1,0,0], cmd]
+    with pytest.raises(ddr.ThermalDrift):
+        ddr.run(None, p, 73, 2, [0], first=16)
+    assert sent[3:] == sent[:3]
+    with pytest.raises(net.NetError, match="46"):
+        ddr.run(None, p, 73, 2, [0], first=16)
+    assert sent[6:] == [cmd]
+
+
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:2] == (hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:3] == (images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())

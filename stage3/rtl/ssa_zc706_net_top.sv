@@ -16,8 +16,19 @@ module ssa_zc706_net_top #(
     parameter int NN = 16,
     parameter int VXMASK = 0           // lanes built as voxel-slot lanes (stage2/rtl/voxel_lane.sv)
 ) (
+`ifdef SSA_MIG
+    input wire sys_clk_p,sys_clk_n,
+    inout wire [63:0] ddr3_dq,
+    inout wire [7:0] ddr3_dqs_p,ddr3_dqs_n,
+    output wire [13:0] ddr3_addr,
+    output wire [2:0] ddr3_ba,
+    output wire ddr3_ras_n,ddr3_cas_n,ddr3_we_n,ddr3_reset_n,
+    output wire [0:0] ddr3_ck_p,ddr3_ck_n,ddr3_cke,ddr3_cs_n,ddr3_odt,
+    output wire [7:0] ddr3_dm,
+`else
     input  wire        clk_200mhz_p,
     input  wire        clk_200mhz_n,
+`endif
     inout  wire        i2c_scl,
     inout  wire        i2c_sda,
     output wire        si5324_rst_n,
@@ -114,9 +125,46 @@ module ssa_zc706_net_top #(
         .s_rdata(rdata), .s_rresp(rresp), .s_rvalid(rvalid), .s_rready(rready),
         .bus_we, .bus_re, .bus_addr, .bus_wdata, .bus_rdata, .bus_rvalid);
 
+    wire dram_req,dram_wr,dram_ack,dram_bad,dram_ready,recal;
+    wire [14:0] dram_line;
+    wire [255:0] dram_payload,dram_result;
+    wire [31:0] thermal;
+`ifdef SSA_MIG
+    wire ui_clk,ui_rst,calibrated,sys_rst,app_en,app_rdy,app_wdf_wren,app_wdf_rdy;
+    wire [27:0] app_addr;
+    wire [2:0] app_cmd;
+    wire [511:0] app_wdf_data,app_rd_data;
+    wire app_rd_data_valid,app_rd_data_end;
+    wire [11:0] temperature;
+    wire [7:0] recal_count;
+    logic [7:0] stretch;
+    always_ff @(posedge clk)
+        if (rst) stretch <= 0;
+        else if (recal) stretch <= 255;
+        else if (|stretch) stretch <= stretch-1'b1;
+    zc706_ddr_recal u_ddr_recal (.cpu_reset(1'b0),.recal_req(|stretch),.sys_rst,.recal_count);
+    zc706_mig u_mig (
+        .sys_clk_p,.sys_clk_n,.sys_rst,.device_temp(temperature),.ui_clk,
+        .ui_clk_sync_rst(ui_rst),.init_calib_complete(calibrated),
+        .ddr3_dq,.ddr3_dqs_p,.ddr3_dqs_n,.ddr3_addr,.ddr3_ba,.ddr3_ras_n,.ddr3_cas_n,
+        .ddr3_we_n,.ddr3_reset_n,.ddr3_ck_p,.ddr3_ck_n,.ddr3_cke,.ddr3_cs_n,.ddr3_odt,.ddr3_dm,
+        .app_addr,.app_cmd,.app_en,.app_rdy,.app_wdf_data,.app_wdf_wren,
+        .app_wdf_end(app_wdf_wren),.app_wdf_mask(64'd0),.app_wdf_rdy,
+        .app_rd_data,.app_rd_data_valid,.app_rd_data_end,
+        .app_sr_req(1'b0),.app_ref_req(1'b0),.app_zq_req(1'b0),
+        .app_sr_active(),.app_ref_ack(),.app_zq_ack());
+    ssa_mig_bridge u_bridge (.clk,.rst,.ui_clk,.ui_rst,.calibrated,.temperature,.recal_count,
+        .req(dram_req),.wr(dram_wr),.line(dram_line),.payload(dram_payload),.result(dram_result),
+        .ack(dram_ack),.bad(dram_bad),.ready(dram_ready),.thermal,
+        .app_addr,.app_cmd,.app_en,.app_rdy,.app_wdf_data,.app_wdf_wren,.app_wdf_rdy,
+        .app_rd_data,.app_rd_data_valid,.app_rd_data_end);
+`else
+    assign {dram_ack,dram_bad,dram_ready,dram_result,thermal} = '0;
+`endif
     if (DESIGN_B) begin : g_b
         if (DESIGN_B >= 3) begin : g_ddr
-            lane_b_ddr #(.IMAGE_ID(IMAGE_ID), .AUTO(DESIGN_B>=4), .HP(DESIGN_B==5)) u_b (
+            lane_b_ddr #(.IMAGE_ID(IMAGE_ID), .AUTO(DESIGN_B>=4), .HP(DESIGN_B>=5),.MIG(DESIGN_B==6)) u_b (
+                .dram_req,.dram_wr,.dram_line,.dram_payload,.dram_ack,.dram_result,.dram_bad,.dram_ready,.thermal,.recal,
                 .hp_araddr(s_dma_araddr),.hp_arlen(s_dma_arlen),.hp_arvalid(s_dma_arvalid),
                 .hp_arready(s_dma_arready),.hp_rdata(s_dma_rdata),.hp_rvalid(s_dma_rvalid),
                 .hp_rlast(s_dma_rlast),.hp_rready(s_dma_rready),.hp_rresp(s_dma_rresp),.clk, .rst, .bus_we(bus_we && !mb_sel),
@@ -145,7 +193,12 @@ module ssa_zc706_net_top #(
         .m_bresp(d_bresp), .m_bvalid(d_bvalid), .m_bready(d_bready));
 
     ssa_net #(.IMAGE_ID(IMAGE_ID), .L(L), .M(MM), .N(NN)) u_net (
-        .clk_200mhz_p, .clk_200mhz_n, .i2c_scl, .i2c_sda, .si5324_rst_n, .sfp_refclk_p, .sfp_refclk_n,
+`ifdef SSA_MIG
+        .clk_200mhz_p(1'b0),.clk_200mhz_n(1'b0),
+`else
+        .clk_200mhz_p, .clk_200mhz_n,
+`endif
+        .i2c_scl, .i2c_sda, .si5324_rst_n, .sfp_refclk_p, .sfp_refclk_n,
         .sfp_tx_p, .sfp_tx_n, .sfp_rx_p, .sfp_rx_n, .sfp_tx_disable, .led,
         .clk, .mb_we(bus_we && mb_sel), .mb_re(bus_re && mb_sel), .mb_addr(bus_addr[15:0]),
         .mb_wdata(bus_wdata), .mb_rdata, .mb_rvalid);

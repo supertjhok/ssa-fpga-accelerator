@@ -64,7 +64,7 @@ Each phase ends with a check. Effort figures are estimates.
 | **W3b. Rate rules on species** — complete for smooth fixed-volume models on CPU and CUDA | Species driven by a rate rule (an ODE, or a rate that is not constant) integrated beside the stochastic part, on the CPU engines first (the hybrid's continuous machinery), then the GPU; importer stops refusing them. | R5 | W3, W4 | SBML Test Suite cases with species rate rules; closed-form ODE-driven cases against ir_ref. | 1 week, alongside |
 | **W5b. Board tier 1b** — verified on all three revision 3 images for affine sources, count thresholds and count observables, ramps and thresholds verified in XSIM (supervisor_scope §5 tier 1 item 4, tier 2 item 9) | Continuous forcing by thinning (a null channel per lane, bound per window); state events by a threshold comparator per lane that pauses the slot for the ARM (W5's pause/resume); observables evaluated on the ARM at grid records. lane_c and XSIM kept bit-exact. Rebuild the three images. | R4 forcing, R5, R7 observables on the board | W5 | Forcing and state-event cases against hybrid.c's exact mode; bit-exact against lane_c; lane count per image reported. | 1–2 weeks |
 | **W6. Space and approximations off the CPU** — CPU and GPU parts done 2026-12-18; voxel-slot lanes bit-exact on the board 2026-12-19 (4-lane image, 200 MHz), with growth and division, ensembles and the supervisor's route; exit test passed 2026-12-19 (voxel_lane.md §6) | Lattice and transport in the IR (so voxels keep growth, events, rational laws); CPU splitting on the IR; tau-leap and splitting on the GPU (supervisor_scope S4); binomial/Poisson sampler and voxel-slot image on the board (S3). | R6 (IR, GPU, board), R8 off the CPU | W4, W5 | IR lattices match the expanded exact network; GPU and board beat the CPU on the same harness at the same accuracy. | 3–5 weeks |
-| **W7. Larger networks on the board** — [in progress](w7_design_b.md) | Five 200 MHz lanes service exits autonomously. The [v14 DDR image](w7_ddr_hp.md) handles proposals, acceptance, repairs and cold selection in the FPGA. HP0 reads setup commands and cold descriptors from PS DDR. The ARM still stages models and reads final populations. | R9, networks > 32 reactions | W5 | egfr_net class at the predicted rate ± 50 %. | in progress |
+| **W7. Larger networks on the board** — [in progress](w7_design_b.md) | Five 200 MHz lanes service exits autonomously. The [v15 DDR image](w7_ddr_mig.md) handles proposals, acceptance, repairs and cold selection in the FPGA. HP0 loads setup commands from PS DDR. The PL SODIMM supplies descriptors and dependency lists with thermal recalibration. The ARM stages models and reads final populations. | R9, networks > 32 reactions | W5 | egfr_net class at the predicted rate ± 50 %. | in progress |
 | **W8. User interface** | CLI as in model_interface §7; CSV/HDF5 results; SED-ML/OMEX. | usability | W2 | Round trip with COPASI on the test models. | 3–4 days, any time after W2 |
 
 Order: W1 → W2 → W3 together (about two weeks), then W4 and W5 in parallel (W5 is the long pole),
@@ -90,6 +90,14 @@ into the lanes (the measured cost stays in §5 for reference). The showcase exam
 through the supervisor).
 
 ## 5. Log
+
+- 2026-12-21. [PL DDR3 and thermal recovery](w7_ddr_mig.md) passed full
+  capacity, forced recalibration and natural drift on the ZC706 over 10G.
+  v15 freed 63 BRAM tiles and improved all-cold BCR staged throughput by
+  59.9% over v14. Repeated file-to-JSON time fell from 3.333 to 2.259 s.
+  With all active blocks resident it rose from 596 to 606 ms. The next
+  targets are overlapping dependency reads with repair and reducing
+  repeated parsing and cache lookup costs.
 
 - 2026-12-21. [Direct FPGA access to PS DDR](w7_ddr_hp.md) passed the
   ZC706 capacity check at 200 MHz. BCR with one resident block ran 1.72×

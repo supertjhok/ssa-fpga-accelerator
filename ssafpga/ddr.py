@@ -16,10 +16,20 @@ from ssa_model.xoroshiro import stream_states
 STAGE, RUN = 0x57474431, 0x57474432
 NO_PIN, SOFTWARE, PROPOSALS = 128, 129, 130
 HEADER = 12
+THERMAL = 0x57474433
 
 
 class StaleModel(net.NetError):
     """Firmware rejected the model ticket or length before executing a stream."""
+
+
+class ThermalDrift(net.NetError):
+    """The firmware discarded this attempt after a post-run temperature check."""
+
+    def __init__(self, result):
+        self.sample = _temperature(result.err[1])
+        self.wall_s = result.wall_s
+        super().__init__(f"PL DDR calibration drifted by {self.sample['drift_c']:.2f} C during execution")
 
 
 def pair(v):
@@ -146,9 +156,32 @@ def submit(link, words):
     result = net.run_job(link, words, cb=24, batches=1, poll=.002, timeout=135)
     if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] == RUN:
         raise StaleModel("DDR model no longer staged")
+    if result.status == net.ST_ERROR and result.err[0] == 51 and words[0] == RUN:
+        raise ThermalDrift(result)
     if result.status != net.ST_DONE:
         raise net.NetError(f"DDR job failed: {result.err}")
     return result
+
+
+def _temperature(word):
+    code, cal = word & 4095, (word >> 12) & 4095
+    if not code or not cal:
+        raise net.NetError("missing MIG temperature sample")
+    step = 503.975 / 4096
+    return dict(die_c=code*step-273.15, calibrated_c=cal*step-273.15,
+                drift_c=(code-cal)*step, recal_count=word >> 24)
+
+
+def temperature(link, *, recalibrate=False):
+    """Read v15 MIG telemetry or request an idle reset and invalidate the PL copy."""
+    require_idle(link, images.W7_DDR_MIG)
+    reply = submit(link, [THERMAL, int(recalibrate), 0, 0])
+    if len(reply.out)!=2:
+        raise net.NetError("invalid MIG temperature reply")
+    before, after = map(_temperature, reply.out)
+    if recalibrate and (after["recal_count"] != (before["recal_count"]+1)%256 or abs(after["drift_c"])>3):
+        raise net.NetError("MIG calibration did not complete")
+    return dict(before=before, after=after, wall_s=reply.wall_s)
 
 
 def upload(link, program):
@@ -170,7 +203,7 @@ def decode(program, command, out):
     pins = [mode] if mode < count else []
     if mode == PROPOSALS:
         pins = [v-128 for v in command[-1].to_bytes(4, "little") if v]
-    header = {images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16}.get(program.variant, HEADER)
+    header = {images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16}.get(program.variant, HEADER)
     if (len(out) != header+count+n*slots or out[7] != mode or out[10:12] != [n, count]
             or sum(out[header:header+count]) != out[0] or out[4]+out[5] != out[0]
             or out[4] != sum(out[header+b] for b in pins)):
@@ -181,21 +214,49 @@ def decode(program, command, out):
     if header >= 16:
         row.update(warm_tables=bool(out[12]), repair_s=out[13]/w7.PL_HZ,
                    cold_refreshes=out[14], restored=out[15])
-        if program.variant == images.W7_DDR_HP:
+        if program.variant in images.DIRECT_DDR_IMAGES:
             if out[14] != (out[5] if mode == PROPOSALS else 0):
                 raise net.NetError("DDR descriptor read count mismatch")
             if out[16]%128 or (mode == PROPOSALS and not out[16]) or out[17] not in (0, 1):
                 raise net.NetError("invalid HP0 setup counters")
             row.update(cold_refreshes=0, descriptor_reads=out[14], setup_bytes=out[16],
                        reused_list=bool(out[17]))
+    if program.variant == images.W7_DDR_MIG:
+        before, after = map(_temperature, out[18:20])
+        recalibrated = before["recal_count"] != after["recal_count"]
+        if mode == PROPOSALS:
+            if (abs(after["drift_c"]) > 3 or (abs(before["drift_c"]) > 3 and not recalibrated)
+                    or (recalibrated and row["warm_tables"])):
+                raise net.NetError("invalid PL DDR calibration or restore state")
+            if row["warm_tables"] != (out[21] == 0) or out[21] > 24576 or out[20] > row["updates"]:
+                raise net.NetError("invalid PL DDR traffic counters")
+        row.update(memory="PL DDR3", thermal_before=before, thermal_after=after,
+                   recalibrated=recalibrated, edge_reads=out[20], written_lines=out[21])
     return row, out[header+count:]
 
 
 def run(link, program, seed, slots, mode=None, first=0):
     require_idle(link, program.variant)
     cmd = program.command(seed, slots, mode, first)
-    r = submit(link, cmd)
+    recovery = None
+    start = time.perf_counter()
+    try:
+        r = submit(link, cmd)
+    except ThermalDrift as exc:
+        if program.variant != images.W7_DDR_MIG or cmd[3] != PROPOSALS:
+            raise
+        # Only a confirmed discard permits replay. Keep the original ticket,
+        # seeds, stream offset and pin list. A second failure propagates.
+        recovery = dict(rejected_sample=exc.sample, discarded_s=exc.wall_s,
+                        reset=temperature(link, recalibrate=True))
+        require_idle(link, program.variant)
+        r = submit(link, cmd)
     row, final = decode(program, cmd, r.out)
+    if recovery is not None:
+        if row["warm_tables"]:
+            raise net.NetError("PL DDR tables were not restored after thermal replay")
+        row.update(recalibrated=True, thermal_replay=recovery)
+        r.wall_s = time.perf_counter()-start
     if r.records != slots or r.drain_s <= 0 or r.events > row["candidates"]:
         raise net.NetError("invalid DDR slot count or timing")
     row.update(events=r.events, run_s=r.drain_s, wall_s=r.wall_s, udp=r.udp,

@@ -1409,6 +1409,9 @@ class BoardB(Engine):
                      load_s=sum(r.get("load_s",0) for r in rows), repair_s=sum(r.get("repair_s",0) for r in rows),
                      setup_bytes=sum(r.get("setup_bytes",0) for r in rows),
                      reused_lists=sum(r.get("reused_list",0) for r in rows),
+                     dram=[{k: r[k] for k in ("thermal_before", "thermal_after", "edge_reads",
+                                              "written_lines", "recalibrated", "thermal_replay") if k in r}
+                           for r in rows if "thermal_after" in r],
                      descriptor_reads=sum(r.get("descriptor_reads",0) for r in rows),
                      cold_refreshes=sum(r.get("cold_refreshes",0) for r in rows),
                      proposals="fpga" if self.variant in w7.PROPOSAL_IMAGES else "arm",

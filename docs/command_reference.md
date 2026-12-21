@@ -204,6 +204,11 @@ and tables for the same model and T next time.
 
 ### Board (stage 3)
 
+For [v15 PL DRAM](w7_ddr_mig.md) use `--mig` with both W7 DDR scripts.
+`python stage3/w7_temperature.py` reports the XADC reading and calibration
+temperature over 10G. Add `--recalibrate` to reset the idle memory controller.
+The next accelerated run restores its tables from PS DDR.
+
 For the [v14 HP0 server](w7_ddr_hp.md) use `python stage3/run_w7_ddr.py --hp --slots 16 --check-capacity`.
 Pass `--hp` to `stage3/bench_w7_ddr.py` for v14. Use `--pin-count N` to force
 the same number of resident blocks (0 through 4) in direct benchmarks.

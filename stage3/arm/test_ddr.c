@@ -18,6 +18,13 @@ static void hp_barrier(void) {}
 // Emulate only the setup doorbell and an empty run. Capture the actual
 // command stream below for inspection. XSim exercises the AXI reader.
 static uint64_t ticks(void) {
+#ifdef SSA_W7_MIG
+    static uint8_t resets;
+    if (REG[133]==0x52454341) {
+        resets++;
+        REG[133]=((uint32_t)resets<<24)|(2600<<12)|2600;
+    }
+#endif
     if (REG[130]) {
         REG[128]=REG[130]=0;
         REG[1]=2;
@@ -35,12 +42,26 @@ int main(void) {
     _setmode(_fileno(stdout),_O_BINARY);
 #endif
     u32 buf[49152], size;
-#ifdef SSA_W7_DDR_HP
+#ifdef SSA_W7_MIG
+    REG[0]=0x55bb0101u;
+    REG[134]=1;
+    REG[133]=(2600<<12)|2600;
+    unsigned runs=0;
+#elif defined(SSA_W7_DDR_HP)
     REG[0]=0x55ba0101u;
 #endif
     while (fread(&size,4,1,stdin)==1) {
         if (size<4 || size>49152 || fread(buf,4,size,stdin)!=size) return 2;
-#ifdef SSA_W7_DDR_HP
+#ifdef SSA_W7_MIG
+        // Inject +/-24 and +/-25 XADC counts without touching hardware.
+        if (buf[0]==RUN) {
+            static const int drift[]={0,24,25,-24,-25,0};
+            REG[133]=(REG[133]&0xfffff000)|(2600+drift[runs++%6]);
+        }
+        run_program(buf,size);
+        if (buf[0]==RUN) fwrite(out,4,HEADER,stdout);
+        continue;
+#elif defined(SSA_W7_DDR_HP)
         run_program(buf,size);
         if (buf[0]==RUN) {
             fwrite(&flushed,4,1,stdout);

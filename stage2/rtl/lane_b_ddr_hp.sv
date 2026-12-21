@@ -2,7 +2,11 @@
 // setup writes or one 16-byte descriptor. Both are naturally aligned
 // and cannot straddle a 4 KiB AXI boundary. No PS writes during ownership.
 `default_nettype none
-module lane_b_ddr_hp (
+module lane_b_ddr_hp #(parameter bit MIG=0) (
+    output wire copy,
+    output logic [14:0] destination,
+    output logic [255:0] buffer_data,
+    input wire copied,copy_error,
     input wire clk,rst,
     input wire wr,
     input wire [11:0] addr,
@@ -26,14 +30,15 @@ module lane_b_ddr_hp (
     output logic [127:0] descriptor,
     output logic [31:0] reads
 );
-    typedef enum logic [2:0] {IDLE,ADDRESS,RECEIVE,FLUSH,RETURN_RX} phase_t;
+    typedef enum logic [2:0] {IDLE,ADDRESS,RECEIVE,FLUSH,RETURN_RX,WRITE_LINE,WAIT_WRITE} phase_t;
     phase_t phase;
     logic [31:0] base,commands;
     logic [15:0] left;
     logic [3:0] beat;
-    logic setup;
+    logic setup,transfer;
+    assign copy = MIG && phase==WRITE_LINE;
     assign arvalid = phase==ADDRESS;
-    assign arlen = setup ? 8'd15 : 8'd1;
+    assign arlen = MIG && transfer ? 8'd3 : setup ? 8'd15 : 8'd1;
     // With one outstanding burst the sink can always accept a beat.
     // Register the return bus before decoding commands and checking RLAST.
     assign rready = 1'b1;
@@ -54,6 +59,7 @@ module lane_b_ddr_hp (
             phase <= IDLE;
             error <= 0;
             reads <= 0;
+            transfer <= 0;
         end else case (phase)
             IDLE: if (request) begin
                 araddr <= base+{13'd0,rx,4'd0};
@@ -62,7 +68,23 @@ module lane_b_ddr_hp (
             end else if (wr) case (addr)
                 128: base <= value;
                 129: commands <= value;
+                // v15 streams aligned 32-byte descriptor or CSR payloads.
+                // Bit 16 selects edges at line 16384.
+                131: if (MIG) commands <= value;
+                132: if (MIG && !error) begin
+                    if (|commands[4:0] || !value[15:0] ||
+                        value[15:0]>(value[16] ? 8192 : 16384)) error <= 1;
+                    else begin
+                        destination <= {value[16],14'd0};
+                        transfer <= 1;
+                        setup <= 1;
+                        araddr <= commands;
+                        left <= value[15:0];
+                        phase <= ADDRESS;
+                    end
+                end
                 130: begin
+                    transfer <= 0;
                     error <= |base[3:0] || |commands[6:0] || !value || |value[31:16];
                     reads <= 0;
                     left <= value[15:0];
@@ -79,14 +101,16 @@ module lane_b_ddr_hp (
             RECEIVE: if (beat_valid) begin
                 beat <= beat+1'b1;
                 if (|response || last!=(beat==arlen[3:0])) error <= 1;
-                if (setup) begin
+                if (MIG && transfer) buffer_data <= {payload,buffer_data[255:64]};
+                else if (setup) begin
                     cfg_we <= !error && !(|response);
                     cfg_addr <= payload[37:32];
                     cfg_data <= payload[31:0];
                 end else if (beat==0) descriptor[63:0] <= payload;
                 else descriptor[127:64] <= payload;
                 if (last) begin
-                    if (!setup) begin
+                    if (MIG && transfer) phase <= (error || |response || beat!=3) ? FLUSH : WRITE_LINE;
+                    else if (!setup) begin
                         phase <= RETURN_RX;
                         reads <= reads+1;
                     end else if (left==1 || error || |response || beat!=15) phase <= FLUSH;
@@ -95,6 +119,17 @@ module lane_b_ddr_hp (
                         left <= left-1'b1;
                         phase <= ADDRESS;
                     end
+                end
+            end
+            WRITE_LINE: phase <= WAIT_WRITE;
+            WAIT_WRITE: if (copied) begin
+                if (copy_error) error <= 1;
+                if (left==1 || copy_error) phase <= FLUSH;
+                else begin
+                    destination <= destination+1'b1;
+                    left <= left-1'b1;
+                    araddr <= araddr+32;
+                    phase <= ADDRESS;
                 end
             end
             default: phase <= IDLE;

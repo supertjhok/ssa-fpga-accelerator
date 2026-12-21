@@ -198,7 +198,8 @@ and then dependency repair into the fabric on the 10G images.
 The ZC706 has separate [PL and PS DDR banks](https://docs.amd.com/api/khub/documents/m4fPXowvxKd5JZRfe046WQ/content#page=19)
 (UG954, pp. 19–23). The ARM uses PS DDR for W7 today. The existing
 Design A record DMA writes to PS DDR through HP0. [W7 v14](w7_ddr_hp.md)
-uses the read channel for setup and cold descriptors. The PL SODIMM remains available.
+uses the read channel for setup and cold descriptors. [W7 v15](w7_ddr_mig.md)
+copies descriptors and dependency lists from PS DDR to the PL SODIMM.
 
 The local FDFD_PE_ZC706 checkout provides a useful comparison under
 `boards/zc706`. The measurements in `docs/bringup_guide.md`
@@ -865,7 +866,7 @@ verified v10 archive, followed by v9 shared, v9 private, four lanes
 and finally the v7 single lane. A candidate array in a build directory
 alone cannot change supervisor dispatch. A warm array pilot uses the
 requested width up to the image's capacity. Larger models require the
-verified [v14 DDR bundle](w7_ddr_hp.md) with v13, v12 and v11 fallbacks. The supervisor prices the MFK pilot and upload
+verified [v15 DDR bundle](w7_ddr_mig.md) with v14, v13, v12 and v11 fallbacks. The supervisor prices the MFK pilot and upload
 once and skips the on-board timing pilot for that path.
 The supervisor ignores rates from other W7 image IDs and widths.
 Each `board_b` chunk reports its active lane counts and pauses under

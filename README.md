@@ -70,14 +70,15 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_hp.md) | 32,768 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and four resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_mig.md) | 32,768 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and four resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
 pilot estimates activity and helps choose blocks. The FPGA generates proposals and random
-draws, selects reactions and tests acceptance. The [v14 image](docs/w7_ddr_hp.md)
-repairs bounds and resolves misses in the FPGA. It uses the original draw to
-select a reaction and reads its descriptor directly from PS DDR over HP0.
+draws, selects reactions and tests acceptance. The [v15 image](docs/w7_ddr_mig.md)
+reads cold descriptors and dependency lists from the PL DDR3 SODIMM. It
+monitors die temperature and restores the model from PS DDR after recalibration.
+The [v14 image](docs/w7_ddr_hp.md) fetches cold descriptors through HP0.
 The [v13 fallback](docs/w7_ddr_auto.md) uses the ARM for misses.
 Repeated runs reuse compiled models, adjust block
 residency from measured proposals and skip uploads when the board already
@@ -104,6 +105,15 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [BCR](study/results/w7_ddr_pl_bcr16.json) | FPGA proposals, four resident blocks, v12 | 17.414 M/s |
 | [BCR](docs/w7_ddr_auto.md#zc706-measurements) | Autonomous repair, four reused blocks, v13 | 19.107 M/s |
 | [BCR](docs/w7_ddr_hp.md#four-block-follow-up) | Direct HP0 reads, four reused blocks, v14 | **20.839 M/s** |
+| [BCR](docs/w7_ddr_mig.md#zc706-results-over-10g) | PL DDR3, four reused blocks, v15 | 20.677 M/s |
+
+The [matched v14 and v15 tests](docs/w7_ddr_mig.md#zc706-results-over-10g)
+show where PL DDR3 helps. With all 5.47 million descriptors fetched from
+DRAM, staged throughput rose from 1.496 to 2.393 M/s and repeated
+file-to-JSON time fell from **3.333 to 2.259 s**. With the default four
+blocks resident, every proposal hit on chip. Staged throughput fell 0.8%
+and repeated execution took 606 ms versus 596 ms on v14. Moving the
+dependency lists to PL DDR3 freed 63 BRAM tiles.
 
 In the [v13 and v14 comparison](docs/w7_ddr_hp.md#zc706-results-over-10g),
 direct DDR reads reduced repeated BCR file-to-JSON time from 1.160 to

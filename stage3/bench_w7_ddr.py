@@ -114,6 +114,7 @@ def main():
     ap.add_argument("--slots", type=int, default=16)
     ap.add_argument("--repeats", type=int, default=4)
     releases = ap.add_mutually_exclusive_group()
+    releases.add_argument("--mig", action="store_true", help="v15 PL DDR3")
     releases.add_argument("--hp", action="store_true", help="v14 direct DDR over HP0")
     releases.add_argument("--v12", action="store_true")
     ap.add_argument("--supervisor", action="store_true")
@@ -126,7 +127,8 @@ def main():
         ap.error("expected repeats >= 1 and 2..16 slots")
     if args.pin_count is not None:
         args.fixed = True
-    variant = images.W7_DDR_HP if args.hp else images.W7_DDR_PL if args.v12 else images.W7_DDR_AUTO
+    variant = (images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
+               images.W7_DDR_PL if args.v12 else images.W7_DDR_AUTO)
     link = net.Link()
     try:
         ddr.require_idle(link,variant)
