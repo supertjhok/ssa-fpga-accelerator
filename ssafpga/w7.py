@@ -11,8 +11,9 @@ ARRAY_ID = images.RELEASES[images.W7_ARRAY]
 ARRAY_HEADER = 24
 FETCH = 0x57475047
 BUILDS = {1: images.W7, 4: images.W7_ARRAY, 5: images.W7_SHARED}
+DDR_IMAGES = (images.W7_DDR_PL, images.W7_DDR)
 SUPPORTED_IDS = {images.RELEASES[name] for name in
-                 (*BUILDS.values(), images.W7_FIVE, images.W7_AUTO, images.W7_DDR)}
+                 (*BUILDS.values(), images.W7_FIVE, images.W7_AUTO, *DDR_IMAGES)}
 SLOTS = 64
 HEADER = 20
 PL_HZ = 200e6
@@ -20,7 +21,8 @@ PL_HZ = 200e6
 
 def release(width, private=False, variant=None):
     if variant is not None:
-        if private or (width, variant) not in ((5, images.W7_AUTO), (1, images.W7_DDR)):
+        if private or not ((width == 5 and variant == images.W7_AUTO) or
+                           (width == 1 and variant in DDR_IMAGES)):
             raise ValueError("incompatible W7 image selection")
         return variant
     if private and width != 5:
@@ -41,7 +43,7 @@ def image(width=1, private=False, variant=None):
 def serving(link, width=1, private=False, variant=None):
     name = release(width, private, variant)
     info = link.info()
-    geometry = (32768, 2048) if name == images.W7_DDR else (4096, 512)
+    geometry = (32768, 2048) if name in DDR_IMAGES else (4096, 512)
     return (info["image_id"] == images.RELEASES[name] and info["lanes"] == width
             and (info["M"], info["N"]) == geometry and net.serving(link)
             and link.words(net.A_VERSION, 1) == [images.W7_SERVERS[name]])

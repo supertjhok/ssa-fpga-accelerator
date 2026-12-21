@@ -1,7 +1,7 @@
 # Examples
 
 Worked runs, in the order a new model would go through them: inspect, simulate, check the RTL, run
-on the board. The outputs are from real runs on 2026-12-15; timings depend on the machine. Setup is
+on the board. The original runs date to 2026-12-15, with W7 examples added on 2026-12-21; timings depend on the machine. Setup is
 in [user_guide.md §2](user_guide.md#2-setting-up). The exact-answer test models come from
 `python stage0/test_models.py`, which writes them to `third_party/converted/tests/`.
 
@@ -21,15 +21,34 @@ reactions:
    15  MR() -> 0   c = 0.5
 ```
 
-A large network fits no image:
+The larger EGFR network is a candidate for the resident W7 array.
 
 ```
 $ ssafpga info third_party/catalyst_models/egfr_net.net
 egfr_net: 356 species, 3749 reactions (max order 2)
-does not fit any board image (sizes: 16x16, 24x16, 32x16; reactions of order <= 2 only)
+Board geometry candidate w7_array (use supervise for eligibility)
+Features  mass_action
 ...
   ... 3729 more (--all lists every one)
 ```
+
+For a larger coupled model, inspect DDR residency before running on the board.
+Fetch the Catalyst files with `python stage0/fetch_third_party.py`.
+
+```sh
+ssafpga partition third_party/catalyst_models/BCR.net 0.01
+ssafpga supervise third_party/catalyst_models/BCR.net 0.01 --devices board -n 32 --seed 73 --top 2 --json bcr.json
+```
+
+The v12 board reported the following over 10G with the image already loaded.
+
+```text
+W7 over 10G  55B80101  repair on ARM
+DDR proposals on FPGA  resident blocks [0, 3, 4, 5]  812,935 hits  0 misses
+```
+
+The 32 trajectories accepted 657,887 events. A hit counts a proposal served
+from a resident block, including proposals that the acceptance test rejects.
 
 ## 2. An ensemble against an exact answer
 

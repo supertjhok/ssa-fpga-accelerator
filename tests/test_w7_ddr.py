@@ -2,6 +2,7 @@
 import shutil
 import struct
 import subprocess
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -12,20 +13,55 @@ from ssa_model.lane_b import EXE
 from bngnet import Network, Reaction
 
 
-@pytest.fixture(scope="module")
-def firmware(tmp_path_factory):
+def build(tmp_path_factory, *flags):
     env = config.tool_env()
     gcc = shutil.which("gcc", path=env["PATH"])
     if gcc is None:
         pytest.skip("requires GCC")
     binary = tmp_path_factory.mktemp("firmware") / "ddr.exe"
-    subprocess.run([gcc, "-O3", "-std=c11", str(config.ROOT/"stage3/arm/test_ddr.c"),
+    subprocess.run([gcc, "-O3", "-std=c11", *flags, str(config.ROOT/"stage3/arm/test_ddr.c"),
                     "-o", str(binary)], check=True, env=env)
 
     def call(*chunks):
         payload = b"".join(struct.pack(f"<{1+len(c)}I", len(c), *c) for c in chunks)
         return subprocess.run([str(binary)], input=payload, capture_output=True, env=env)
     return call
+
+
+@pytest.fixture(scope="module", params=[(), ("-DSSA_W7_PROPOSALS",)])
+def firmware(tmp_path_factory, request):
+    return build(tmp_path_factory, *request.param)
+
+
+def test_pl_descriptor(tmp_path_factory):
+    firmware = build(tmp_path_factory, "-DSSA_W7_PROPOSALS")
+    nw = Network("wide", list(map(str, range(2048))), [0]*2048,
+                 [Reaction({0: 2, 1025: 2}, {511: 1, 2047: 2}, .125, .125, ".125")], {})
+    p = ddr.compile_model(SimpleNamespace(network=nw), 1., variant=images.W7_DDR_PL)
+    res = firmware(*p.chunks(), p.command(73, 16))
+    res.check_returncode()
+    raw = int.from_bytes(res.stdout, "little")
+    assert [(raw >> (11*i)) & 2047 for i in range(4)] == [0, 511, 1025, 2047]
+    assert [(raw >> (44+8*i)) & 255 for i in range(4)] == [254, 1, 254, 2]
+    assert [(raw >> (76+3*i)) & 7 for i in range(4)] == [0, 0, 2, 2]
+    assert (raw >> 88) & 255 == 0x44
+    assert raw >> 96 == p.words[-9]
+
+
+def test_pl_wire_format(model):
+    p = replace(model, variant=images.W7_DDR_PL)
+    cmd = p.command(73, 16)
+    assert cmd[3] == ddr.PROPOSALS
+    assert cmd[-1] == (128+p.hot) | ((129-p.hot) << 8)
+    assert p.command(73, 16, [])[-1] == 0
+    assert p.command(73, 16, ddr.SOFTWARE) == model.command(73, 16, ddr.SOFTWARE)
+    for pins in ([0,0], [2], [-1], 0):
+        with pytest.raises(ValueError, match="resident"):
+            p.command(73, 16, pins)
+    raw = [15,0,0,0,15,0,0,ddr.PROPOSALS,0,0,2,2,10,5] + [0]*32
+    assert ddr.decode(p, cmd, raw)[0]["pins"] == p.pins
+    with pytest.raises(net.NetError):
+        ddr.decode(p, p.command(73, 16, [0]), raw)
 
 
 @pytest.fixture(scope="module")
@@ -84,6 +120,15 @@ def test_supervisor_reuses_and_recovers_staged_model(model, tmp_path, monkeypatc
     assert "verified" in engine.eligible(p)
     images.archive(images.W7_DDR, images.server(build), 11)
     assert engine.eligible(p) is None and engine.paged and engine.streams(p) == 16
+    candidate = build.with_name(images.W7_DDR_PL)
+    shutil.copytree(build, candidate)
+    (candidate/"image_id.txt").write_text("55B80101")
+    (candidate/"ssajob.version").write_text("12")
+    assert engine.eligible(p) is None and engine.variant == images.W7_DDR
+    images.archive(images.W7_DDR_PL, images.server(candidate), 12)
+    assert engine.eligible(p) is None and engine.variant == images.W7_DDR_PL
+    images.server(w7.image(variant=images.W7_DDR_PL)).write_bytes(b"bad")
+    assert engine.eligible(p) is None and engine.variant == images.W7_DDR
     monkeypatch.setattr(w7, "activate", lambda *a, **kw: False)
     monkeypatch.setattr(ddr, "compile_model", lambda *a: model)
     calls = []

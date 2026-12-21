@@ -7,8 +7,8 @@ import json
 import sys
 from pathlib import Path
 
-from . import config, hw
-from .model import IMAGES, Model
+from . import config, hw, image_inventory, partition
+from .model import Model
 from .simulate import build_c, simulate, trajectories
 
 
@@ -24,17 +24,27 @@ def _load(a) -> Model:
 def cmd_info(a) -> int:
     m = _load(a)
     if a.json:
-        print(json.dumps({**m.info(), "reactions_list": [str(r) for r in m.reactions]}, indent=1))
+        print(json.dumps({**m.info(), "reactions_list": [str(r) for r in m.reactions] if m.plain else None},
+                         indent=1))
         return 0
     i = m.info()
     print(f"{m.name}: {i['species']} species, {i['reactions']} reactions (max order {i['max_order']})")
     if i["lane_size"]:
         M, N = i["lane_size"]
         print(f"lane size {M}x{N}: board image {i['image']} ({i['lanes_per_image']} lanes)")
+    elif i["board_family"]:
+        print(f"Board geometry candidate {i['board_family']} (use supervise for eligibility)")
     else:
-        print("does not fit any board image (sizes: " + ", ".join(f"{m}x{n}" for m, n in IMAGES)
-              + "; reactions of order <= 2 only)")
-    print("initial counts: " + ", ".join(f"{s}={v}" for s, v in m.x0.items()))
+        print("Use supervise to check engine support for these features")
+    print("Features  " + ", ".join(i["features"]))
+    for reason in i["unsupported"]:
+        print("Unsupported  " + reason)
+    counts = list(m.x0.items())
+    limit = len(counts) if a.all else 20
+    print("initial counts: " + ", ".join(f"{s}={v}" for s, v in counts[:limit])
+          + (f" ... {len(counts)-limit} more" if len(counts) > limit else ""))
+    if not m.plain:
+        return 0
     rs = m.reactions
     show = rs if a.all or len(rs) <= 40 else rs[:20]
     print("reactions:")
@@ -106,16 +116,47 @@ def cmd_board(a) -> int:
     return 0 if r else 1
 
 
+def cmd_partition(a) -> int:
+    p = partition(_load(a), a.T, a.capacity)
+    if a.json:
+        print(json.dumps(p, indent=2, allow_nan=False))
+    else:
+        noun = "block" if p["blocks"] == 1 else "blocks"
+        print(f"{p['blocks']} {noun}, layout {p['chosen']}, pilot {p['pilot']['mode']}")
+        print("Resident blocks  " + ", ".join(map(str, p["pins"])))
+        weights = p["residency"]["weights"]
+        if p["pilot"]["mode"] == "diag" and sum(weights):
+            print(f"Predicted firing share  {sum(weights[i] for i in p['pins']) / sum(weights):.2%}")
+        elif "reason" in p["pilot"]:
+            print("Topology fallback  " + p["pilot"]["reason"])
+    return 0
+
+
+def cmd_images(a) -> int:
+    rows = image_inventory()
+    if a.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        for row in rows:
+            print(row["image_id"], row["status"].ljust(8), row["name"], row.get("error", ""))
+    return int(any(row["status"] == "invalid" for row in rows))
+
+
 def cmd_supervise(a) -> int:
     from . import supervise as S
-    devices = tuple(d for d in ("cpu", "gpu", "board") if not getattr(a, f"no_{d}"))
+    devices = tuple(d for d in (a.devices or ("cpu", "gpu", "board")) if not getattr(a, f"no_{d}"))
+    if not devices or len(set(devices)) != len(devices):
+        raise ValueError("select at least one device and list each device once")
+    if a.top <= 0 or a.pilot_s <= 0:
+        raise ValueError("--top and --pilot-s must be positive")
     prefs = S.Preferences(accuracy=a.accuracy, weight=a.weight, order=a.order, n=a.n, precision=a.precision,
                           deadline_s=a.deadline, energy_j=a.energy, energy_basis=a.energy_basis,
-                          devices=devices, threads=a.threads or 20, fallback_exact=not a.no_fallback)
-    r = S.run(_load(a), a.T, prefs, seed=a.seed, plan_only=a.plan_only, force=a.force)
-    if a.plan_only:
-        return 0
-    print(r.report(top=a.top))
+                          devices=devices, threads=a.threads or 20, fallback_exact=not a.no_fallback,
+                          pilot_s=a.pilot_s, outputs=tuple(a.outputs) if a.outputs else None,
+                          check_stages=a.check_stages, check_power=a.check_power)
+    r = S.run(_load(a), a.T, prefs, seed=a.seed, plan_only=a.plan_only, force=a.force, times=a.times)
+    if not a.plan_only:
+        print(r.report(top=a.top))
     if a.json:
         Path(a.json).write_text(json.dumps(r.to_json(), indent=1, default=float))
         print(f"results -> {a.json}")
@@ -123,8 +164,8 @@ def cmd_supervise(a) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="ssafpga", description="Stochastic simulation (Gillespie SSA) "
-                                 "of reaction networks: bit-exact software model, RTL and ZC706 board.")
+    ap = argparse.ArgumentParser(prog="ssafpga", description="Simulate reaction networks on CPU, CUDA GPU "
+                                 "and Zynq FPGA. Use supervise to choose engines and run ensembles.")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
     def model_args(p):
@@ -134,11 +175,22 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--substance-units", choices=("declared", "item", "mole"),
                        help="SBML: substance unit of the amounts")
 
-    p = sub.add_parser("info", help="species, reactions and the board image that fits")
+    p = sub.add_parser("info", help="model features, initial counts and candidate board geometry")
     model_args(p)
-    p.add_argument("--all", action="store_true", help="list every reaction (default: the first 20 of large models)")
+    p.add_argument("--all", action="store_true", help="list every initial count and plain reaction")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_info)
+
+    p = sub.add_parser("images", help="verify saved board bundles offline")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_images)
+
+    p = sub.add_parser("partition", help="plan DDR reaction blocks and MFK residency offline")
+    model_args(p)
+    p.add_argument("T", type=float, help="end time")
+    p.add_argument("--capacity", type=int, default=4096, help="reactions per block (1..4096)")
+    p.add_argument("--json", action="store_true", help="include reaction order, weights and block sizes")
+    p.set_defaults(fn=cmd_partition)
 
     p = sub.add_parser("simulate", help="ensemble with the bit-exact C lane: moments at T, or end states")
     model_args(p)
@@ -213,10 +265,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--deadline", type=float, metavar="S", help="hard limit on the run time")
     p.add_argument("--energy", type=float, metavar="J", help="hard limit on the energy")
     p.add_argument("--energy-basis", choices=("marginal", "gross"), default="marginal")
+    p.add_argument("--devices", nargs="+", choices=("cpu", "gpu", "board"), help="restrict eligible devices")
+    p.add_argument("--times", nargs="+", type=float, help="output times ending at T")
+    p.add_argument("--outputs", nargs="+", help="species or observables to report and validate")
+    p.add_argument("--pilot-s", type=float, default=3., help="pilot time budget in seconds")
+    p.add_argument("--check-stages", type=int, choices=(1, 2), default=1, help="planned validation looks")
+    p.add_argument("--check-power", type=float, help="target pass probability at zero bias (0 to 1 exclusive)")
     for d in ("cpu", "gpu", "board"):
         p.add_argument(f"--no-{d}", action="store_true", help=f"do not use the {d}")
     p.add_argument("--no-fallback", action="store_true", help="keep approximate results whose bias check fails")
-    p.add_argument("--plan-only", action="store_true", help="analyse and plan, run nothing")
+    p.add_argument("--plan-only", action="store_true", help="allow pilots and planning, skip production")
     p.add_argument("--force", default=None, metavar="PLAN",
                    help="run this plan (its label, e.g. 'rssa_cpu + dm_gpu') instead of the best one")
     p.add_argument("--seed", type=int, default=1)
@@ -228,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    except (FileNotFoundError, ValueError, RuntimeError) as e:
+    except (OSError, ValueError, RuntimeError, OverflowError) as e:
         print(f"ssafpga: error: {e}", file=sys.stderr)
         return 2
 

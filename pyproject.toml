@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ssafpga"
 version = "0.1.0"
-description = "Gillespie SSA accelerator on the Xilinx ZC706, with its bit-exact software model"
+description = "Stochastic reaction network simulation on CPUs, CUDA GPUs and Zynq FPGAs"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

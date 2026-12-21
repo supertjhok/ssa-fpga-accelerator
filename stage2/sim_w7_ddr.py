@@ -1,0 +1,122 @@
+"""Compare DDR FPGA execution, including cold replay, to deferred C and Python."""
+from sim import HERE, run, tool
+from gen_model import package
+from bngnet import Network, Reaction
+from ssa_model.lane_a import LaneConfig, CompiledModel
+from ssa_model.lane_b import LaneB
+from ssa_model.xoroshiro import stream_states
+
+
+def descriptor(r):
+    delta = dict(r.changes)
+    addr = sorted(set(delta) | {i for i, _ in r.factors})
+    data = r.mantissa << 96 | (r.shift & 255) << 120
+    for i, a in enumerate(addr):
+        data |= a << (11*i) | (delta.get(a, 0) & 255) << (44+8*i)
+    for i in range(4):
+        field, dec = (addr.index(r.factors[i][0]), r.factors[i][1]) if i < len(r.factors) else (4, 0)
+        data |= field << (76+3*i) | dec << (88+2*i)
+    return data
+
+
+def generate(f, slots, seed):
+    def rx(a, b, c):
+        return Reaction(a, b, c, c, str(c))
+
+    a, b, c, d = 0, 511, 1025, 2047
+    reactions = [rx({a: 2, b: 2}, {c: 1, d: 1}, .05), rx({b: 1}, {a: 1}, .25),
+                 rx({d: 1}, {a: 2}, 1.), rx({a: 1}, {}, .08),
+                 rx({c: 1}, {b: 2}, .75), rx({a: 1, b: 1}, {d: 1}, .003),
+                 rx({a: 1}, {b: 1}, .5), rx({b: 1}, {}, .05), rx({}, {d: 1}, 4.)]
+    # Exercise a sibling pair, a middle level and both ends of the cache.
+    leaves = [0, 4095, 0, 1, 0, 257, 0, 2048, 0]
+    x = [0]*2048
+    x[a], x[b], x[c], x[d] = 6, 8, 3, 2
+    lane = LaneB.compile(Network("ddr", list(map(str, range(len(x)))), x, reactions, {}), 2.)
+    pauses = []
+    def stopped(lo, hi, dirty, t):
+        pauses.append((lo.copy(), hi.copy(), dirty.copy(), t.copy()))
+    trace, final = lane.reference(slots, seed, deferred=True, on_pause=stopped)
+    ref = lane.run(slots, seed, deferred=True)
+    assert final == ref["final"] and len(trace) == ref["candidates"] and len(pauses) == ref["update_barriers"]
+
+    def op(reg, value, code=0):
+        print(f"{code} {reg:x} {value:x}", file=f)
+    def load(reg, index, value, words=2):
+        for i in range(words):
+            op(16+i, (value >> (32*i)) & 0xffffffff)
+        op(reg, index)
+
+    lo = [v-v//10 for v in x]
+    hi = [v+(v+9)//10 for v in x]
+    masses = [r.propensity(hi) for r in lane.channels]
+    load(1, slots | ((lane.ft+lane.frac) << 8), lane.end)
+    for k, (s, t) in enumerate(stream_states(seed, slots)):
+        load(2, k, s | (t << 64), 4)
+        for i in (a,b,c,d):
+            load(3, (k << 11) | i, x[i], 1)
+    for i in (a,b,c,d):
+        load(4, i, lo[i] | (hi[i] << 24))
+    totals = [sum(masses[j:j+2]) for j in range(0,len(masses),2)]
+    for node in range(1,128):
+        half = 64 >> (node.bit_length()-1)
+        start = (node*2*half) - 128
+        load(5, node, sum(totals[start:start+half]))
+    nodes = {}
+    for j, r in enumerate(lane.channels):
+        payload = descriptor(r) | masses[j] << 128
+        bnk = j//2
+        if bnk == 4:
+            for i in range(6):
+                op(i, (payload >> (32*i)) & 0xffffffff, 3)
+            break
+        op(9, bnk << 8 | 128 | bnk)
+        pos = 4096 + leaves[j]
+        while pos > 1:
+            key = (bnk << 12) | (pos >> 1)
+            nodes[key] = nodes.get(key, 0) + (0 if pos & 1 else masses[j])
+            pos >>= 1
+        load(7, bnk << 12 | leaves[j], payload, 6)
+    for key, value in nodes.items():
+        load(6, key, value)
+    load(10, 0, sum(masses))
+    for lo, hi, dirty, t in pauses:
+        done = sum(1 << k for k,v in enumerate(t) if v == lane.end)
+        op(1, done << 16 | next(iter(dirty)) << 4, 2)
+        op(2, sum(1 << k for k in dirty), 1)
+        for i in sorted({i for row in dirty.values() for i in row}):
+            load(4, i, lo[i] | (hi[i] << 24))
+        for j,r in enumerate(lane.channels):
+            v = r.propensity(hi)
+            if v != masses[j]:
+                load(8, (j//2) << 12 | leaves[j], (v << 64) | ((v-masses[j]) % 2**64), 4)
+                masses[j] = v
+        load(10, 0, sum(masses))
+    op(1, ((1 << slots)-1) << 16 | 2, 2)
+    op(3, ref["candidates"], 1)
+    op(4, ref["events"], 1)
+    for j in range(4):
+        op(8+j, sum(ref["selected"][2*j:2*j+2]), 1)
+    for i in (a,b,c,d):
+        op(13, i)
+        for k,row in enumerate(final):
+            op(32+k, row[i], 1)
+    print(slots, "slots", len(trace), "proposals", len(pauses), "pauses")
+
+
+if __name__ == "__main__":
+    build = HERE / "build/w7_ddr_sim"
+    build.mkdir(parents=True, exist_ok=True)
+    model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
+    (build / "lane_model_pkg.sv").write_text(package(model, LaneConfig(count_bits=17), 50., 64, 16, 16))
+    with (build / "program.txt").open("w") as f:
+        for slots in (16, 5, 1):
+            generate(f, slots, 73)
+    rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr"]
+    run([tool("xvlog"), "-sv", "lane_model_pkg.sv", *(str(HERE/f"rtl/{s}.sv") for s in rtl),
+         str(HERE/"tb/tb_lane_b_ddr.sv")], build)
+    run([tool("xelab"), "-O3", "tb_lane_b_ddr", "-s", "ddr"], build)
+    out = run([tool("xsim"), "ddr", "--runall"], build)
+    if "PASS DDR proposal" not in out:
+        raise SystemExit(out[-2000:])
+    print(next(line for line in out.splitlines() if "PASS DDR proposal" in line))

@@ -4,7 +4,12 @@
 set w7_masses [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && NAME =~ *u_b/masses*}]
 set w7_nodes [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && NAME =~ *u_b/sel/*}]
 if {[info exists paged_select] && $paged_select} {
-    if {[llength $w7_nodes] < 12} { error "Missing resident selector RAMs" }
+    if {$paged_select == 4} {
+        set w7_nodes [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && NAME =~ *u_b/*sel/*}]
+        set w7_masses [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && NAME =~ *u_b/*masses*}]
+        if {[llength $w7_masses] < 32} {error "Missing DDR cache mass RAMs"}
+    }
+    if {[llength $w7_nodes] < 12*$paged_select} { error "Missing resident selector RAMs" }
 } elseif {![llength $w7_masses]} { error "No W7 mass RAMs found for port checks" }
 set w7_shared [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && NAME =~ *g_tables*}]
 set w7_slots [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && (NAME =~ *u_b/streams* || NAME =~ *u_b/times*)}]

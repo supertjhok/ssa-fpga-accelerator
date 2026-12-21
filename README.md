@@ -1,15 +1,117 @@
-# SSA FPGA accelerator: stochastic chemical kinetics on the ZC706
+<p align="center"><img src="docs/assets/logo.png" width="116" alt="SSA project logo"></p>
 
-An FPGA accelerator for Gillespie's stochastic simulation algorithm (SSA). It simulates chemical
-reaction networks as ensembles of exact trajectories, on a Xilinx ZC706 board (Zynq XC7Z045). Models
-come in as SBML or BioNetGen `.net` files. The hardware runs the ensemble direct method with one
-reaction event per clock per lane. Every trajectory the board produces is checked bit for bit
-against a software model that consumes the same random-number stream.
+# Heterogeneous simulation of stochastic reaction networks
 
-## Results
+Simulate ensembles of chemical reaction networks on **CPUs, CUDA GPUs and the Zynq ZC706**.
+Load a BioNetGen `.net` or SBML model, choose the outputs and accuracy you need,
+and let the supervisor compare compatible engines. You can also restrict a run to one device.
 
-Board runs at 200 MHz. Power is the FPGA-side (PL) supply rails, read from the board's UCD90120A power
-monitor; it excludes the 12 V input, the ARM side and the DDR.
+[User guide](docs/user_guide.md) · [Python API](docs/python_api.md) · [CLI](docs/command_reference.md) · [Examples](docs/examples.md) · [Work plan](docs/work_plan.md)
+
+## Run a first ensemble
+
+Use Python 3.10 or later and GCC with OpenMP. Run these commands from the checkout.
+Keep the install editable so the package can use the compiler, stage code and studies in place.
+
+```sh
+python -m pip install -e .
+python -m ssafpga build-c
+python -m ssafpga info stage1/tests/models/decay.net
+python -m ssafpga supervise stage1/tests/models/decay.net 1 --devices cpu --threads 2 -n 256 --order 2 --times 0.5 1 --outputs "A()" --seed 73 --json decay.json
+```
+
+This model starts with eight molecules. Each decays independently at unit rate.
+The expected count at time 1 is `8/e ≈ 2.94`. Compare the sample mean with that value
+using the reported standard error. The same experiment in a Python script looks like this.
+
+```python
+from ssafpga import Model, Preferences, run
+
+if __name__ == "__main__":
+    model = Model.load("stage1/tests/models/decay.net")
+    prefs = Preferences(devices=("cpu",), threads=2, n=256, order=2, outputs=("A()",))
+    result = run(model, T=1, prefs=prefs, times=(0.5, 1), seed=73)
+    for t in result.times:
+        point = result.at(t)
+        print(t, point["stats"]["mean"][0], point["se"]["mean"][0])
+```
+
+Omit `--devices cpu` to consider all available devices. Add `--plan-only` to inspect the
+choice before production. Planning can run pilots. Use `ssafpga simulate` for the
+[bit-exact C model](stage1/README.md) of a direct FPGA lane.
+
+## System architecture
+
+![A shared compiler and supervisor route ensembles to CPU, CUDA and ZC706 engines, then combine and validate the results.](docs/assets/system.svg)
+
+The compiler preserves model features in a common intermediate representation (IR).
+The supervisor checks each engine against those features, the requested time grid and
+the available hardware. It estimates time and energy, assigns trajectories and merges
+moments with standard errors. The result records the chosen methods and execution costs.
+
+- **Exact methods** are the default. Options include Gillespie's direct method and rejection
+  SSA. Hardware uses finite-precision arithmetic verified against matching software models.
+- **Approximate methods** such as tau leaping and [spatial splitting](docs/voxel_lane.md)
+  require a positive bias tolerance. The [validation policy](docs/python_api.md#checking-an-approximation)
+  compares selected outputs with exact samples and reports unresolved checks.
+- **Model support** varies by engine. The [compiler](compiler/README.md) and
+  [work plan](docs/work_plan.md) describe growth, events, higher-order reactions,
+  rational laws, [rate rules](docs/w3b_rate_rules.md) and spatial models.
+
+## ZC706 execution over 10G
+
+The supervisor can reuse a running image or load a compatible
+[saved bundle](stage3/README.md#saved-10g-images). JTAG bootstraps a new image.
+Jobs, polling and results travel over the SFP+ Ethernet link. The release store
+sits outside the checkout and pairs each bitstream with its ARM server and startup files.
+
+| Family | Capacity per model | How it runs |
+|---|---|---|
+| [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
+| [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
+| [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
+| [DDR-backed RSSA](docs/w7_design_b.md#ddr-proposal-engine) | 32,768 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and four resident subtrees |
+
+These are geometry limits. The supervisor also checks reaction features, arithmetic,
+memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
+pilot estimates activity and helps choose blocks. The FPGA generates proposals and random
+draws, selects reactions and tests acceptance. On misses the ARM completes the lookup
+in PS DDR using the original draw. It also services deferred bound repairs.
+
+Inspect installed bundles and plan a layout offline. The BCR example requires
+`python stage0/fetch_third_party.py` first.
+
+```sh
+ssafpga images
+ssafpga partition third_party/catalyst_models/BCR.net 0.1
+```
+
+## Measured board performance
+
+Accepted events per second on the physical ZC706 at 200 MHz. Host rates include 10G
+communication with the image already running. The DDR comparison reuses an uploaded model.
+
+| Workload | Configuration | Host rate |
+|---|---|---:|
+| [egfr_net](docs/w7_design_b.md#autonomous-five-lane-service) | Five resident lanes, v10 | 582.9 M/s |
+| [multisite2](docs/w7_design_b.md#autonomous-five-lane-service) | Five resident lanes, v10 | 295.4 M/s |
+| [BCR](study/results/w7_ddr_pl_bcr16.json) | ARM proposals, v12 | 0.734 M/s |
+| [BCR](study/results/w7_ddr_pl_bcr16.json) | FPGA proposals, four resident blocks, v12 | **17.414 M/s** |
+
+BCR has 24,388 reactions and 1,122 species. At T = 0.1 the 16-stream run accepted
+4,428,967 events. FPGA proposals improved staged host throughput **23.74×** on
+the same image. Including upload gives 13.32 M/s. Including compilation, MFK and
+upload for a single launch gives 1.37 M/s. A cold image change took 92.6 s separately.
+See the [measurement protocol and controls](docs/w7_design_b.md#ddr-proposal-measurements)
+for simulation time, cache misses and verification against C.
+
+<details>
+<summary>Earlier direct-lane energy measurements and software baselines</summary>
+
+These 2026-12-16 runs predate W5. The 16×16 build then had ten lanes.
+The board readings cover the FPGA fabric supply rails only. ARM, DDR and
+12 V input losses are excluded. The software figures use CPU package or GPU board
+power, so the energy measurements have different boundaries.
 
 | Image | Workload | Events/s | nJ/event, gross | nJ/event, net of idle |
 |---|---|---:|---:|---:|
@@ -17,135 +119,51 @@ monitor; it excludes the 12 V input, the ARM side and the DDR.
 | 7 lanes, 24×16 | multistate × 7 | 1.40 × 10⁹ | 6.0 | 3.5 |
 | 5 lanes, 32×16 | 32-reaction chain × 5 | 1.00 × 10⁹ | 6.4 | 3.3 |
 
-These were measured on the images before W5 (2026-12-16). Since W5 the lanes also run output grids,
-growth with division and time events, and the 16×16 image holds 9 lanes
-([docs/work_plan.md](docs/work_plan.md) §5); power on the new images is still to be measured.
-
-Every lane runs at its peak of one event per cycle. For comparison, the best software baselines
-measured on a workstation for the Vilar oscillator are listed below
-([stage0/README.md](stage0/README.md)). Software figures are CPU-package or GPU-board energy, so the
-comparison is indicative rather than like for like.
-
 | Baseline | Events/s | nJ/event, gross | nJ/event, net |
 |---|---:|---:|---:|
 | 20-thread CPU, JumpProcesses Direct | 2.5 × 10⁸ | 339 | 142 |
 | GPU ensemble direct method (CUDA, float) | 2.1 × 10⁹ | 50.7 | 25.5 |
 
-Lane sizes are reactions × species. The current design targets small networks of up to
-32 reactions and 16 species; large networks remain faster on the CPU with RSSA-type methods
-([docs/design_space.md](docs/design_space.md)).
+See the [baseline study](stage0/README.md) and [board measurements](stage3/README.md).
 
-## How it works
+</details>
 
-- **Lane** ([stage2/rtl/lane_a.sv](stage2/rtl/lane_a.sv)):
-  - one reaction event per clock, with 64 trajectories interleaved round-robin through a pipeline of
-    about 50 stages;
-  - every propensity is recomputed each event, in fixed point;
-  - the waiting time and reaction choice come from a segmented-polynomial `−ln u` and `1/A`;
-  - the random numbers come from xoroshiro128**, one generator per trajectory.
-- **Configurable sizes:** the reaction network is loaded at run time, into a lane built for up to
-  16, 24 or 32 reactions by 16 species. Formats were chosen by a precision study on the bit-exact model
-  ([stage1/README.md](stage1/README.md)).
-- **Multi-lane top** ([stage2/rtl/ssa_top.sv](stage2/rtl/ssa_top.sv)):
-  - L lanes behind a 32-bit register port;
-  - slot refill, so finished trajectories are replaced with new ones without stopping the lane;
-  - a record DMA ([stage2/rtl/rec_dma.sv](stage2/rtl/rec_dma.sv)) that writes finished trajectories
-    into a ring in the ARM's DDR.
-- **Board** ([stage3/](stage3/README.md)):
-  - ARM core 0 runs the whole run: it loads the model, refills slots and drains or hashes the records;
-  - ARM core 1 logs power;
-  - the PC only loads the program and checks the results.
+## Verification and tools
 
-The supervisor also handles [smooth SBML rate rules](docs/w3b_rate_rules.md)
-with CPU and CUDA solvers. [Revision 3 direct lanes](docs/board_tier1.md#9-revision-3-direct-lanes)
-add affine source rates and count thresholds. The ARM job server can
-evaluate observables before it reduces records to moments.
-The [saved image store](stage3/README.md#saved-10g-images) keeps the runtime
-bundles outside the build tree. [Design B](docs/w7_design_b.md) covers the
-large-network C model and W7 10G images. The supervisor's `board_b` engine
-runs static mass-action models through order four. The [autonomous five-lane
-array](docs/w7_design_b.md#autonomous-five-lane-service) runs up to 320
-trajectories at once. FPGA pause handling raised `multisite2` throughput
-over 10G from 231.3 to 295.4 million accepted events/s in 12 paired tests.
-On `egfr_net` the array reached 616.5 million/s in simulation and
-582.9 million/s over 10G in four paired tests.
+```sh
+python -m pip install -e ".[test]"
+python stage0/test_models.py
+python -m pytest stage1 compiler tests
+```
 
-For larger coupled models the [DDR selector](docs/w7_design_b.md#ddr-backed-selection)
-supports up to 32,768 reactions, 2,048 species and 16 trajectories.
-On BCR the MFK-selected subtree resolved 96.73% of proposals. Pinning
-it raised host throughput from 510k to 643k events/s over 10G. ARM-only
-selection reached 732k/s on the same board.
+The suite covers model import, statistical checks, scheduling and hardware interfaces.
+For hardware development, use [RTL simulations](stage2/README.md) and the
+[board checks](stage3/README.md) to compare records, counters and final populations
+against matching references. Statistical checks cover distributional agreement
+when engines use different random streams.
 
-## Verification
-
-1. **Bit-exact software model** ([stage1/ssa_model](stage1/ssa_model), C copy in
-   [stage1/c/lane_a.c](stage1/c/lane_a.c)). It is validated statistically against exact answers:
-   birth–death and dimerisation moments, and time-dependent exact tests.
-2. **RTL simulation** (xsim): every field of every trajectory must match the C copy.
-3. **Board:** the same check, field by field. Runs too big to read back are checked by a per-lane
-   hash of every record plus per-slot record counts.
-4. **SBML import** is checked against COPASI ([compiler/README.md](compiler/README.md)).
+- The FPGA flows use Vivado and Vitis 2026.1 on Windows. For 10G, connect a host
+  adapter on the board's link-local subnet (`169.254.0.0/16`). Run `ssafpga config`
+  for tool paths and see the [environment settings](docs/command_reference.md#5-environment-variables).
+- CUDA, Julia with JumpProcesses and Catalyst, and a JDK for RSSALib are optional
+  for their respective engines and baselines. Use `pip install -e ".[copasi]"`
+  for the optional COPASI checks.
 
 ## Layout
 
 | Folder | Contents |
 |---|---|
 | [ssafpga/](ssafpga/) | Python API and the `ssafpga` command |
-| [docs/](docs/) | User guide, command reference, API reference, examples; theory digest, literature survey, design-space estimates, model interface, original project plan |
+| [docs/](docs/) | User guide, command reference, API reference, examples, theory digest, literature survey, design-space estimates, model interface, original project plan |
 | [compiler/](compiler/README.md) | SBML import and export, COPASI cross-check |
 | [stage0/](stage0/README.md) | CPU and GPU baselines (Julia JumpProcesses, RSSALib, CUDA) with energy measurement |
 | [stage1/](stage1/README.md) | Bit-exact Python and C model of the lane, precision study, exact tests |
 | [stage2/](stage2/README.md) | RTL (lane, multi-lane top, record DMA), testbenches, simulation and synthesis scripts |
 | [stage3/](stage3/README.md) | ZC706 top, block design, ARM programs, board runner, board results |
 | [refs/](refs/README.md) | Pointers to source documents (no PDFs are committed) |
-| [include/](include/) | `ssa_moments.h`: the merge-ready moment accumulators every engine shares |
+| [include/](include/) | `ssa_moments.h` contains the merge-ready moment accumulators every engine shares |
 | [tests/](tests/) | Tests of the Python API and command |
-
-## Getting started
-
-```
-pip install -e .                                  # the ssafpga package and command
-ssafpga build-c                                   # the bit-exact C model (gcc -O2 -fopenmp)
-python stage0/test_models.py                      # exact-answer test models
-ssafpga info stage0/models/vilar_oscillator.net   # species, reactions, which board image fits
-ssafpga simulate third_party/converted/tests/dimerisation.net 10 -n 20000
-ssafpga check stage1/tests/models/decay.net 5     # RTL lane vs the C model, in xsim (needs Vivado)
-ssafpga supervise stage0/models/vilar_oscillator.net 50 --accuracy 0.05 --weight 0.5
-                                                  # plan and run across board, GPU and CPU (docs/supervisor_scope.md)
-```
-
-or from Python:
-
-```python
-from ssafpga import Model, simulate
-ens = simulate(Model.load("stage0/models/vilar_oscillator.net"), T=50, n=10000)
-print(ens.table())
-```
-
-| Document | |
-|---|---|
-| [docs/user_guide.md](docs/user_guide.md) | Concepts, setup, models (BioNetGen, SBML), simulating, RTL checks, board runs, troubleshooting |
-| [docs/command_reference.md](docs/command_reference.md) | Every command, script and build flow, with options; environment variables |
-| [docs/python_api.md](docs/python_api.md) | The `ssafpga` Python API |
-| [docs/examples.md](docs/examples.md) | Worked runs with their output, from model inspection to the board |
-| [docs/work_plan.md](docs/work_plan.md) | **The work plan**: required model scope, status by layer, phases W1–W8 and their checks |
-| [docs/supervisor_scope.md](docs/supervisor_scope.md) | Scope of a CPU-side supervisor that plans method and engine (FPGA, CPU, GPU) per model and preference, and the FPGA changes the new methods need |
-
-## Requirements
-
-- **Software model:**
-  - Python 3.10 or later with numpy, scipy, sympy and python-libsbml (installed by `pip install -e .`);
-  - gcc with OpenMP;
-  - pytest for the tests: `python -m pytest stage1 compiler tests`.
-- **RTL simulation and images:** AMD Vivado and Vitis 2026.1.
-- **Board:** a ZC706 evaluation board. The stage-3 images are driven over JTAG. The 10G images (`*_net`) take jobs over the board's SFP+ link (10GBASE-R, as FDFD_PE uses it) and return moments; JTAG is used only to load the image ([stage3/README.md](stage3/README.md)). The PC needs a 10G adapter on the board's link-local subnet (169.254.0.0/16).
-- **Baselines** (optional): Julia with JumpProcesses and Catalyst, a CUDA toolkit, and a JDK for
-  RSSALib.
-- **COPASI cross-check** (optional): `pip install python-copasi copasi-basico`.
-
-Tool locations are set by environment variables (`SSA_VIVADO_BIN`, `SSA_VITIS_BIN`,
-`SSA_MINGW_BIN`, `SSA_ARM_WORK`); `ssafpga config` shows the paths in effect. The flows were
-developed on Windows.
+| [study/](study/) | MFK planning, performance experiments and recorded measurements |
 
 ## Third-party inputs
 
@@ -155,4 +173,4 @@ model in `stage0/models` was written from the published parameters (Vilar et al.
 
 ## License
 
-MIT; see [LICENSE](LICENSE).
+[MIT](LICENSE)

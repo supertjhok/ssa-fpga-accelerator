@@ -177,10 +177,21 @@ class Result:
                      f"({self.plan.check_time_s:.3g} s and {self.plan.check_energy_j:.3g} J beyond production)")
         if self.profile.get("outputs"):
             L.append(f"scope limited to {len(self.species)} requested outputs at each time")
+        if not self.n and not self.chunks:
+            L[0] = f"{self.problem}, T = {self.T:g} (plan only)"
+            return "\n".join(L)
         mix = {}
         for c in self.chunks:
             mix[c["engine"]] = mix.get(c["engine"], 0) + c["n"]
         L.append("work: " + ", ".join(f"{k} {v} ({100 * v / max(1, self.n):.0f}%)" for k, v in mix.items()))
+        runs = [c["w7"] for c in self.chunks if c.get("w7")]
+        if runs:
+            first = runs[0]
+            L.append(f"W7 over 10G  {first['image_id']:08X}  repair on {first['repair'].upper()}")
+            if first.get("selector") == "DDR":
+                hits, misses = (sum(r[k] for r in runs) for k in ("hits", "misses"))
+                L.append(f"DDR proposals on {first['proposals'].upper()}  resident blocks {first['pins']}"
+                         f"  {hits:,} hits  {misses:,} misses")
         e = self.energy
         parts = []
         for dev in ("cpu", "gpu"):
@@ -534,6 +545,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             continue
         lr = learned.get(name, {}).get("rate")
         if name == "board_b":
+            from . import images
             # Price whole groups (64 resident slots or 16 DDR slots). Never change the
             # resident image for a pilot. Include cold-start cost even when
             # a previous run supplied the throughput.
@@ -567,7 +579,6 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                     speed, overhead = {1: (121.92, .0273), 2: (243.40, .0370),
                                        3: (364.56, .0504), 4: (485.72, .0637)}[width]
                 elif eng.width == 5:
-                    from . import images
                     # Mean accepted rate and median wall minus run per wave.
                     # w7_auto_{egfr,service} and w7_{five,service}_{private,shared}
                     if eng.variant == images.W7_AUTO:
@@ -580,13 +591,15 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                         speed, overhead = {1: (121.88, .0274), 2: (243.29, .0379), 3: (364.76, .0469),
                                            4: (485.90, .0622), 5: (606.76, .0737)}[width]
                 if eng.paged:
-                    # BCR with a resident subtree. Host planning is paid once.
-                    speed, overhead = .645, .018
+                    # 16-slot BCR with resident subtrees. Miss-heavy layouts
+                    # can be slower. Learn a model-specific rate after use.
+                    speed, overhead = ((21.225, .0457) if eng.variant == images.W7_DDR_PL
+                                       else (.645, .018))
                 tps = slots*width / (overhead + slots*width*events/(speed*1e6))
                 source = "W7 estimate"
             fixed = 0. if ready else E.Board.net_program_s
             if eng.paged and eng.program is None:
-                fixed += 2.60  # 16-slot BCR model preparation and initial DDR upload
+                fixed += 2.99 if eng.variant == images.W7_DDR_PL else 2.60  # BCR planning and upload
             rates[name] = Rate(name, "board", tps, fixed,
                                events, source, min_s=slots*width/tps)
             continue

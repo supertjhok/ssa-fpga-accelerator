@@ -1,13 +1,56 @@
 # Python API
 
+Install with `python -m pip install -e .` in a checkout. The package uses the compiler
+and stage code in place. Use `ssafpga build-c` for the direct-lane C engine. See the
+[setup guide](user_guide.md#2-setting-up) for optional engines and hardware tools.
+
+## Run an ensemble
+
 ```python
-from ssafpga import Model, simulate, trajectories, check_rtl, check_top, run_board
+from ssafpga import Model, Preferences, run
+
+if __name__ == "__main__":
+    m = Model.load("stage1/tests/models/decay.net")
+    prefs = Preferences(n=256, order=2, devices=("cpu",), threads=2, outputs=("A()",))
+    result = run(m, T=1, times=(0.5, 1), prefs=prefs, seed=73)
+    print(result.at(0.5)["stats"]["mean"])
+    print(result.at()["se"]["mean"])
 ```
 
-Install with `pip install -e .` from the repository root. The package uses the repository's stage
-code in place, so it has to stay an editable install inside a checkout. Software simulation needs
-`stage1/c/lane_a.exe` (`ssafpga.build_c()`); the hardware functions need Vivado, and the board
-functions need Vitis and a ZC706 ([user_guide.md §2](user_guide.md#2-setting-up)).
+Use a script with a main guard for multiprocessing on Windows. The public `run`,
+`Preferences`, `Plan` and `Result` are also available from [`ssafpga.supervise`](#the-supervisor-ssafpgasupervise).
+`plan_only=True` permits pilots and returns a `Result` with a plan, zero production
+trajectories and empty statistics. `result.at()` defaults to the last output time.
+`result.to_json()` returns a dictionary. `result.provenance` records the methods used.
+
+## Inspect board resources offline
+
+```python
+from ssafpga import Model, image_inventory, partition
+
+for image in image_inventory():
+    print(image["name"], image["image_id"], image["status"])
+model = Model.load("third_party/catalyst_models/BCR.net")
+layout = partition(model, T=0.1)
+print(layout["chosen"], layout["sizes"], layout["pins"])
+```
+
+- `image_inventory()` checks the release store without contacting the board. Each
+  row gives the path, release name, hexadecimal image ID and status. Verified rows
+  include the server version. Invalid rows include an error. Set `SSA_IMAGE_STORE`
+  to change the default sibling directory `SSA_ZC706_images`.
+- `partition(model, T, capacity=4096)` compiles a v12 DDR layout for static
+  mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
+  compares predicted repair traffic and chooses up to four blocks for residency.
+  `order` lists original zero-based reaction indices in packed order, `sizes`
+  gives the length of each block, and `pins` lists resident block indices.
+  `ticket` identifies the staged payload. Check `pilot` for an MFK estimate or
+  topology fallback. This does not program the board or override supervisor routing.
+- For an actual DDR run, use `run(model, T=0.1, prefs=Preferences(devices=("board",), n=16))`.
+  Each `board_b` entry in `result.chunks` includes a `w7` dictionary with the
+  integer image ID, programming status and lane usage. DDR entries add `pins`,
+  `hits`, `misses`, `proposals`, `repair`, `upload_s` and `run_s`.
+  See [hardware measurements](w7_design_b.md#ddr-proposal-measurements).
 
 ## Models
 
@@ -19,18 +62,21 @@ importer:
 - `substance_units`: `"declared"`, `"item"` or `"mole"`;
 - `literal`: a bool.
 
-An SBML model with reactions the lane cannot take (order 3 or more, rational laws, rules, events)
-raises an error that names them.
+The importer preserves model features in `model.ir`. Inspect `features` and
+`unsupported` before routing. The direct-lane `network` and `reactions` accessors
+require a plain model and raise `NotPlainModel` for other features.
 
 | Attribute | Type | |
 |---|---|---|
 | `name` | `str` | model name |
 | `species` | `list[str]` | species names, in lane order |
-| `x0` | `dict[str, int]` | initial counts |
+| `x0` | `dict[str, int \| float]` | initial counts |
 | `reactions` | `list[Reaction]` | lane channels |
 | `n_species`, `n_reactions`, `max_order` | `int` | |
-| `lane_size` | `(M, N)` or `None` | smallest board lane that holds the model |
+| `lane_size` | `(M, N)` or `None` | smallest direct lane for a plain model |
 | `image` | `str` or `None` | its image, e.g. `"img_9x16x16_net"` |
+| `plain` | `bool` | whether the model can be represented as static mass action |
+| `board_family` | `str` or `None` | geometry hint for plain models, `direct`, `w7_array` or `w7_ddr`. The supervisor checks actual eligibility. |
 | `network` | `bngnet.Network` | the underlying network (stage 0) |
 | `path` | `Path` | the file it came from |
 
@@ -55,9 +101,14 @@ A lane channel, with propensity `c × Π C(x_i, n_i)`:
 
 ### `IMAGES`
 
-`{(16, 16): 10, (24, 16): 7, (32, 16): 5}`: lane size → lanes per board image.
+`{(16, 16): 9, (24, 16): 7, (32, 16): 5}` maps direct W5 geometries to lane counts.
+Use `image_inventory()` to inspect all releases, including W5b, spatial and W7.
 
 ## Software simulation
+
+```python
+from ssafpga import simulate, trajectories, build_c
+```
 
 These functions run the bit-exact C model. Trajectory i uses random stream `first + i` of `seed`,
 and gives the same result as the same stream on the RTL or the board. `model` may be a `Model` or a
@@ -90,6 +141,10 @@ Compiles `stage1/c/lane_a.exe` with `gcc -O2 -fopenmp`.
 
 ## RTL simulation and the board
 
+```python
+from ssafpga import check_rtl, check_top, run_board
+```
+
 These wrap the stage scripts and return a `CheckResult`:
 - `passed: bool`; the result is also truthy when the check passed;
 - `summary`: the script's final `PASS …` or `FAIL …` line;
@@ -113,9 +168,10 @@ Runs the multi-lane top in xsim through its register bus.
 - `refill=N`: N more trajectories per lane.
 - `dma=LOG2`: records go through the record DMA into a 2^LOG2-byte ring.
 
-### `run_board(lanes, size, n_lanes, image=None, program=False, refill=0, dma=None, hash_only=False, power=None, pl_reset=False, timeout=None, json_out=None, echo=True) -> CheckResult`
+### `run_board(lanes, size, n_lanes, image=None, program=False, refill=0, dma=None, hash_only=False, power=None, pl_reset=False, timeout=None, json_out=None, echo=True, no_check=False) -> CheckResult`
 
-Runs on the ZC706 and checks against the C model. The parameters are the options of `ssafpga board`
+This low-level JTAG diagnostic checks direct-lane records against C. For normal
+10G operation use `run` with `devices=("board",)`. The diagnostic parameters follow `ssafpga board`
 ([command_reference.md](command_reference.md#ssafpga-board---size-m-n---lanes-l-lane)). `image`
 defaults to `stage3/build/img_<n_lanes>x<M>x<N>`.
 

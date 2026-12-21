@@ -280,16 +280,22 @@ to a new computer. A Git clone contains the source and build instructions.
 | [W7 five lanes, paired tables](../docs/w7_design_b.md#five-lane-integration) | 55B50502 | v9 |
 | [W7 five lanes, autonomous service](../docs/w7_design_b.md#autonomous-five-lane-service) | 55B60501 | v10 |
 | [W7 PS DDR and resident subtree](../docs/w7_design_b.md#ddr-backed-selection) | 55B70101 | v11 |
+| [W7 PS DDR and FPGA proposals](../docs/w7_design_b.md#ddr-proposal-engine) | 55B80101 | v12 |
 
 W7 uses the same 10G mailbox and separate handlers. For v10 use
 `stage3/arm/build_ssab.ps1 -Five auto` and
 `python stage3/run_w7_array.py --five auto --load --archive`.
 For v11 use `stage3/arm/build_ssab.ps1 -Paged` and
 `python stage3/run_w7_ddr.py --check-capacity --load --archive`.
+For v12 use `stage3/arm/build_ssab.ps1 -Proposals` and
+`python stage3/run_w7_ddr.py --proposals --slots 16 --check-capacity --load --archive`.
 The supervisor checks each saved bundle's hashes, image ID, geometry
 and server version. The five-lane image runs groups of 64 streams.
-The DDR image takes groups of 16 for a larger coupled model, with a
-single resident block chosen by the host before launch.
+Both DDR images take groups of 16 for a larger coupled model. The supervisor
+prefers v12, with up to four MFK-selected blocks and proposal generation,
+random draws and acceptance in the FPGA. The ARM services misses and bound
+repairs. The v11 fallback pins one block and uses ARM proposals.
+Run `ssafpga images` to verify saved releases offline.
 
 The v9 builds use
 `stage3/arm/build_ssab.ps1 -Five shared` and

@@ -30,16 +30,29 @@ allowed (`C:/m.net:5`).
 
 ### `ssafpga info MODEL`
 
-Prints:
-- species, reactions and the largest reaction order;
-- the board image whose lane holds the model;
-- the initial counts;
-- the reactions in canonical form (`reactants -> products   c = …`).
+Displays counts, features, unsupported constructs and a board geometry hint.
+For plain models it also lists canonical reactions. Use `supervise` to check
+actual eligibility. The text preview limits counts to 20 and shortens reaction
+lists longer than 40 to the first 20.
 
-| Option | |
+| Option | Effect |
 |---|---|
-| `--all` | list every reaction (default: the first 20 when there are more than 40) |
-| `--json` | the same as JSON |
+| `--all` | Show every initial count and plain reaction |
+| `--json` | Print all counts, model metadata and `reactions_list`, which is null for non-plain models |
+
+### `ssafpga images`
+
+Check all known bundles in `SSA_IMAGE_STORE` offline. `--json` writes the inventory
+to standard output. Missing optional releases are allowed. Invalid manifests,
+file hashes, image IDs or firmware versions yield exit status 1.
+
+### `ssafpga partition MODEL T`
+
+Compile the [DDR block plan](w7_design_b.md#ddr-proposal-engine) offline.
+`--capacity N` sets the reaction limit per block (1–4096, default 4096).
+The text report shows the layout, pilot mode and up to four resident block IDs.
+The predicted firing share estimates activity. The board measures the actual cache hit rate.
+`--json` writes the full plan including the packed reaction order to standard output.
 
 ### `ssafpga simulate MODEL T`
 
@@ -105,12 +118,13 @@ exit status is 0 on PASS.
 
 ### `ssafpga board --size M N --lanes L LANE...`
 
-Runs on the ZC706 and checks the results against the C model. It wraps `stage3/run_board.py`; the
-exit status is 0 on PASS.
+Low-level JTAG diagnostic for direct-lane builds. It wraps `stage3/run_board.py`
+and returns 0 on PASS. Use `ssafpga supervise MODEL T --devices board` to run
+on the 10G server and select a saved image.
 
 | Option | Default | |
 |---|---|---|
-| `--size M N`, `--lanes L` | required | the image's lane size and lane count: 16 16 10, 24 16 7 or 32 16 5 |
+| `--size M N`, `--lanes L` | required | match the diagnostic build. Current W5 10G images use 9, 7 or 5 lanes |
 | `--image DIR` | `stage3/build/img_<L>x<M>x<N>` | holds `ssa_zc706.bit` and `ssa_zc706_ps7_init.tcl` |
 | `--program` | | reset the Zynq (`rst -system`), then load the bitstream |
 | `--pl-reset` | | pulse FCLK_RESET0 before the run |
@@ -127,7 +141,7 @@ it). Either way the decoded trajectories go to `$SSA_ARM_WORK/run/board_traj.txt
 ### `ssafpga supervise MODEL T`
 
 Plans and runs an ensemble across the board, the GPU and the CPU, for your accuracy and speed/energy
-preferences, then reports the first four moments of every species with standard errors, the plan, and
+preferences, then reports up to four moments of the selected outputs with standard errors, the plan, and
 predicted and measured time and energy. Design: [supervisor_scope.md](supervisor_scope.md).
 
 | Option | Default | |
@@ -139,11 +153,18 @@ predicted and measured time and energy. Design: [supervisor_scope.md](supervisor
 | `--precision P` | accuracy / 2 | target standard error, in the units of `--accuracy` |
 | `--deadline S`, `--energy J` | | hard limits |
 | `--energy-basis` | marginal | `gross` also charges the idle power of every device used |
+| `--devices DEVICE ...` | cpu gpu board | Consider only these devices. The exclusion flags below apply afterwards. |
+| `--times T1 T2 ...` | T | Increasing output grid ending at T |
+| `--outputs NAME ...` | all | Species and observables to report and validate. Quote names such as `"A()"`. |
+| `--pilot-s S` | 3 | Positive budget in seconds per pilot |
+| `--check-stages 1\|2` | 1 | Allow one final check or also an interim check at half budget |
+| `--check-power P` | unset | Target joint pass probability at zero bias, strictly between 0 and 1 |
 | `--no-cpu`, `--no-gpu`, `--no-board` | | keep a device out of the plan |
 | `--no-fallback` | | keep approximate results whose bias check fails (default: replace them with exact ones) |
-| `--plan-only` | | analyse and plan, run nothing |
+| `--plan-only` | | allow analysis and pilots, skip production |
 | `--force PLAN` | | run this plan (its label as the planner prints it, e.g. `jump_cpu + dm_gpu`) instead of the best one |
-| `--seed`, `--threads`, `--top`, `--json FILE` | 1, 20, 20 | |
+| `--seed`, `--threads`, `--top` | 1, 20, 20 | Random seed, CPU workers and maximum displayed output rows |
+| `--json FILE` | unset | Write the result or plan to FILE. DDR runs include cache and timing counters in `chunks[].w7`. |
 
 Measured rates and bias checks are appended to `logs/supervisor_runs.jsonl` and replace the pilots
 and tables for the same model and T next time.
@@ -179,6 +200,11 @@ and tables for the same model and T next time.
 | `python stage2/sim_top.py --size M N LANE... [--lanes L] [--bp 2] [--refill N] [--dma LOG2]` | As `ssafpga check-top`; `--bp` sets the bus broadcast pipeline stages |
 
 ### Board (stage 3)
+
+Run `python stage3/run_w7_ddr.py --proposals --slots 16 --check-capacity` to
+check the resident v12 server and benchmark DDR proposals. See the
+[W7 reproduction steps](w7_design_b.md#reproduce-the-proposal-comparison)
+for build, load, archive and measurement options.
 
 | Command | What it does |
 |---|---|
@@ -240,6 +266,7 @@ The program needs the OpenMP runtime DLL from `$SSA_MINGW_BIN` on PATH.
 | `SSA_ARM_WORK` | `C:/temp/ssa_arm` | `stage3/arm/mk_ssarun.py`, `stage3/run_board.py` |
 | `SSA_VETH` | `C:/temp/fdfd_board_build/verilog-ethernet` | `build_image.tcl` with NET = 1: the verilog-ethernet checkout (commit 77320a9) |
 | `SSA_FDFD_ZC706` | `C:/dev/FDFD_PE_ZC706/boards/zc706` | `build_image.tcl` with NET = 1: FDFD_PE's 10G PHY wrapper, gearbox shim, Si5324 start-up and GTX wizard script |
+| `SSA_IMAGE_STORE` | sibling `SSA_ZC706_images` | Verified 10G bundles for the supervisor and `images` |
 | `SSA_NET_IP` | `169.254.241.2` | `ssafpga/net.py`: the board's address |
 | `SSA_NET_LOCAL` | unset | `ssafpga/net.py`: the PC address to send from (pins the 10G adapter when several share 169.254/16) |
 | `SSA_NET_CHUNK` | `1448` | `ssafpga/net.py`: bytes per datagram; 8192 with jumbo frames on the adapter |

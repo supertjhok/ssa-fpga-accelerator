@@ -1262,8 +1262,8 @@ class BoardB(Engine):
 
     @property
     def paged(self):
-        from . import images
-        return self.variant == images.W7_DDR
+        from . import w7
+        return self.variant in w7.DDR_IMAGES
 
     @property
     def image_id(self):
@@ -1322,7 +1322,7 @@ class BoardB(Engine):
             # benchmark can load a candidate directly from its build tree.
             self.width, self.private, self.variant = 1, False, None
             large = p.M > 4096 or p.N > 512
-            options = ((1, False, images.W7_DDR),) if large else (
+            options = [(1, False, name) for name in w7.DDR_IMAGES] if large else (
                 (5, False, images.W7_AUTO), (5, False, None), (5, True, None), (4, False, None))
             for width, private, variant in options:
                 if not (images.store() / w7.release(width, private, variant)).is_dir():
@@ -1348,15 +1348,16 @@ class BoardB(Engine):
         if not self.allow:
             raise RuntimeError("board not allowed for this job")
         self.compile(p)
-        if self.paged and self.program is None:
+        if self.paged and (self.program is None or self.program.variant != self.variant):
             from . import ddr
-            self.program = ddr.compile_model(p, p.T)
+            self.program = ddr.compile_model(p, p.T, 4096, self.variant)
+            self.staged_link = None
         if Board.link is None:
             Board.link = net.Link()
         return w7.activate(Board.link, self.width, self.private, variant=self.variant)
 
     def _run_paged(self, p, n, seed, first, timeout, t0, programmed):
-        from . import ddr
+        from . import ddr, images
 
         def stage():
             self.staged_link = None
@@ -1385,6 +1386,7 @@ class BoardB(Engine):
                      time.perf_counter()-t0, dict(path="10G", programmed=programmed, streams=len(samples),
                      image_id=self.image_id, active_lanes=[1]*len(rows), selector="DDR",
                      pinned=self.program.hot, blocks=len(self.program.sizes), upload_s=upload_s,
+                     pins=self.program.pins, proposals="fpga" if self.variant == images.W7_DDR_PL else "arm",
                      repair="arm", **totals))
 
     def run(self, p, n, seed, first=0, threads=20, timeout=None):

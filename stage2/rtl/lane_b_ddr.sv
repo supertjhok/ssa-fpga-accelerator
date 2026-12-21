@@ -1,0 +1,272 @@
+// DDR-backed W7. At most one proposal per live slot in a burst.
+// Stop before reissuing a dirty slot. A cold selection saves its residual
+// and third draw until the PS supplies a descriptor and upper mass.
+`default_nettype none
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101) (
+    input wire clk, rst, bus_we, bus_re,
+    input wire [11:0] bus_addr,
+    input wire [31:0] bus_wdata,
+    output logic [31:0] bus_rdata,
+    output logic bus_rvalid
+);
+    typedef enum logic [2:0] {IDLE, ISSUE, DRAIN, CHECK, COLD} state_t;
+    state_t state;
+    logic [6:0] delay_count;
+    logic [3:0] cursor;
+    logic [4:0] slots;
+    logic [15:0] disabled_slots, dirty, missed;
+    logic [31:0] candidates, events, selections [4];
+    logic fault;
+    logic [191:0] data;
+    logic [63:0] total, horizon;
+    logic [6:0] scale;
+    logic [7:0] pins [4];
+    logic [10:0] species;
+    wire busy = state != IDLE;
+    wire load = bus_we && !busy;
+    wire init = load && bus_addr == 1;
+    wire seed = load && bus_addr == 2;
+    wire set_x = load && bus_addr == 3;
+    wire set_bounds = load && bus_addr == 4;
+    wire patch = load && bus_addr == 8;
+    wire start = load && bus_addr == 10;
+    wire resume_job = load && bus_addr == 11;
+    wire replay = load && bus_addr == 12;
+    wire [63:0] done, r3;
+    wire complete = &(done[15:0] | disabled_slots);
+    wire issue = state == ISSUE && !dirty[cursor] && !done[cursor] && !fault;
+    wire terminal;
+    wire signed [129:0] target;
+    localparam int META=56;
+    logic [META-1:0] valid;
+    wire [3:0] tag [META+1];
+    assign tag[0] = cursor;
+    for (genvar t=1; t<=META; t++) begin : tags
+        dly #(.W(4)) d (.clk, .d(tag[t-1]), .q(tag[t]));
+    end
+    lane_b_draw draw (.clk, .rst, .init, .seed, .seed_slot(bus_wdata[5:0]),
+        .slot({2'b0,cursor}), .data(data[127:0]), .total, .horizon, .scale,
+        .valid(valid[29:0]), .t4({2'b0,tag[4]}), .t27({2'b0,tag[27]}),
+        .t29({2'b0,tag[29]}), .t30({2'b0,tag[30]}), .done, .r3, .terminal, .target);
+
+    always_ff @(posedge clk) begin
+        if (load && bus_addr >= 16 && bus_addr <= 21) data[32*bus_addr[2:0] +: 32] <= bus_wdata;
+        if (load && bus_addr == 13) species <= bus_wdata[10:0];
+        if (init) begin
+            slots <= bus_wdata[4:0];
+            disabled_slots <= 16'hffff << bus_wdata[4:0];
+            scale <= bus_wdata[14:8];
+            horizon <= data[63:0];
+        end
+        if (start) total <= data[63:0];
+        if (rst || init) begin
+            state <= IDLE;
+            cursor <= 0;
+            valid <= 0;
+            for (int i=0;i<4;i++) pins[i] <= 0;
+        end else begin
+            valid <= {valid[META-2:0],issue};
+            if (load && bus_addr == 9) pins[bus_wdata[9:8]] <= bus_wdata[7:0];
+            case (state)
+                IDLE: if (replay) begin
+                    state <= COLD;
+                    delay_count <= 44;
+                end else if (start || resume_job) state <= CHECK;
+                CHECK: if (fault || complete || (|missed) || dirty[cursor]) state <= IDLE;
+                       else state <= ISSUE;
+                ISSUE: begin
+                    if (!dirty[cursor] && !fault) cursor <= cursor+5'd1 == slots ? 0 : cursor+1'b1;
+                    if (dirty[cursor] || cursor+5'd1 == slots || fault) begin
+                        state <= DRAIN;
+                        delay_count <= 98;
+                    end
+                end
+                DRAIN, COLD: if (delay_count != 0) delay_count <= delay_count-1'b1;
+                             else state <= state == COLD ? IDLE : CHECK;
+                default: state <= IDLE;
+            endcase
+        end
+    end
+
+    wire [6:0] block_id;
+    wire [63:0] residual;
+    wire root_valid;
+    lane_b_select #(.DEPTH(7)) root (.clk, .reset(rst),
+        .wr_valid(load && bus_addr == 5), .wr_ready(), .wr_node(bus_wdata[6:0]),
+        .wr_left(data[63:0]), .patch, .leaf(bus_wdata[18:12]), .delta(data[63:0]),
+        .valid(valid[13]), .ready(), .target(target[127:64]), .out_valid(root_valid),
+        .reaction(block_id), .remainder(residual));
+
+    wire [3:0] match_pin;
+    wire [191:0] cached [4];
+    for (genvar b=0; b<4; b++) begin : cache
+        assign match_pin[b] = pins[b] == {1'b1,block_id};
+        wire update = patch && pins[b] == {1'b1,bus_wdata[18:12]};
+        wire fill = load && bus_wdata[13:12] == b;
+        wire [11:0] index;
+        lane_b_select sel (.clk, .reset(rst), .wr_valid(fill && bus_addr == 6),
+            .wr_ready(), .wr_node(bus_wdata[11:0]), .wr_left(data[63:0]),
+            .patch(update), .leaf(bus_wdata[11:0]), .delta(data[63:0]),
+            .valid(root_valid && match_pin[b]), .ready(), .target(residual),
+            .out_valid(), .reaction(index), .remainder());
+        (* ram_style="block" *) logic [127:0] desc [4096];
+        (* ram_style="block" *) logic [63:0] masses [4096];
+        logic [11:0] rd;
+        logic [191:0] q, held;
+        always_ff @(posedge clk) begin
+            if (fill && bus_addr == 7) desc[bus_wdata[11:0]] <= data[127:0];
+            if ((fill && bus_addr == 7) || update)
+                masses[bus_wdata[11:0]] <= update ? data[127:64] : data[191:128];
+            rd <= index; // 53
+            q <= {masses[rd],desc[rd]};
+            held <= q;
+        end
+        assign cached[b] = held;
+    end
+    wire [3:0] hit;
+    wire [6:0] page;
+    wire [63:0] remaining, random3;
+    dly #(.W(75),.N(2)) dr (.clk, .d({match_pin,block_id,residual}), .q({hit,page,remaining}));
+    dly #(.W(64),.N(25)) du (.clk, .d(r3), .q(random3));
+    wire candidate = valid[29] && !terminal;
+    wire miss = candidate && !(|hit);
+    logic [70:0] requests [16];
+    logic [63:0] pending_draw [16];
+    always_ff @(posedge clk) begin
+        if (rst || init) begin
+            missed <= 0;
+            candidates <= 0;
+            for (int b=0;b<4;b++) selections[b] <= 0;
+        end else begin
+            if (replay) missed[bus_wdata[3:0]] <= 0;
+            if (candidate) candidates <= candidates+1;
+            for (int b=0;b<4;b++) if (candidate && hit[b]) selections[b] <= selections[b]+1;
+            if (miss) begin
+                missed[tag[30]] <= 1;
+                requests[tag[30]] <= {page,remaining};
+                pending_draw[tag[30]] <= random3;
+            end
+        end
+    end
+    wire [1:0] bank;
+    dly #(.W(2),.N(25)) db (.clk, .d({hit[3] || hit[2],hit[3] || hit[1]}), .q(bank));
+    logic [191:0] selected;
+    always_ff @(posedge clk) selected <= cached[bank]; // 56
+    wire [63:0] draw_hot;
+    wire resident;
+    dly #(.W(65),.N(META-30)) dh (.clk, .d({random3,!terminal && |hit}), .q({draw_hot,resident}));
+    // Both paths enter the same 11-bit species and 24-bit count pipeline.
+    logic process_rx;
+    logic [3:0] slot;
+    logic [63:0] uniform3, mass;
+    logic [127:0] descriptor;
+    always_ff @(posedge clk) begin
+        process_rx <= !rst && (replay || (valid[META-1] && resident));
+        slot <= replay ? bus_wdata[3:0] : tag[META];
+        uniform3 <= replay ? pending_draw[bus_wdata[3:0]] : draw_hot;
+        {mass,descriptor} <= replay ? data : selected;
+    end
+
+    localparam int READ=7, RATE=READ+1+25, WB=RATE+1;
+    wire peek = bus_re && bus_addr[11:4] == 2 && !busy;
+    wire [95:0] counts, updated;
+    wire [43:0] addresses;
+    wire [3:0] mask, outside, overflow, returned, dest;
+    wire rd_ready, wr_ready, result;
+    logic commit;
+    lane_b_counts #(.A(11),.PIPE_RAM(1)) counts_ram (.clk, .reset(rst),
+        .rd_valid(process_rx || peek), .rd_ready,
+        .rd_slot(peek ? bus_addr[3:0] : slot), .rd_len(peek ? 3'd1 : 3'd4),
+        .rd_addr(peek ? {33'd0,species} : descriptor[43:0]),
+        .out_valid(result), .counts, .out_slot(returned), .wr_valid(commit || set_x), .wr_ready,
+        .wr_slot(set_x ? bus_wdata[14:11] : dest), .wr_len(set_x ? 3'd1 : 3'd4),
+        .wr_addr(set_x ? {33'd0,bus_wdata[10:0]} : addresses),
+        .wr_data(set_x ? {72'd0,data[23:0]} : updated), .wr_mask(set_x ? 4'd1 : mask));
+    wire [127:0] meta;
+    dly #(.W(128),.N(READ)) md (.clk, .d(descriptor), .q(meta));
+    dly #(.W(4),.N(WB)) dst (.clk, .d(slot), .q(dest));
+    wire signed [129:0] threshold;
+    wire [63:0] test, actual;
+    mulp #(.A(65),.B(65),.STAGES(10)) accept_mul (.clk, .a({1'b0,uniform3}), .b({1'b0,mass}), .p(threshold));
+    dly #(.W(64),.N(RATE-10)) da (.clk, .d(threshold[127:64]), .q(test));
+    logic [95:0] factors;
+    logic [39:0] coeff;
+    logic [READ:0] active;
+    always_ff @(posedge clk) begin
+        active <= rst ? '0 : {active[READ-1:0],process_rx};
+        coeff <= meta[127:88];
+        for (int i=0;i<4;i++)
+            factors[24*i +: 24] <= meta[78+3*i] ? 24'd1 : counts[24*meta[76+3*i +: 2] +: 24];
+    end
+    wire rate_bad, rate_valid;
+    lane_b_rate evaluate (.clk, .reset(rst), .valid(active[READ]), .counts(factors),
+        .offsets(coeff[7:0]), .mantissa(coeff[31:8]), .rate_shift(coeff[39:32]),
+        .out_valid(rate_valid), .rate(actual), .range_error(rate_bad));
+    logic [47:0] bounds [2048];
+    always_ff @(posedge clk) if (set_bounds) bounds[bus_wdata[10:0]] <= data[47:0];
+    wire [47:0] record;
+    for (genvar i=0;i<4;i++) begin : changes
+        wire [10:0] addr = meta[11*i +: 11];
+        wire [7:0] delta = meta[44+8*i +: 8];
+        logic [24:0] value;
+        logic [47:0] limits;
+        logic changed, over, out_of_range;
+        always_ff @(posedge clk) begin
+            value <= {1'b0,counts[24*i +: 24]} + {{17{delta[7]}},delta};
+            limits <= bounds[addr];
+            changed <= |delta;
+            over <= changed && value[24];
+            out_of_range <= changed && (value[23:0] < limits[23:0] || value[23:0] > limits[47:24]);
+        end
+        dly #(.W(11),.N(WB-READ)) di (.clk, .d(addr), .q(addresses[11*i +: 11]));
+        dly #(.W(25),.N(WB-READ-1)) dv (.clk, .d({changed,value[23:0]}), .q({mask[i],updated[24*i +: 24]}));
+        dly #(.W(2),.N(WB-READ-2)) de (.clk, .d({over,out_of_range}), .q({overflow[i],outside[i]}));
+        assign record[12*i +: 12] = {outside[i],addresses[11*i +: 11]};
+    end
+    logic [47:0] exits [16];
+    always_ff @(posedge clk) begin
+        commit <= !rst && rate_valid && test < actual;
+        if (rst || init) begin
+            events <= 0;
+            dirty <= 0;
+            fault <= 0;
+        end else begin
+            if (start) dirty <= 0;
+            if (commit) begin
+                events <= events+1;
+                if (|outside) begin
+                    dirty[dest] <= 1;
+                    exits[dest] <= record;
+                end
+            end
+            if ((rate_valid && rate_bad) || (process_rx && (!rd_ready || !mass)) ||
+                (commit && (|overflow || !wr_ready)) || (candidate && &candidates) ||
+                (replay && !missed[bus_wdata[3:0]])) fault <= 1;
+        end
+    end
+
+    wire [3:0] which = bus_addr[5:2];
+    always_ff @(posedge clk) begin
+        bus_rvalid <= bus_re && !peek;
+        case (bus_addr)
+            0: bus_rdata <= IMAGE_ID;
+            1: bus_rdata <= {done[15:0],8'd0,cursor,|missed,fault,complete,busy};
+            2: bus_rdata <= {missed,dirty};
+            3: bus_rdata <= candidates;
+            4: bus_rdata <= events;
+            8,9,10,11: bus_rdata <= selections[bus_addr[1:0]];
+            default: case (bus_addr[1:0])
+                0: bus_rdata <= exits[which][31:0];
+                1: bus_rdata <= {9'd0,requests[which][70:64],exits[which][47:32]};
+                2: bus_rdata <= requests[which][31:0];
+                3: bus_rdata <= requests[which][63:32];
+            endcase
+        endcase
+        if (result && !busy) begin
+            bus_rvalid <= 1;
+            bus_rdata <= {8'd0,counts[23:0]};
+        end
+        if (rst) bus_rvalid <= 0;
+    end
+endmodule
+`default_nettype wire

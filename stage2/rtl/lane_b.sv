@@ -89,101 +89,12 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
         end
     end
 
-    // Three draws from one stream, consumed speculatively on terminal turns.
-    // Keep the small per-slot stores in LUTRAM. In the paired array
-    // automatic BRAM inference corrupted slot zero on the board.
-    (* ram_style="distributed" *) logic [127:0] streams [64];
-    logic [127:0] rng1, rng2, rng3, rng4;
-    logic [63:0] a, b, c, r1, r2, r3;
-    always_ff @(posedge clk) begin
-        rng1 <= streams[slot];
-        rng2 <= xoro_next_state(rng1);
-        rng3 <= xoro_next_state(rng2);
-        rng4 <= xoro_next_state(rng3);
-        if (seed) streams[bus_wdata[5:0]] <= data;
-        else if (valid[3]) streams[tag[4]] <= rng4;
-        a <= rng1[63:0]*5;
-        b <= rng2[63:0]*5;
-        c <= rng3[63:0]*5;
-        r1 <= {a[56:0],a[63:57]}*9;
-        r2 <= {b[56:0],b[63:57]}*9;
-        r3 <= {c[56:0],c[63:57]}*9;
-    end
-
-    // ---- -ln u (NegLog): U = (r1 >> 11) + 1 in [1, 2^53] -------------------------------------
-    logic [53:0] U4, U5;
-    logic [6:0]  bl5;
-    logic [52:0] X6;
-    logic [5:0]  z1_6;
-    logic        max6;
-    always_ff @(posedge clk) begin
-        U4 <= {1'b0, r1[63:11]} + 1;
-        U5 <= U4;
-        bl5 <= 7'(bitlen64(64'(U4)));
-        z1_6 <= 6'(54 - bl5);                  // z1 = 53 - n + 1
-        X6 <= 53'(U5 << (54 - bl5));           // (U << z1) - 2^53
-        max6 <= U5[53];
-    end
-    logic [47:0] nlp;
-    segpoly #(.SEL(0), .OW(48)) u_ln1p (.clk(clk), .X(64'(X6)), .y(nlp));
-    logic [5:0] z1_d; logic max_d;
-    dly #(.W(7), .N(10)) d_z1 (.clk(clk), .d({max6, z1_6}), .q({max_d, z1_d}));
-    // L = z1 ln2 - poly, over two stages (the constant multiply, then the subtract): L is needed
-    // only at the waiting-time product, long after the selection path sets the pace
-    logic [47:0] zl, nlp_r, Lval; logic max_r;
-    always_ff @(posedge clk) begin
-        zl <= 48'(z1_d * LN2);
-        nlp_r <= nlp;
-        max_r <= max_d;
-        Lval <= max_r ? 48'd0 : zl - nlp_r;
-    end
-    logic [23:0] Lm; logic [6:0] sL;
-    round_sig24 #(.IW(48)) u_rl (.clk(clk), .v(Lval), .m(Lm), .s(sL));
-
-
-    // Reciprocal is invariant for the whole burst and settles before Lm (21).
-    logic [6:0] nb;
-    logic [62:0] norm;
-    logic signed [9:0] shift;
-    always_ff @(posedge clk) begin
-        nb <= 7'(bitlen64(total));
-        norm <= 63'(total << (64-nb));
-        shift <= 10'(scale) - 10'd73 - 10'(nb);
-    end
-    wire [34:0] recip;
-    wire [23:0] rm;
-    wire [6:0] sr;
-    segpoly #(.SEL(1),.OW(35)) inv (.clk, .X({1'b0,norm}), .y(recip));
-    round_sig24 #(.IW(35)) rr (.clk, .v(recip), .m(rm), .s(sr));
-    wire signed [49:0] prod;
-    mulp #(.A(25),.B(25),.STAGES(4)) time_mul (.clk, .a({1'b0,Lm}), .b({1'b0,rm}), .p(prod));
-    // Align a 48-bit product with an extra low rounding bit, saturating
-    // on overflow. shift+sL+sr is at most 79 for the supported scales.
-    wire [7:0] distance;
-    dly #(.W(8),.N(4)) dx (.clk, .d(8'd79-shift[7:0]-sL-sr), .q(distance));
-    logic [127:0] coarse, aligned;
-    logic [3:0] fine;
-    logic [64:0] dt;
-    (* ram_style="distributed" *) logic [63:0] times [64];
-    logic [63:0] now;
-    logic [65:0] future;
-    logic terminal;
-    always_ff @(posedge clk) begin
-        coarse <= {prod[47:0],80'b0} >> {distance[7:4],4'b0}; // 26
-        fine <= distance[3:0];
-        aligned <= coarse >> fine;
-        dt <= |aligned[127:65] ? '1 : {1'b0,aligned[64:1]} + 65'(aligned[0]);
-        now <= times[tag[27]];
-        future <= 66'(now) + 66'(dt);
-        terminal <= !total || future >= 66'(horizon); // 30
-        if (seed) times[bus_wdata[5:0]] <= 0;
-        else if (valid[28]) times[tag[29]] <= future[63:0];
-        if (rst || init) done <= 0;
-        else if (valid[29] && terminal) done[tag[30]] <= 1;
-    end
-
+    wire [63:0] r3;
+    wire terminal;
     wire signed [129:0] target;
-    mulp #(.A(65),.B(65),.STAGES(10)) choose (.clk, .a({1'b0,r2}), .b({1'b0,total}), .p(target));
+    lane_b_draw draw (.clk, .rst, .init, .seed, .seed_slot(bus_wdata[5:0]), .slot,
+        .data, .total, .horizon, .scale, .valid(valid[29:0]), .t4(tag[4]), .t27(tag[27]), .t29(tag[29]), .t30(tag[30]),
+        .done, .r3, .terminal, .target);
     wire [11:0] reaction;
     // The ARM supplies one [begin,end) dependency range per changed
     // species. Reuse the idle descriptor, rate and selector pipelines.
@@ -449,5 +360,117 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
         end
         if (rst) bus_rvalid <= 0;
     end
+endmodule
+// Common W7 proposal pipeline. From issue, selection target at 14,
+// third draw at 5, terminal decision at 30. Keep total fixed through drain.
+module lane_b_draw (
+    input wire clk, rst, init, seed,
+    input wire [5:0] seed_slot, slot,
+    input wire [127:0] data,
+    input wire [63:0] total, horizon,
+    input wire [6:0] scale,
+    input wire [29:0] valid,
+    input wire [5:0] t4, t27, t29, t30,
+    output logic [63:0] done, r3,
+    output logic terminal,
+    output wire signed [129:0] target
+);
+    import ssa_fn::*;
+    import lane_model_pkg::*;
+    // Three draws from one stream, consumed speculatively on terminal turns.
+    // Keep the small per-slot stores in LUTRAM. In the paired array
+    // automatic BRAM inference corrupted slot zero on the board.
+    (* ram_style="distributed" *) logic [127:0] streams [64];
+    logic [127:0] rng1, rng2, rng3, rng4;
+    logic [63:0] a, b, c, r1, r2;
+    always_ff @(posedge clk) begin
+        rng1 <= streams[slot];
+        rng2 <= xoro_next_state(rng1);
+        rng3 <= xoro_next_state(rng2);
+        rng4 <= xoro_next_state(rng3);
+        if (seed) streams[seed_slot] <= data;
+        else if (valid[3]) streams[t4] <= rng4;
+        a <= rng1[63:0]*5;
+        b <= rng2[63:0]*5;
+        c <= rng3[63:0]*5;
+        r1 <= {a[56:0],a[63:57]}*9;
+        r2 <= {b[56:0],b[63:57]}*9;
+        r3 <= {c[56:0],c[63:57]}*9;
+    end
+
+    // ---- -ln u (NegLog): U = (r1 >> 11) + 1 in [1, 2^53] -------------------------------------
+    logic [53:0] U4, U5;
+    logic [6:0]  bl5;
+    logic [52:0] X6;
+    logic [5:0]  z1_6;
+    logic        max6;
+    always_ff @(posedge clk) begin
+        U4 <= {1'b0, r1[63:11]} + 1;
+        U5 <= U4;
+        bl5 <= 7'(bitlen64(64'(U4)));
+        z1_6 <= 6'(54 - bl5);                  // z1 = 53 - n + 1
+        X6 <= 53'(U5 << (54 - bl5));           // (U << z1) - 2^53
+        max6 <= U5[53];
+    end
+    logic [47:0] nlp;
+    segpoly #(.SEL(0), .OW(48)) u_ln1p (.clk(clk), .X(64'(X6)), .y(nlp));
+    logic [5:0] z1_d; logic max_d;
+    dly #(.W(7), .N(10)) d_z1 (.clk(clk), .d({max6, z1_6}), .q({max_d, z1_d}));
+    // L = z1 ln2 - poly, over two stages (the constant multiply, then the subtract): L is needed
+    // only at the waiting-time product, long after the selection path sets the pace
+    logic [47:0] zl, nlp_r, Lval; logic max_r;
+    always_ff @(posedge clk) begin
+        zl <= 48'(z1_d * LN2);
+        nlp_r <= nlp;
+        max_r <= max_d;
+        Lval <= max_r ? 48'd0 : zl - nlp_r;
+    end
+    logic [23:0] Lm; logic [6:0] sL;
+    round_sig24 #(.IW(48)) u_rl (.clk(clk), .v(Lval), .m(Lm), .s(sL));
+
+
+    // Reciprocal is invariant for the whole burst and settles before Lm (21).
+    logic [6:0] nb;
+    logic [62:0] norm;
+    logic signed [9:0] shift;
+    always_ff @(posedge clk) begin
+        nb <= 7'(bitlen64(total));
+        norm <= 63'(total << (64-nb));
+        shift <= 10'(scale) - 10'd73 - 10'(nb);
+    end
+    wire [34:0] recip;
+    wire [23:0] rm;
+    wire [6:0] sr;
+    segpoly #(.SEL(1),.OW(35)) inv (.clk, .X({1'b0,norm}), .y(recip));
+    round_sig24 #(.IW(35)) rr (.clk, .v(recip), .m(rm), .s(sr));
+    wire signed [49:0] prod;
+    mulp #(.A(25),.B(25),.STAGES(4)) time_mul (.clk, .a({1'b0,Lm}), .b({1'b0,rm}), .p(prod));
+    // Align a 48-bit product with an extra low rounding bit, saturating
+    // on overflow. shift+sL+sr is at most 79 for the supported scales.
+    wire [7:0] distance;
+    dly #(.W(8),.N(4)) dx (.clk, .d(8'd79-shift[7:0]-sL-sr), .q(distance));
+    logic [127:0] coarse, aligned;
+    logic [3:0] fine;
+    logic [64:0] dt;
+    (* ram_style="distributed" *) logic [63:0] times [64];
+    logic [63:0] now;
+    logic [65:0] future;
+
+    always_ff @(posedge clk) begin
+        coarse <= {prod[47:0],80'b0} >> {distance[7:4],4'b0}; // 26
+        fine <= distance[3:0];
+        aligned <= coarse >> fine;
+        dt <= |aligned[127:65] ? '1 : {1'b0,aligned[64:1]} + 65'(aligned[0]);
+        now <= times[t27];
+        future <= 66'(now) + 66'(dt);
+        terminal <= !total || future >= 66'(horizon); // 30
+        if (seed) times[seed_slot] <= 0;
+        else if (valid[28]) times[t29] <= future[63:0];
+        if (rst || init) done <= 0;
+        else if (valid[29] && terminal) done[t30] <= 1;
+    end
+
+
+    mulp #(.A(65),.B(65),.STAGES(10)) choose (.clk, .a({1'b0,r2}), .b({1'b0,total}), .p(target));
 endmodule
 `default_nettype wire

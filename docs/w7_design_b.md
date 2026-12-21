@@ -6,9 +6,10 @@ The [autonomous five-lane ZC706 array](#autonomous-five-lane-service)
 reached **616.53 million accepted events/s** on `egfr_net` at 200 MHz
 and **582.92 million/s** including 10G transfers in the paired comparison.
 The supervisor's `board_b` engine prefers the archived v10 image for up
-to 320 simultaneous trajectories. The [v11 DDR selector](#ddr-backed-selection)
-runs larger models with 16 simultaneous trajectories. It simulated the
-entire BCR network over 10G with 96.73% of selections resolved in BRAM.
+to 320 simultaneous trajectories. The [v12 DDR engine](#ddr-proposal-engine)
+runs larger models with 16 simultaneous trajectories. On BCR it reached
+**17.41 million accepted events/s** over 10G with the model staged.
+The [v11 selector](#ddr-backed-selection) remains the fallback.
 The [five-lane v9 comparison](#five-lane-throughput) remains available.
 The [four-lane v8 release](#array-throughput) remains available.
 The [single-lane v7 release](#tree-repair-measurements) remains available
@@ -864,7 +865,7 @@ verified v10 archive, followed by v9 shared, v9 private, four lanes
 and finally the v7 single lane. A candidate array in a build directory
 alone cannot change supervisor dispatch. A warm array pilot uses the
 requested width up to the image's capacity. Larger models require the
-verified v11 DDR bundle. The supervisor prices the MFK pilot and upload
+verified v12 DDR bundle or the earlier v11 bundle. The supervisor prices the MFK pilot and upload
 once and skips the on-board timing pilot for that path.
 The supervisor ignores rates from other W7 image IDs and widths.
 Each `board_b` chunk reports its active lane counts and pauses under
@@ -1038,7 +1039,7 @@ after 38,431 dependency visits. Pinning improved host throughput **26.1%**
 over root only. ARM-only selection was **13.9% faster** than pinning.
 Even a hit needs two GP0 writes and a blocking read. The next experiment
 should batch independent targets or move generation and acceptance into
-the PL to remove per-candidate round trips. A larger pin alone has at
+the PL to remove per-candidate round trips, as tested below in v12. A larger pin alone has at
 most 3.27% more proposals to capture on BCR.
 
 The resident run itself took 6.870 s (644,684 events/s). The host measured
@@ -1082,6 +1083,156 @@ python stage3/run_w7_ddr.py --load --archive --output study/results/w7_ddr_bcr.j
 python stage3/run_w7_ddr.py --check-capacity --slots 16 --output study/results/w7_ddr_bcr16.json
 python stage3/run_w7_ddr.py --model multisite2 --T 1 --capacity 64 --repeats 3 --output study/results/w7_ddr_multisite2.json
 python stage3/run_w7_ddr.py --model egfr_net --T .1 --capacity 256 --repeats 3 --output study/results/w7_ddr_egfr.json
+```
+
+## DDR proposal engine
+
+The [v12 lane](../stage2/rtl/lane_b_ddr.sv) and its
+[ARM handler](../stage3/arm/ssab_proposals.h) use the same staged PS DDR
+model and channel permutation as v11. On each launch the host ranks
+blocks by the integrated firing weights from the MFK pilot. Up to four
+blocks each occupy a 4,096-leaf BRAM subtree with local descriptors and
+upper masses. The PS retains all descriptors, dependency rows and the
+complete hierarchy in DDR. The PL holds the global tree, all live counts,
+per-slot RNG states, clocks and bounds. No PL DDR controller is required.
+
+The four caches serve one coupled selection stream. There is one
+global clock per trajectory and up to 16 trajectories. Each turn draws
+three xoroshiro128** values from that slot's state using the shared
+`lane_b_draw` pipeline. The first supplies the waiting time. The high
+half of the second times the total upper mass selects a block and a
+local leaf. The third gives the integer acceptance threshold against
+the selected upper mass. The PL evaluates the true mass-action rate,
+tests acceptance, updates up to four populations and logs exits.
+Speculative draws on a terminal turn cannot affect another stream.
+
+A burst visits consecutive slots and drains before wrapping or reusing
+a dirty slot. At most one proposal per slot is outstanding. On a miss,
+the FPGA saves the slot's block ID, exact residual target and third draw.
+The ARM descends that DDR subtree and supplies a 128-bit descriptor and
+64-bit upper mass. The same FPGA pipeline handles the acceptance test
+and commit, without advancing time or RNG again. All misses finish before
+the controller checks whether the cursor is at a deferred bound barrier.
+The ARM walks exits from that cursor in circular order, coalesces dirty
+species, reads live populations, renews bounds, updates the DDR trees
+and patches the global and resident trees before resuming. It also
+returns final counts. These GP0 transactions remain part of the cost.
+
+The launch packet uses mode 130 and one extra word following the stream
+states. Four little-endian bytes each carry a valid bit and a seven-bit
+block ID. The firmware rejects repeated and out-of-range IDs. Mode 129
+retains the all-ARM comparison on the same executable. The wire header
+still reports candidates, accepted events, hits, misses, patches and a
+histogram over all logical blocks.
+
+### v12 GP0 register map
+
+Word offsets relative to `0x40000000`. Write payload registers 16–21
+low word first, then strobe the command. The ARM waits for busy to
+clear before servicing a burst or a single cold replay.
+
+| Word | Write | Read |
+|---|---|---|
+| 0 | | Image ID `55B80101` |
+| 1 | Initialize slot count, scale and horizon | Busy, complete, fault and misses in bits 0–3, cursor in 4–7, done mask in 16–31 |
+| 2 | Stream state | Dirty and missed slot masks |
+| 3, 4 | Population, bounds | Candidate and accepted counts |
+| 5, 6 | Global and cached left sums | |
+| 7 | Cache descriptor and mass | |
+| 8 | Patch by block and leaf with delta and replacement mass | Hits in cache 0 |
+| 9 | Bind a block to a cache | Hits in cache 1 |
+| 10 | Start or resume after repair with global total | Hits in cache 2 |
+| 11 | Continue after replay without clearing dirty slots | Hits in cache 3 |
+| 12 | Submit cold descriptor and mass for one pending slot | |
+| 13 | Select species | |
+| 32–47 | | Selected species by slot |
+| 64–127 | | Four words per slot for exit log, missed block and residual |
+
+### DDR proposal measurements
+
+On the ZC706 at 200 MHz the v12 build used 25,067 LUTs, 27,934 FFs,
+258.5 BRAM tiles and 63 DSPs. Setup and hold slack were +0.065 and
++0.038 ns. All 52,587 routable nets were routed. All 188 W7 block
+memories passed the write-enable checks.
+
+The [16-slot BCR comparison](../study/results/w7_ddr_pl_bcr16.json)
+uses T=.1, seed 73, four repetitions with alternating order and the same
+model ticket as v11. Each run produced 4,428,967 accepted events from
+5,473,684 proposals. Every mode matched the deferred C model on all
+17,952 final counts, the histogram of selected blocks and all simulation
+counters checked by the runner. No UDP requests needed a retry.
+
+| Execution | Blocks in BRAM | ARM lookups | Simulation M/s | Host M/s | Host with upload M/s |
+|---|---|---:|---:|---:|---:|
+| ARM | None | 5,473,684 | 0.736 | 0.734 | 0.724 |
+| FPGA | 0 | 178,768 | 7.659 | 7.218 | 6.403 |
+| FPGA | 0, 8 | 11,055 | 19.084 | 16.151 | 12.569 |
+| FPGA | 0, 8, 3, 6 | 0 | **21.225** | **17.414** | **13.321** |
+
+The four-cache path took 208.67 ms for simulation, including 312 bound
+barriers and 2,083 mass patches. The host observed 254.34 ms including
+initialization, readout and UDP traffic. The model upload took 78.15 ms
+once. The MFK pilot took 2.006 s of the 2.910 s host compile. Charging
+the entire compile and upload to one launch gives **1.37 M/s**. All
+figures exclude image switching and C validation. After staging, the
+four-cache path was 23.74× faster at the host than ARM-only selection
+on v12 and 27.08× faster than the earlier v11 single-pin FPGA selector.
+The one-cache v12 comparison isolates the benefit of FPGA proposal
+processing at unchanged residency. With pins frozen, seeds 79 and 89
+also matched C and produced zero misses.
+
+Eight-slot controls on the same board gave these mean host rates in
+millions of accepted events/s. The smaller two models use restricted
+block sizes to exercise DDR. The supervisor normally runs those on v10.
+
+| Model, horizon | Block limit | ARM | One | Two | Four | Misses with four |
+|---|---:|---:|---:|---:|---:|---:|
+| [BCR, .1](../study/results/w7_ddr_pl_bcr.json) | 4096 | 0.731 | 5.386 | 9.162 | 7.175 | 0 |
+| [egfr_net, .1](../study/results/w7_ddr_pl_egfr.json) | 256 | 0.765 | 8.058 | 7.745 | 7.108 | 0 |
+| [multisite2, 1](../study/results/w7_ddr_pl_multisite2.json) | 64 | 0.649 | 0.654 | 1.015 | 3.900 | 15,202 |
+
+One UDP retry reduced the second four-cache BCR control from 9.34 to
+5.01 M/s at the host. Both simulation rates were 11.42 M/s. On the short
+egfr_net control, the cost of initializing extra caches outweighed the
+benefit of eliminating the last 131 misses. The default is to use up
+to four caches. Future tuning should price cache fills against expected
+miss savings and retain reusable descriptors across launches.
+
+### Release checks
+
+The [register test](../stage2/sim_w7_ddr.py) passed 4,737 transactions in
+XSim across 1, 5 and 16 active streams, including 167 cold replays.
+The board capacity check exercised 32,768 reactions, 2,048 species,
+128 blocks and 131,072 dependency edges. All 32,768 final counts and
+393,216 dependency updates agreed with the reference.
+
+Loading the archived v12 bundle from scratch took 92.588 s including
+startup verification. With it resident, the supervisor ran 32 BCR streams
+at T=.01, seed 73. All 1,122 species agreed with C to within 1.75e-10 in
+mean and 1.61e-9 in variance. The CLI repeated the run with 657,887 events,
+812,935 hits, zero misses and no reload. The shorter horizon selects a
+different set of blocks (0, 3, 4, 5) from the T=.1 throughput run.
+
+```sh
+ssafpga supervise third_party/catalyst_models/BCR.net 0.01 --devices board --seed 73 -n 32 --json bcr.json
+```
+
+### Reproduce the proposal comparison
+
+Use the v11 build prerequisites above and a new output directory.
+
+```powershell
+python stage2/sim_w7_ddr.py
+New-Item -ItemType Directory stage3/build/img_w7_ddr_pl_net
+Copy-Item stage2/build/w7_ddr_sim/lane_model_pkg.sv stage3/build/img_w7_ddr_pl_net
+Push-Location stage3/build/img_w7_ddr_pl_net
+vivado -mode batch -source ../../synth/build_image.tcl -tclargs 1 2 1 32768 0 3
+Pop-Location
+./stage3/arm/build_ssab.ps1 -Proposals
+python stage3/run_w7_ddr.py --proposals --slots 16 --repeats 4 --audit-seeds 79 89 --check-capacity --load --archive --output study/results/w7_ddr_pl_bcr16.json
+python stage3/run_w7_ddr.py --proposals --slots 8 --output study/results/w7_ddr_pl_bcr.json
+python stage3/run_w7_ddr.py --proposals --model egfr_net --T .1 --capacity 256 --slots 8 --repeats 3 --output study/results/w7_ddr_pl_egfr.json
+python stage3/run_w7_ddr.py --proposals --model multisite2 --T 1 --capacity 64 --slots 8 --repeats 3 --output study/results/w7_ddr_pl_multisite2.json
 ```
 
 ## Reproduce the single-lane hardware test

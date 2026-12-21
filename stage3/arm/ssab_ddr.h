@@ -13,7 +13,13 @@ typedef struct { u64 a,b; } Stream;
 typedef struct { u32 first, size, base, offset; } Block;
 static u32 model[MODEL_WORDS], received, token;
 static u32 n,m,blocks,mode,slots,scale;
-static u64 end, global[2*BLOCKS], sub[4*D_M+2*LEAVES], masses[D_M];
+#ifdef SSA_W7_PROPOSALS
+enum { CACHE=4, PROPOSALS=130 };
+static u32 pin[CACHE], packed[D_M][4];
+#else
+enum { CACHE=1 };
+#endif
+static u64 end, global[2*BLOCKS], sub[4*D_M+2*LEAVES*CACHE], masses[D_M];
 static u32 edges[4*D_M], ptr[D_N+1], cursor[D_N], counts[SLOTS][D_N], hi[D_N], lo[D_N];
 static uint8_t owner[D_M], marked[D_N];
 static u32 dirty[4*SLOTS], selections[BLOCKS];
@@ -98,8 +104,13 @@ static void interval(u32 i,u32 mn,u32 mx) {
     hi[i]=mx>MAX_COUNT ? MAX_COUNT : mx;
 }
 static inline void write64(u32 reg,u32 index,u64 value) {
+#ifdef SSA_W7_PROPOSALS
+    REG[16]=(u32)value;
+    REG[17]=(u32)(value>>32);
+#else
     REG[2]=(u32)value;
     REG[3]=(u32)(value>>32);
+#endif
     REG[reg]=index;
 }
 static void update(u32 j,int live) {
@@ -113,7 +124,13 @@ static void update(u32 j,int live) {
     for (u32 k=page[id].base+local; k; k>>=1) tree[k]+=delta;
     for (u32 k=BLOCKS+id; k; k>>=1) global[k]+=delta;
     if (live && mode!=SOFTWARE) {
+#ifdef SSA_W7_PROPOSALS
+        REG[18]=(u32)next;
+        REG[19]=(u32)(next>>32);
+        write64(8,(id<<12)|local,delta);
+#else
         write64(6,(id<<12)|local,delta);
+#endif
         patches++;
     }
 }
@@ -152,15 +169,26 @@ selected:
     return page[id].first+local;
 }
 
+#ifdef SSA_W7_PROPOSALS
+#include "ssab_proposals.h"
+#else
+static int resident(u32 id) { return id==mode; }
+#endif
+
 static void prepare(void) {
     if (received<3) fail(30,received);
     n=model[0]; m=model[1]; blocks=model[2];
     if (!n || n>D_N || !m || m>D_M || !blocks || blocks>BLOCKS ||
+#ifndef SSA_W7_PROPOSALS
         (mode>=blocks && mode!=NO_PIN && mode!=SOFTWARE) ||
+#endif
         received!=3+blocks+COEFF+n+9*m || out_cap<HEADER+blocks+n*slots) fail(30,m);
+#ifdef SSA_W7_PROPOSALS
+    for (u32 b=0;b<CACHE;b++) if (pin[b]!=BLOCKS && pin[b]>=blocks) fail(45,b);
+#endif
     u32 first=0, offset=0;
     for (u32 b=0; b<blocks; b++) {
-        u32 size=model[3+b], base=(b==mode ? LEAVES : 1);
+        u32 size=model[3+b], base=(resident(b) ? LEAVES : 1);
         if (!size || size>LEAVES || first+size>m) fail(31,b);
         while (base<size) base*=2;
         page[b]=(Block){first,size,base,offset};
@@ -168,7 +196,7 @@ static void prepare(void) {
         offset+=2*base;
         first+=size;
     }
-    if (first!=m || offset>4*D_M+2*LEAVES) fail(31,first);
+    if (first!=m || offset>4*D_M+2*LEAVES*CACHE) fail(31,first);
     memcpy(coeff,model+3+blocks,sizeof coeff);
     // Bound the signed Horner intermediates even for malformed uploads.
     for (int a=0;a<2;a++) for (int b=0;b<256;b++) for (int k=0;k<3;k++) {
@@ -207,6 +235,9 @@ static void prepare(void) {
                 if (!d || d< -128 || d>127) fail(32,j);
             }
         }
+#ifdef SSA_W7_PROPOSALS
+        if (mode==PROPOSALS) pack_channel(j,r);
+#endif
         update(j,0);
     }
     for (u32 i=0;i<n;i++) { ptr[i+1]+=ptr[i]; cursor[i]=ptr[i]; }
@@ -214,6 +245,9 @@ static void prepare(void) {
         u32 f=channels[9*j+k];
         if (f<n) edges[cursor[f]++]=j;
     }
+#ifdef SSA_W7_PROPOSALS
+    if (mode==PROPOSALS) load_pl();
+#else
     if (mode!=SOFTWARE) {
         if (REG[0]!=0x55b70101u) fail(39,0);
         REG[1]=mode<blocks ? mode|128 : 0;
@@ -221,6 +255,7 @@ static void prepare(void) {
         if (mode<blocks)
             for (u32 k=1;k<LEAVES;k++) write64(5,k,sub[page[mode].offset+2*k]);
     }
+#endif
 }
 
 static void simulate(void) {
@@ -285,7 +320,18 @@ static void run_program(const u32 *a,u32 words) {
     }
     if (a[0]!=RUN || words<8 || a[1]!=token || a[2]!=received) fail(43,words);
     mode=a[3]; slots=a[4]; scale=a[5]; end=join(a+6);
-    if (!slots || slots>SLOTS || !end || scale>117 || words!=8+4*slots) fail(44,slots);
+    u32 extra=0;
+#ifdef SSA_W7_PROPOSALS
+    if (mode!=SOFTWARE && mode!=PROPOSALS) fail(44,mode);
+    extra=mode==PROPOSALS;
+    for (u32 b=0;b<CACHE;b++) {
+        u32 v=extra ? (a[words-1]>>(8*b))&255 : 0;
+        if (v && v<128) fail(45,b);
+        pin[b]=v ? v-128 : BLOCKS;
+        for (u32 i=0;i<b;i++) if (v && pin[i]==pin[b]) fail(45,b);
+    }
+#endif
+    if (!slots || slots>SLOTS || !end || scale>117 || words!=8+4*slots+extra) fail(44,slots);
     for (u32 k=0;k<slots;k++) {
         rng[k]=(Stream){join(a+8+4*k),join(a+10+4*k)};
         if (!(rng[k].a|rng[k].b)) fail(44,k);
@@ -293,7 +339,11 @@ static void run_program(const u32 *a,u32 words) {
     u64 before=ticks();
     prepare();
     u64 load=ticks()-before;
-    simulate();
+#ifdef SSA_W7_PROPOSALS
+    if (mode==PROPOSALS) simulate_pl();
+    else
+#endif
+        simulate();
     out[0]=proposals; out[1]=pauses; out[2]=scans; out[3]=repairs;
     out[4]=hits; out[5]=misses; out[6]=patches; out[7]=mode;
     out[8]=load; out[9]=load>>32; out[10]=n; out[11]=blocks;

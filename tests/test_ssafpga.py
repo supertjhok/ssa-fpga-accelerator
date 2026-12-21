@@ -29,6 +29,65 @@ def test_model_info():
     assert r.change == {"A()": -1, "DA()": -1, "DAp()": 1}
 
 
+def test_public_partition_and_info(capsys, monkeypatch):
+    from ssafpga import cli, partition
+    m = Model.load(VILAR)
+    plan = partition(m, 1)
+    assert m.board_family == "direct"
+    assert plan["sizes"] == [16] and plan["pins"] == [0]
+    assert sorted(plan["order"]) == list(range(16))
+    assert main(["partition", str(VILAR), "1", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["ticket"] == plan["ticket"]
+    monkeypatch.setattr(cli, "_load", lambda a: m.with_growth(.01))
+    assert main(["info", str(VILAR), "--json"]) == 0
+    info = json.loads(capsys.readouterr().out)
+    assert not info["plain"] and info["board_family"] is None and info["reactions_list"] is None
+    assert main(["info", str(VILAR)]) == 0
+
+
+def test_offline_inventory(tmp_path, monkeypatch, capsys):
+    from ssafpga import image_inventory, images
+    monkeypatch.setenv("SSA_IMAGE_STORE", str(tmp_path))
+    assert all(row["status"] == "missing" for row in image_inventory())
+    folder = tmp_path / images.W7_DDR_PL
+    folder.mkdir()
+    for f in images.FILES:
+        (folder / f).write_bytes(b"test")
+    (folder / "image_id.txt").write_text("55B80101")
+    (folder / "ssajob.version").write_text("12")
+    (folder / "manifest.json").write_text(json.dumps(images._manifest(folder, folder.name)))
+    assert main(["images", "--json"]) == 0
+    row, = [r for r in json.loads(capsys.readouterr().out) if r["status"] == "verified"]
+    assert row["image_id"] == "55B80101" and row["server"] == 12
+    (folder / "ssa_zc706.bit").write_bytes(b"damaged")
+    assert main(["images"]) == 1
+    assert "invalid" in capsys.readouterr().out
+
+
+@need_exe
+def test_supervisor_interface(tmp_path, monkeypatch):
+    from ssafpga import Plan, Preferences, Result, engines, run, supervise
+    monkeypatch.setattr(engines, "ALL", [engines.LaneC])
+    monkeypatch.setattr(supervise, "LOG", tmp_path / "log.jsonl")
+    path = ROOT / "stage1/tests/models/decay.net"
+    prefs = Preferences(devices=("cpu",), n=256, threads=2, outputs=("A()",), order=2)
+    r = run(Model.load(path), 1, prefs, times=(.5, 1), seed=73, verbose=False)
+    assert isinstance(r, Result) and isinstance(r.plan, Plan)
+    assert r.at(.5)["stats"]["mean"][0] > r.at()["stats"]["mean"][0]
+    preview = run(Model.load(path), 1, prefs, times=(.5, 1), plan_only=True, verbose=False)
+    assert "plan only" in preview.report() and not preview.stats
+    out = tmp_path / "run.json"
+    args = ["supervise", str(path), "1", "--devices", "cpu", "--times", ".5", "1",
+            "--outputs", "A()", "--threads", "2", "--order", "2", "-n", "256",
+            "--check-stages", "2", "--check-power", ".8", "--seed", "73", "--json", str(out)]
+    assert main(args) == 0
+    data = json.loads(out.read_text())
+    assert data["times"] == [.5, 1] and data["stats"] == r.to_json()["stats"]
+    assert main(args + ["--plan-only"]) == 0
+    assert not json.loads(out.read_text())["chunks"]
+    assert main(args + ["--no-cpu"]) == 2
+
+
 def test_sbml_round_trip(tmp_path):
     m = Model.load(VILAR)
     m2 = Model.load(m.to_sbml(tmp_path / "v.xml"))

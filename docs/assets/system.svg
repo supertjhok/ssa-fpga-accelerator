@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="550" viewBox="0 0 1080 550" role="img" aria-labelledby="title desc">
+  <title id="title">From reaction networks to ensemble statistics</title>
+  <desc id="desc">Python or the command line imports SBML or BioNetGen into a shared representation. The supervisor schedules compatible CPU, CUDA and ZC706 engines. The board receives jobs over 10G. Results are combined and approximations checked against exact samples.</desc>
+  <defs>
+    <style>
+      text{font-family:'Segoe UI',Arial,sans-serif;fill:#123548;font-size:18px}
+      .h{font-size:24px;font-weight:700}
+      .tag{font-size:15px;font-weight:700;letter-spacing:1.7px;fill:#046972}
+      .w{fill:white}
+      .line{fill:none;stroke:#087d85;stroke-width:3;stroke-linejoin:round}
+      .box{fill:white;stroke:#c4dce0;stroke-width:2}
+    </style>
+    <marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0 1 7 4 0 7Z" fill="#087d85"/></marker>
+  </defs>
+  <rect width="1080" height="550" rx="20" fill="#f1f7f8"/>
+  <rect class="box" x="24" y="24" width="303" height="119" rx="13"/>
+  <text x="46" y="55" class="tag">PYTHON  /  CLI</text>
+  <text x="46" y="90" class="h">Reaction network</text>
+  <text x="46" y="120">SBML or BioNetGen .net</text>
+  <rect class="box" x="373" y="24" width="312" height="119" rx="13"/>
+  <text x="395" y="55" class="tag">COMPILER</text>
+  <text x="395" y="90" class="h">Shared model IR</text>
+  <text x="395" y="120">Features, laws and events</text>
+  <rect x="731" y="24" width="325" height="119" rx="13" fill="#123548"/>
+  <text x="753" y="55" class="tag" style="fill:#5ee3dc">SUPERVISOR</text>
+  <text x="753" y="90" class="h w">Select engines</text>
+  <text x="753" y="120" class="w">Accuracy, time and energy</text>
+  <g class="line" marker-end="url(#arr)">
+    <path d="M328 84H368"/><path d="M686 84H726"/>
+    <path d="M893 143V177H174V220"/>
+    <path d="M499 177V220"/><path d="M893 177V220"/>
+  </g>
+  <g fill="#087d85"><circle cx="499" cy="177" r="5"/><circle cx="893" cy="177" r="5"/></g>
+  <text x="751" y="206" class="tag">10G ETHERNET</text>
+  <rect x="24" y="225" width="300" height="177" rx="13" class="box"/>
+  <rect x="349" y="225" width="300" height="177" rx="13" class="box"/>
+  <rect x="674" y="225" width="382" height="177" rx="13" fill="#def4f2" stroke="#087d85" stroke-width="2"/>
+  <g fill="#0daeb2"><circle cx="51" cy="260" r="8"/><circle cx="376" cy="260" r="8"/></g>
+  <circle cx="701" cy="260" r="8" fill="#ffae32"/>
+  <text x="70" y="268" class="h">CPU</text>
+  <text x="45" y="305">Direct and rejection SSA</text>
+  <text x="45" y="337">Reference simulation</text>
+  <text x="45" y="369">Hybrid and spatial solvers</text>
+  <text x="395" y="268" class="h">CUDA GPU</text>
+  <text x="370" y="305">Parallel ensembles</text>
+  <text x="370" y="337">Direct SSA and tau leaping</text>
+  <text x="370" y="369">Spatial splitting</text>
+  <text x="720" y="268" class="h">Zynq ZC706</text>
+  <text x="695" y="305">ARM server and PS DDR</text>
+  <text x="695" y="337">FPGA direct, spatial or RSSA lanes</text>
+  <text x="695" y="369">DDR mode with four cached blocks</text>
+  <path d="M174 403V432H865V403M499 403V432" class="line"/>
+  <circle cx="499" cy="432" r="5" fill="#087d85"/>
+  <path d="M499 432V458" class="line" marker-end="url(#arr)"/>
+  <rect x="24" y="463" width="1032" height="65" rx="13" fill="#123548"/>
+  <text x="46" y="504" class="h w">Merge results</text>
+  <text x="249" y="503" class="w">Moments and standard errors</text>
+  <circle cx="516" cy="497" r="4" fill="#ffae32"/>
+  <text x="536" y="503" class="w">Bias checks for approximations</text>
+  <circle cx="823" cy="497" r="4" fill="#ffae32"/>
+  <text x="844" y="503" class="w">Run provenance</text>
+</svg>

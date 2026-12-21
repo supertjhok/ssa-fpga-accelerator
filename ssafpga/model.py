@@ -15,7 +15,8 @@ from pathlib import Path
 
 from .config import ROOT
 
-for _d in ("stage0", "stage1", "stage2", "compiler"):
+# Editable installs also need the study namespace when invoked outside the checkout.
+for _d in ("", "stage0", "stage1", "stage2", "compiler"):
     if str(ROOT / _d) not in sys.path:
         sys.path.insert(0, str(ROOT / _d))
 
@@ -158,8 +159,7 @@ class Model:
 
     @property
     def lane_size(self) -> tuple[int, int] | None:
-        """The smallest board lane size (reactions, species) that holds the model, or None. Only
-        plain models of order <= 2 fit today's lanes (growth, events and rate laws: W5)."""
+        """The smallest direct lane for a plain model, or None. See board_family for W7."""
         if not self.plain or self.max_order > 2:
             return None
         for (m, n) in IMAGES:
@@ -180,11 +180,25 @@ class Model:
         cfg = LaneConfig(count_bits=count_bits)
         return CompiledModel.from_network(self.network, cfg.Mc), cfg
 
+    @property
+    def board_family(self) -> str | None:
+        """Static geometry hint only. The supervisor checks features, arithmetic and releases."""
+        if self.lane_size:
+            return "direct"
+        if not self.plain or self.max_order > 4 or not self.n_species or not self.n_reactions:
+            return None
+        if self.n_species <= 512 and self.n_reactions <= 4096:
+            return "w7_array"
+        if self.n_species <= 2048 and self.n_reactions <= 32768:
+            return "w7_ddr"
+        return None
+
     def info(self) -> dict:
         size = self.lane_size
         return {"name": self.name, "path": str(self.path), "species": self.n_species,
                 "reactions": self.n_reactions, "max_order": self.max_order,
-                "features": sorted(self.features), "unsupported": self.unsupported,
+                "features": sorted(self.features), "unsupported": self.unsupported, "plain": self.plain,
+                "board_family": self.board_family,
                 "lane_size": list(size) if size else None, "image": self.image,
                 "lanes_per_image": IMAGES[size] if size else None, "x0": self.x0}
 

@@ -1,0 +1,546 @@
+{
+  "transport": "10G UDP",
+  "image_id": "55B80101",
+  "server": 12,
+  "pl_hz": 200000000.0,
+  "server_checks": {
+    "129": 0,
+    "[]": 0,
+    "[0]": 523,
+    "[1]": 406,
+    "[2]": 22,
+    "[1, 0, 2]": 951,
+    "[2, 0, 1]": 951
+  },
+  "model": "multisite2",
+  "T": 1.0,
+  "slots": 8,
+  "seed": 73,
+  "compile_s": 0.0585336999502033,
+  "audit": [],
+  "species": 66,
+  "reactions": 288,
+  "block_sizes": [
+    64,
+    64,
+    64,
+    64,
+    32
+  ],
+  "plan": {
+    "pilot": {
+      "mode": "diag",
+      "expected_events": 52191.950404291565,
+      "wall_s": 0.02102999994531274
+    },
+    "capacity": 64,
+    "blocks": 5,
+    "objective": "repairs",
+    "residency": {
+      "block": 0,
+      "weight": "expected_firings",
+      "share": 0.46092454649635517,
+      "weights": [
+        24056.55107085835,
+        12070.02805216538,
+        8863.188506615305,
+        5952.140561986779,
+        1250.0422126657536
+      ]
+    },
+    "species_limit": 512,
+    "max_species": 47,
+    "block_counts": {
+      "input": 5,
+      "topology": 5,
+      "topology_density": 5,
+      "mfk_activity": 5,
+      "mfk_activity_density": 5,
+      "mfk_excursions": 5,
+      "mfk_excursions_density": 5
+    },
+    "predicted_cost": {
+      "repairs": {
+        "input": 292.7005844678857,
+        "topology": 535.5091709658849,
+        "topology_density": 541.7882437299281,
+        "mfk_activity": 570.9944342224641,
+        "mfk_activity_density": 518.3326423842999,
+        "mfk_excursions": 415.46519855654924,
+        "mfk_excursions_density": 418.4802776582073
+      },
+      "populations": {
+        "input": 226435.44611329614,
+        "topology": 156733.33957823965,
+        "topology_density": 156914.78436933833,
+        "mfk_activity": 167024.28748805242,
+        "mfk_activity_density": 161060.15563834543,
+        "mfk_excursions": 271653.4400022441,
+        "mfk_excursions_density": 298873.08130565105
+      }
+    },
+    "choices": {
+      "repairs": "input",
+      "populations": "topology"
+    },
+    "chosen": "input",
+    "plan_s": 0.029398799873888493
+  },
+  "ticket": 1357726403,
+  "upload": {
+    "words": 5738,
+    "chunks": 1,
+    "retries": 0,
+    "wall_s": 0.004742699908092618
+  },
+  "runs": [
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 0,
+      "misses": 621254,
+      "patches": 0,
+      "mode": 129,
+      "pins": [],
+      "load_s": 0.0001368725,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.6397438175,
+      "wall_s": 0.6414218998979777,
+      "udp": {
+        "requests": 262,
+        "retries": 0
+      },
+      "run_events_s": 652387.7036138767,
+      "wall_events_s": 650680.9325755544,
+      "checked": 528,
+      "selector": "arm",
+      "predicted_share": 0.0,
+      "with_upload_events_s": 645905.0838211505
+    },
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 284412,
+      "misses": 336842,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0
+      ],
+      "load_s": 0.0019430075,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.6337406225,
+      "wall_s": 0.6370163999963552,
+      "udp": {
+        "requests": 262,
+        "retries": 0
+      },
+      "run_events_s": 658567.5356482296,
+      "wall_events_s": 655180.9341209866,
+      "checked": 528,
+      "selector": "one",
+      "predicted_share": 0.46092454649635517,
+      "with_upload_events_s": 650339.0447632786
+    },
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 428014,
+      "misses": 193240,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0,
+        1
+      ],
+      "load_s": 0.00347237,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.4037434,
+      "wall_s": 0.4103409999515861,
+      "udp": {
+        "requests": 177,
+        "retries": 0
+      },
+      "run_events_s": 1033728.3532065168,
+      "wall_events_s": 1017107.7227214491,
+      "checked": 528,
+      "selector": "two",
+      "predicted_share": 0.6921867997493568,
+      "with_upload_events_s": 1005486.3636926507
+    },
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 606052,
+      "misses": 15202,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "load_s": 0.0065106225,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.09887777,
+      "wall_s": 0.10632860008627176,
+      "udp": {
+        "requests": 57,
+        "retries": 0
+      },
+      "run_events_s": 4220979.093683039,
+      "wall_events_s": 3925199.801947605,
+      "checked": 528,
+      "selector": "resident",
+      "predicted_share": 0.9760491377888234,
+      "with_upload_events_s": 3757595.3466032753
+    },
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 606052,
+      "misses": 15202,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "load_s": 0.0065128125,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.09887627,
+      "wall_s": 0.10810119984671474,
+      "udp": {
+        "requests": 58,
+        "retries": 0
+      },
+      "run_events_s": 4221043.127941619,
+      "wall_events_s": 3860835.9628922646,
+      "checked": 528,
+      "selector": "resident",
+      "predicted_share": 0.9760491377888234,
+      "with_upload_events_s": 3698569.447766889
+    },
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 428014,
+      "misses": 193240,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0,
+        1
+      ],
+      "load_s": 0.00347145,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.403848105,
+      "wall_s": 0.41173180006444454,
+      "udp": {
+        "requests": 161,
+        "retries": 0
+      },
+      "run_events_s": 1033460.340243518,
+      "wall_events_s": 1013672.0067157173,
+      "checked": 528,
+      "selector": "two",
+      "predicted_share": 0.6921867997493568,
+      "with_upload_events_s": 1002128.5817679625
+    },
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 284412,
+      "misses": 336842,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0
+      ],
+      "load_s": 0.0019526175,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.633817625,
+      "wall_s": 0.638701300136745,
+      "udp": {
+        "requests": 258,
+        "retries": 0
+      },
+      "run_events_s": 658487.5262817123,
+      "wall_events_s": 653452.5605484812,
+      "checked": 528,
+      "selector": "one",
+      "predicted_share": 0.46092454649635517,
+      "with_upload_events_s": 648636.0894979466
+    },
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 0,
+      "misses": 621254,
+      "patches": 0,
+      "mode": 129,
+      "pins": [],
+      "load_s": 0.00013378,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.6404699,
+      "wall_s": 0.643851799890399,
+      "udp": {
+        "requests": 263,
+        "retries": 0
+      },
+      "run_events_s": 651648.1102390604,
+      "wall_events_s": 648225.2594013811,
+      "checked": 528,
+      "selector": "arm",
+      "predicted_share": 0.0,
+      "with_upload_events_s": 643485.2594797947
+    },
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 0,
+      "misses": 621254,
+      "patches": 0,
+      "mode": 129,
+      "pins": [],
+      "load_s": 0.000125455,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.640412495,
+      "wall_s": 0.6431412999518216,
+      "udp": {
+        "requests": 252,
+        "retries": 0
+      },
+      "run_events_s": 651706.5223719596,
+      "wall_events_s": 648941.3757618504,
+      "checked": 528,
+      "selector": "arm",
+      "predicted_share": 0.0,
+      "with_upload_events_s": 644190.9355536517
+    },
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 284412,
+      "misses": 336842,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0
+      ],
+      "load_s": 0.0019413325,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.6353374925,
+      "wall_s": 0.6402332000434399,
+      "udp": {
+        "requests": 233,
+        "retries": 0
+      },
+      "run_events_s": 656912.278791732,
+      "wall_events_s": 651889.0303903047,
+      "checked": 528,
+      "selector": "one",
+      "predicted_share": 0.46092454649635517,
+      "with_upload_events_s": 647095.4961749162
+    },
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 428014,
+      "misses": 193240,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0,
+        1
+      ],
+      "load_s": 0.003469965,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.4043260425,
+      "wall_s": 0.4116770999971777,
+      "udp": {
+        "requests": 155,
+        "retries": 0
+      },
+      "run_events_s": 1032238.7284761654,
+      "wall_events_s": 1013806.6946227062,
+      "checked": 528,
+      "selector": "two",
+      "predicted_share": 0.6921867997493568,
+      "with_upload_events_s": 1002260.2193626331
+    },
+    {
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 606052,
+      "misses": 15202,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "load_s": 0.0065092925,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "events": 417361,
+      "run_s": 0.0986338725,
+      "wall_s": 0.10659440001472831,
+      "udp": {
+        "requests": 51,
+        "retries": 0
+      },
+      "run_events_s": 4231416.545061637,
+      "wall_events_s": 3915412.066134174,
+      "checked": 528,
+      "selector": "resident",
+      "predicted_share": 0.9760491377888234,
+      "with_upload_events_s": 3748624.674877605
+    }
+  ],
+  "means": {
+    "arm": {
+      "run_events_s": 651914.1120749656,
+      "wall_events_s": 649282.5225795953,
+      "with_upload_events_s": 644527.0929515322,
+      "load_s": 0.00013203583333333335,
+      "run_s": 0.6402087375,
+      "wall_s": 0.6428049999133995
+    },
+    "one": {
+      "run_events_s": 657989.1135738913,
+      "wall_events_s": 653507.5083532576,
+      "with_upload_events_s": 648690.2101453805,
+      "load_s": 0.0019456525,
+      "run_s": 0.6342985800000001,
+      "wall_s": 0.6386503000588467
+    },
+    "two": {
+      "run_events_s": 1033142.4739754001,
+      "wall_events_s": 1014862.1413532909,
+      "with_upload_events_s": 1003291.7216077488,
+      "load_s": 0.0034712616666666665,
+      "run_s": 0.4039725158333333,
+      "wall_s": 0.41124996667106944
+    },
+    "resident": {
+      "run_events_s": 4224479.588895432,
+      "wall_events_s": 3900482.6103246813,
+      "with_upload_events_s": 3734929.8230825895,
+      "load_s": 0.006510909166666667,
+      "run_s": 0.09879597083333333,
+      "wall_s": 0.10700806664923827
+    }
+  }
+}

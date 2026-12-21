@@ -7,6 +7,23 @@ output.
 
 ## 1. Concepts
 
+Start with the supervisor for a new model. It checks the model features against
+available CPU, CUDA and ZC706 engines and can combine independent batches.
+It uses exact methods by default. With a positive bias tolerance, it can also
+evaluate approximate methods against an exact sample.
+
+```sh
+ssafpga info stage1/tests/models/decay.net
+ssafpga supervise stage1/tests/models/decay.net 1 --devices cpu --times 0.5 1 --order 2 -n 256 --threads 2 --json decay.json
+```
+
+Read `plan` for the predicted costs, `chunks` for completed work and `stats`
+and `se` for moments and standard errors. To inspect a plan before production,
+add `--plan-only`. It can run short pilots. See the [CLI](command_reference.md#ssafpga-supervise-model-t)
+for output selection, uncertainty targets and device restrictions.
+
+### Direct-lane concepts
+
 **What is simulated.** A well-mixed reaction network under the chemical master equation, by
 Gillespie's direct method: exact trajectories, one reaction event at a time. Each reaction j has a
 propensity `a_j = c_j × Π_i C(x_i, n_ij)`, where `x_i` are molecule counts, `n_ij` the molecules of
@@ -73,8 +90,8 @@ ssafpga config                   # shows the tool paths in effect
 ```
 
 RTL simulation needs AMD Vivado 2026.1 (xsim). The board also needs Vitis 2026.1 and a ZC706
-connected over JTAG. Tool locations default to those used in development; set environment
-variables to point elsewhere:
+with a 10G link for jobs and JTAG for programming. Override the development
+paths with these environment variables.
 
 | Variable | Default | Used for |
 |---|---|---|
@@ -132,20 +149,22 @@ SBML Level 2 or 3 (`.xml` or `.sbml`), read through python-libsbml ([compiler/](
   `--convention literal` takes it literally.
 - **COPASI:** `--convention copasi` reproduces COPASI's stochastic reading of laws.
 - **Units:** `--substance-units` overrides the declared substance unit (item or mole).
-- **Not supported on the lane:** reactions of order 3 or more, rational laws (Michaelis–Menten,
-  Hill), explicit time dependence, rules and events. Loading a model that has any of these fails
-  and names the reactions. `python compiler/sbml_import.py MODEL.xml` prints the full
-  classification.
+- **Other features** are preserved in the model IR. `ssafpga info` reports
+  unsupported constructs. Higher orders, rules and events require compatible
+  engines. Check the [feature matrix](work_plan.md) for coverage.
 
-`ssafpga export` writes any model back out as SBML. The stochastic style keeps counts in items; the
-deterministic style uses concentrations in moles, as BioNetGen and COPASI export ODE models.
+Use `ssafpga export` to write a plain network as SBML. The stochastic style
+keeps counts in items. The deterministic style uses concentrations in moles.
 
 ### Will it fit?
 
-`ssafpga info MODEL` prints the species, the reactions in canonical form and the smallest board
-image whose lane holds the model. A reversible SBML reaction counts as two lane channels. A model
-with more than 32 reactions or 16 species fits no image. Such a model runs in the software model,
-or in RTL simulation with a lane built for that model (`ssafpga check` without `--size`).
+The direct lanes take up to 32 reactions and 16 species. For plain mass-action
+models through order four, the supervisor can route larger networks to W7.
+The five-lane array fits 4,096 reactions and 512 species per model. Beyond that,
+the DDR image fits up to 32,768 reactions and 2,048 species across 128 blocks.
+These limits describe storage. Rate ranges, dependencies, requested outputs and
+other features still affect eligibility. Use `ssafpga info MODEL` for a geometry
+hint and `ssafpga supervise MODEL T --plan-only` for actual choices.
 
 ## 4. Simulating in software
 
@@ -191,7 +210,30 @@ ssafpga check-top --size 16 16 A.net:5 --refill 64 --dma 12
 
 ## 6. Running on the board
 
-### Images and ARM programs
+### Choose and reuse a 10G image
+
+Run `ssafpga images` to check the saved bundles. The supervisor can load a
+matching bitstream and ARM server, then reuse the resident image for further jobs.
+Connect the SFP+ link for job submission and readout. JTAG is needed for cold
+programming. See [saved releases](../stage3/README.md#saved-10g-images)
+for building and archiving the matching files.
+
+For the large-network example, fetch the Catalyst models once, check the layout
+offline, then run a board-only ensemble.
+
+```sh
+python stage0/fetch_third_party.py
+ssafpga partition third_party/catalyst_models/BCR.net 0.1
+ssafpga supervise third_party/catalyst_models/BCR.net 0.1 --devices board -n 16 --seed 73 --json bcr.json
+```
+
+On v12 the FPGA generates proposals, consumes per-stream random numbers and
+decides acceptance. Check `chunks[].w7` in the JSON for the image ID, resident
+blocks, hits, misses and timing. Cold lookups and bound repairs require ARM work.
+[The W7 measurements](w7_design_b.md#ddr-proposal-measurements) separate
+staging, simulation and 10G overhead.
+
+### Direct-lane images and ARM programs
 
 The bitstreams and ARM executables are build products, not committed. Build them once.
 
@@ -218,7 +260,10 @@ which builds:
 
 Both build at -O2; the Vitis template's default -O0 is 3–4× slower.
 
-### A run
+### Low-level JTAG diagnostic
+
+The following example uses a separate register-test build and `ssarun`.
+For production jobs on the 10G images use [the supervisor](#choose-and-reuse-a-10g-image).
 
 ```
 ssafpga board --size 32 16 --lanes 5 --program \

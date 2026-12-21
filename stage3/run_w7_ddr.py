@@ -33,25 +33,33 @@ def validate(row, final, ref, sizes):
     row["checked"] = len(final)
 
 
-def check_server(link, *_):
+def check_server(link, *_, variant=images.W7_DDR):
     from bngnet import Network, Reaction
-    ddr.require_idle(link)
+    ddr.require_idle(link, variant)
     # Disconnected, interleaved, empty and changing subtrees.
     model = SimpleNamespace(network=Network("three", ["x","y"], [5,7], [
         Reaction(a,b,c,c,str(c)) for a,b,c in [
             ({0:1},{1:1},3.), ({1:1},{0:1},2.), ({},{},0.), ({0:2},{},.01),
             ({},{0:1},1.), ({1:1},{},.5)]], {}))
-    p = ddr.compile_model(model, 4., 2)
+    p = ddr.compile_model(model, 4., 2, variant)
     ddr.upload(link, p)
     ref = p.lane.run(5, 29, deferred=True)
     checks = {}
-    for mode in [ddr.SOFTWARE, ddr.NO_PIN, *range(len(p.sizes))]:
+    accelerated = variant == images.W7_DDR_PL
+    modes = [ddr.SOFTWARE, ddr.NO_PIN, *range(len(p.sizes))]
+    if accelerated:
+        modes = [ddr.SOFTWARE, [], *([b] for b in range(len(p.sizes))), p.pins, p.pins[::-1]]
+    for mode in modes:
         row, final = ddr.run(link, p, 29, 5, mode)
         validate(row, final, ref, p.sizes)
         checks[str(mode)] = row["hits"]
     bad = p.command(29, 5)
     bad[1] ^= 1
-    for words, code in ((bad, 43), ([ddr.STAGE, p.ticket, 2, 0], 42)):
+    rejected = [(bad, 43), ([ddr.STAGE, p.ticket, 2, 0], 42)]
+    if accelerated:
+        cmd = p.command(29, 5)
+        rejected.extend([([*cmd[:-1], pin], 45) for pin in (0x8080, 0xff, 1)])
+    for words, code in rejected:
         r = net.run_job(link, words, cb=24, batches=1, timeout=3)
         if r.status != net.ST_ERROR or r.err[0] != code or r.out:
             raise RuntimeError("invalid DDR transfer accepted")
@@ -59,20 +67,21 @@ def check_server(link, *_):
     return checks
 
 
-def check_capacity(link):
+def check_capacity(link, variant=images.W7_DDR):
     """All descriptor, edge, root, slot and species addresses in one upload."""
     from bngnet import Network, Reaction
     lhs = {0: 1, 1: 1, 2046: 1, 2047: 1}
     off = Reaction(lhs, lhs, 0., 0., "0")
     last = Reaction(lhs, {}, .5, .5, ".5")
     network = Network("limit", list(map(str, range(2048))), [4]*2048, [off]*32767+[last], {})
-    program = ddr.compile_model(SimpleNamespace(network=network), .25, 256)
+    program = ddr.compile_model(SimpleNamespace(network=network), .25, 256, variant)
     if program.sizes != [256]*128 or program.order[-1] != 32767:
         raise RuntimeError("capacity test requires 128 full blocks in input order")
     upload = ddr.upload(link, program)
     ref = program.lane.run(16, 73, deferred=True)
     rows = []
-    for mode in [ddr.SOFTWARE, 0, 127]:
+    modes = [ddr.SOFTWARE, [0], [0, 1, 2, 127]] if variant == images.W7_DDR_PL else [ddr.SOFTWARE, 0, 127]
+    for mode in modes:
         row, final = ddr.run(link, program, 73, 16, mode)
         validate(row, final, ref, program.sizes)
         if row["updates"] < 131072 or not row["events"] or row["selections"][127] != row["candidates"]:
@@ -82,15 +91,21 @@ def check_capacity(link):
     return dict(upload=upload, runs=rows)
 
 
-def benchmark(link, model, horizon, slots, seed, repeats, capacity):
+def benchmark(link, model, horizon, slots, seed, repeats, capacity, variant=images.W7_DDR, audit_seeds=()):
     t0 = time.perf_counter()
-    p = ddr.compile_model(Model.load(resolve(model)), horizon, capacity)
+    p = ddr.compile_model(Model.load(resolve(model)), horizon, capacity, variant)
     compile_s = time.perf_counter()-t0
     ref = p.lane.run(slots, seed, deferred=True)
     print(model, len(p.sizes), "blocks, predicted hot", p.hot, "C events", ref["events"], flush=True)
     upload = ddr.upload(link, p)
     modes = [("arm", ddr.SOFTWARE), ("root", ddr.NO_PIN), ("resident", p.hot)]
-    if len(p.sizes)>1:
+    if variant == images.W7_DDR_PL:
+        modes = [("arm", ddr.SOFTWARE), ("one", [p.hot])]
+        if len(p.pins) > 2:
+            modes.append(("two", p.pins[:2]))
+        if len(p.pins) > 1:
+            modes.append(("resident", p.pins))
+    elif len(p.sizes)>1:
         modes.insert(2, ("cold_pin", min((b for b in range(len(p.sizes)) if b!=p.hot),
                                          key=lambda b:p.plan["residency"]["weights"][b])))
     runs = []
@@ -99,6 +114,8 @@ def benchmark(link, model, horizon, slots, seed, repeats, capacity):
             row, final = ddr.run(link, p, seed, slots, mode)
             validate(row, final, ref, p.sizes)
             row["selector"] = label
+            row["predicted_share"] = (sum(p.plan["residency"]["weights"][b] for b in row["pins"]) /
+                                      (sum(p.plan["residency"]["weights"]) or 1))
             row["with_upload_events_s"] = row["events"]/(row["wall_s"]+upload["wall_s"])
             runs.append(row)
             print(label, round(row["run_events_s"]), round(row["wall_events_s"]),
@@ -106,7 +123,16 @@ def benchmark(link, model, horizon, slots, seed, repeats, capacity):
     means = {k: {metric: mean(r[metric] for r in runs if r["selector"]==k)
                  for metric in ("run_events_s","wall_events_s","with_upload_events_s","load_s","run_s","wall_s")}
              for k, _ in modes}
-    return dict(model=model, T=horizon, slots=slots, seed=seed, compile_s=compile_s,
+    audit = []
+    for s in audit_seeds:
+        # Keep the compiled model and residency decision frozen. Do not
+        # pool different trajectories with same-work timing repetitions.
+        oracle = p.lane.run(slots, s, deferred=True)
+        row, final = ddr.run(link, p, s, slots)
+        validate(row, final, oracle, p.sizes)
+        audit.append(dict(seed=s, **row))
+        print("PASS independent seed", s, row["checked"], "populations,", row["misses"], "misses")
+    return dict(model=model, T=horizon, slots=slots, seed=seed, compile_s=compile_s, audit=audit,
                 species=len(p.lane.initial), reactions=len(p.order), block_sizes=p.sizes,
                 plan=p.plan, ticket=p.ticket, upload=upload, runs=runs, means=means)
 
@@ -117,30 +143,33 @@ def main():
     ap.add_argument("--T", type=float, default=.1)
     ap.add_argument("--slots", type=int, default=8)
     ap.add_argument("--seed", type=int, default=73)
+    ap.add_argument("--audit-seeds", type=int, nargs="+", default=[], help="additional C checks on the frozen layout")
     ap.add_argument("--capacity", type=int, default=4096)
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--load", action="store_true")
     ap.add_argument("--archive", action="store_true")
     ap.add_argument("--check-capacity", action="store_true")
+    ap.add_argument("--proposals", action="store_true", help="v12 PL proposal and replay engine")
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
     if not 1 <= args.slots <= 16 or args.repeats<1 or (args.archive and not args.load):
         ap.error("expected 1..16 slots, positive repeats and --load with --archive")
-    name = images.W7_DDR
+    name = images.W7_DDR_PL if args.proposals else images.W7_DDR
     results = dict(transport="10G UDP", image_id=f"{images.RELEASES[name]:08X}",
                    server=images.W7_SERVERS[name], pl_hz=w7.PL_HZ)
     link = net.Link()
     def startup(*a):
-        results["server_checks"] = check_server(*a)
+        results["server_checks"] = check_server(*a, variant=name)
+        if args.check_capacity:
+            results["capacity_checks"] = check_capacity(link, name)
     try:
         loaded = args.load and w7.activate(link, variant=name, validate=startup)
         if not loaded:
             startup(link)
         print("10G", link.info())
-        if args.check_capacity:
-            results["capacity_checks"] = check_capacity(link)
-        results.update(benchmark(link, args.model, args.T, args.slots, args.seed, args.repeats, args.capacity))
-        ddr.require_idle(link)
+        results.update(benchmark(link, args.model, args.T, args.slots, args.seed, args.repeats, args.capacity,
+                                 name, args.audit_seeds))
+        ddr.require_idle(link, name)
     finally:
         link.close()
     if loaded:
