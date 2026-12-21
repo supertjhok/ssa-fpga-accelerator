@@ -16,6 +16,11 @@ from study.run_netstat import resolve
 
 
 def check(row, counts, ref):
+    if "repair_origins" not in ref:
+        raise RuntimeError("Rebuild the C reference with python -m ssafpga build-c --lane-b")
+    scans = sum(n for _, _, n in ref["repair_origins"])
+    if row["species_scans"] != scans:
+        raise RuntimeError(f"species scans: board {row['species_scans']}, reference {scans}")
     for metric, field in (("cycles", "pl_cycles"), ("candidates", "candidates"),
                           ("events", "events"), ("barriers", "update_barriers"),
                           ("recomputed", "updates")):

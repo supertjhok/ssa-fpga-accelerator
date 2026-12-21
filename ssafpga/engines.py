@@ -1247,7 +1247,7 @@ class Board(Engine):
 
 
 class BoardB(Engine):
-    """One to four independent groups of 64 trajectories per W7 Ethernet job."""
+    """One to five independent groups of 64 trajectories per W7 Ethernet job."""
     name, device, method = "board_b", "board", "shared-bound RSSA, Design B over 10G"
     uses_streams = True
     supports = frozenset({"mass_action", "order3"})
@@ -1257,11 +1257,12 @@ class BoardB(Engine):
         self.allow = allow
         self.problem = self.lane = None
         self.width = 1
+        self.private = False
 
     @property
     def image_id(self):
         from . import images, w7
-        return images.RELEASES[w7.BUILDS[self.width]]
+        return images.RELEASES[w7.release(self.width, self.private)]
 
     def streams(self, p):
         return 64
@@ -1292,7 +1293,7 @@ class BoardB(Engine):
         from . import net, w7
         link = Board.link or net.Link(timeout=.2, tries=2)
         try:
-            if w7.serving(link, self.width) and w7.idle(link):
+            if w7.serving(link, self.width, self.private) and w7.idle(link):
                 Board.link = link
                 link.tries = 8
                 return True
@@ -1312,13 +1313,16 @@ class BoardB(Engine):
             self.compile(p)
             # The supervisor only upgrades to a board-tested array. The
             # benchmark can load a candidate directly from its build tree.
-            self.width = 1
-            if (images.store() / images.W7_ARRAY).is_dir():
+            self.width, self.private = 1, False
+            for width, private in ((5, False), (5, True), (4, False)):
+                if not (images.store() / w7.release(width, private)).is_dir():
+                    continue
                 try:
-                    w7.image(4)
-                    self.width = 4
+                    w7.image(width, private)
+                    self.width, self.private = width, private
+                    break
                 except (ValueError, OSError):
-                    pass
+                    continue
             if self.width == 1:
                 w7.image()
         except (ValueError, OverflowError, OSError) as exc:
@@ -1334,7 +1338,7 @@ class BoardB(Engine):
         self.compile(p)
         if Board.link is None:
             Board.link = net.Link()
-        return w7.activate(Board.link, self.width)
+        return w7.activate(Board.link, self.width, self.private)
 
     def run(self, p, n, seed, first=0, threads=20, timeout=None):
         from . import w7
@@ -1355,7 +1359,8 @@ class BoardB(Engine):
             if self.width == 1:
                 row, counts = w7.run(Board.link, self.lane, seed, first+offset)
             else:
-                row, counts = w7.run_array(Board.link, self.lane, seed, first+offset, active)
+                row, counts = w7.run_array(Board.link, self.lane, seed, first+offset, active,
+                                           width=self.width, private=self.private)
                 row.update(flush_s=0., mass_and_node_writes=0)
             groups.append(np.asarray(counts).reshape(active*w7.SLOTS, p.N))
             work += row["events"]

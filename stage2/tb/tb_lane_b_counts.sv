@@ -1,5 +1,11 @@
 `timescale 1ns/1ps
 module tb_lane_b_counts;
+`ifdef W7_FIVE
+    localparam bit PIPE_RAM = 1;
+`else
+    localparam bit PIPE_RAM = 0;
+`endif
+    localparam int LAT = PIPE_RAM ? 7 : 5;
     bit clk, reset, rd_valid, wr_valid;
     logic [5:0] rd_slot, wr_slot;
     logic [2:0] rd_len, wr_len;
@@ -9,12 +15,12 @@ module tb_lane_b_counts;
     wire rd_ready, wr_ready, out_valid;
     wire [5:0] out_slot;
     wire [95:0] counts;
-    lane_b_counts dut(.*);
+    lane_b_counts #(.PIPE_RAM(PIPE_RAM)) dut(.*);
     always #2.5 clk=~clk;
     logic [23:0] reference [32768];
-    logic [95:0] expected [5];
-    logic [5:0] slot [5];
-    int length [5];
+    logic [95:0] expected [LAT];
+    logic [5:0] slot [LAT];
+    int length [LAT];
     int seen, blocked;
     int rfree[4], wfree[4], cycle;
 
@@ -22,7 +28,7 @@ module tb_lane_b_counts;
         #1;
         if (rd_ready !== (rfree[rd_slot%4] <= cycle) ||
             wr_ready !== (wfree[wr_slot%4] <= cycle)) $fatal(1,"wrong port availability");
-        for (int j=4; j>0; j--) begin
+        for (int j=LAT-1; j>0; j--) begin
             length[j]=length[j-1];
             expected[j]=expected[j-1];
             slot[j]=slot[j-1];
@@ -42,12 +48,12 @@ module tb_lane_b_counts;
         end
         cycle++;
         @(negedge clk);
-        if (out_valid !== (length[4]!=0)) $fatal(1,"read latency at %d",cycle);
+        if (out_valid !== (length[LAT-1]!=0)) $fatal(1,"read latency at %d",cycle);
         if (out_valid) begin
-            if (out_slot !== slot[4]) $fatal(1,"wrong slot");
-            for (int i=0; i<length[4]; i++)
-                if (counts[24*i +: 24] !== expected[4][24*i +: 24])
-                    $fatal(1,"cycle=%d slot=%d item=%d expected=%h got=%h",cycle,out_slot,i,expected[4],counts);
+            if (out_slot !== slot[LAT-1]) $fatal(1,"wrong slot");
+            for (int i=0; i<length[LAT-1]; i++)
+                if (counts[24*i +: 24] !== expected[LAT-1][24*i +: 24])
+                    $fatal(1,"cycle=%d slot=%d item=%d expected=%h got=%h",cycle,out_slot,i,expected[LAT-1],counts);
             seen++;
         end
     endtask
@@ -90,9 +96,9 @@ module tb_lane_b_counts;
             tick();
         end
         rd_valid=0; wr_valid=0;
-        repeat(5) tick();
+        repeat(LAT) tick();
         if (!blocked || seen+blocked!=17408) $fatal(1,"coverage");
-        $display("PASS lane_b_counts reads=%0d blocked=%0d",seen,blocked);
+        $display("PASS lane_b_counts latency=%0d reads=%0d blocked=%0d",LAT,seen,blocked);
         $finish;
     end
 endmodule

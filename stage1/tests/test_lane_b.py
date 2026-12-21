@@ -107,12 +107,19 @@ def test_runtime_guardrails():
 def test_deferred_bounds(slots):
     lane = model([6, 4, 3, 2], [rx({0:2, 1:2}, {2:1, 3:1}, .03),
                               rx({2:1, 3:1}, {0:2, 1:2}, .3), rx({}, {2:1}, 1.5)], 2.)
-    pauses = []
-    trace, final = lane.reference(slots, 73, deferred=True,
-                                  on_pause=lambda lo, hi, dirty, t: pauses.append(len(dirty)))
+    pauses, scans = [], []
+
+    def pause(lo, hi, dirty, t):
+        pauses.append(len(dirty))
+        scans.append(len({i for row in dirty.values() for i in row}))
+
+    trace, final = lane.reference(slots, 73, deferred=True, on_pause=pause)
     r = lane.run(slots, 73, trace=True, deferred=True)
     assert r["trace"] == trace and r["final"] == final
     assert r["update_barriers"] == len(pauses) > 0
+    assert sum(n for _, _, n in r["repair_origins"]) == sum(scans)
+    for j, i, n in r["repair_origins"]:
+        assert i in dict(lane.channels[j].changes) and 0 < n <= r["firings"][j]
     assert r["selected"] == [sum(j == k for _, _, j, _ in trace) for k in range(3)]
     if slots == 64:
         assert max(pauses) > 1

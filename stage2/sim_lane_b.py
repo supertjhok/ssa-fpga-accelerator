@@ -101,13 +101,17 @@ def main():
         raise SystemExit(out[-2000:])
     print(f"PASS {total} vectors including {errors} range errors")
     check_tree()
-    run([tool("xvlog"), "-sv", str(HERE / "rtl/lane_b_counts.sv"),
-         str(HERE / "tb/tb_lane_b_counts.sv")], build)
-    run([tool("xelab"), "-O3", "tb_lane_b_counts", "-s", "w7_counts"], build)
-    out = run([tool("xsim"), "w7_counts", "--runall"], build)
-    if "PASS lane_b_counts" not in out:
-        raise SystemExit(out[-2000:])
-    print(next(line for line in out.splitlines() if "PASS lane_b_counts" in line))
+    for pipe in (0, 1):
+        defs = ["-d", "W7_FIVE"] if pipe else []
+        run([tool("xvlog"), "-sv", *defs, str(HERE / "rtl/lane_b_counts.sv"),
+             str(HERE / "tb/tb_lane_b_counts.sv")], build)
+        name = f"w7_counts_{pipe}"
+        run([tool("xelab"), "-O3", "tb_lane_b_counts", "-s", name], build)
+        out = run([tool("xsim"), name, "--runall"], build)
+        expected = f"PASS lane_b_counts latency={5+2*pipe}"
+        if expected not in out:
+            raise SystemExit(out[-2000:])
+        print(next(line for line in out.splitlines() if expected in line))
 
 
 if __name__ == "__main__":

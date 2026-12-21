@@ -2,16 +2,25 @@
 // 64 consecutive issue positions per 80 clocks. A bound exit stops
 // issue exactly at that slot's next turn. Drain before ARM updates.
 `default_nettype none
-module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101) (
+module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
+                parameter bit SHARED = 0, PIPE_RAM = 0) (
     input wire clk, rst, bus_we, bus_re,
     input wire [11:0] bus_addr,
     input wire [31:0] bus_wdata,
     output logic [31:0] bus_rdata,
-    output logic bus_rvalid
+    output logic bus_rvalid,
+    // Paired lanes share only model constants. Read latency to the
+    // consumer registers must stay at two clocks on both paths.
+    output wire [13:0] edge_read,
+    output wire [11:0] desc_read,
+    input wire [11:0] shared_edge_q,
+    input wire [119:0] shared_desc_q,
+    output wire edge_load, desc_load,
+    output wire [119:0] desc_data
 );
     import ssa_fn::*;
     import lane_model_pkg::*;
-    localparam int PERIOD=80, TREE=14, META=TREE+24+2, READ=META+5,
+    localparam int PERIOD=80, TREE=14, META=TREE+24+2, READ=META+(PIPE_RAM ? 7 : 5),
                    RATE=READ+1+25, WB=RATE+1;
     logic running, fault;
     logic [6:0] phase, drain;
@@ -74,7 +83,9 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101) (
     end
 
     // Three draws from one stream, consumed speculatively on terminal turns.
-    logic [127:0] streams [64];
+    // Keep the small per-slot stores in LUTRAM. In the paired array
+    // automatic BRAM inference corrupted slot zero on the board.
+    (* ram_style="distributed" *) logic [127:0] streams [64];
     logic [127:0] rng1, rng2, rng3, rng4;
     logic [63:0] a, b, c, r1, r2, r3;
     always_ff @(posedge clk) begin
@@ -146,7 +157,7 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101) (
     logic [127:0] coarse, aligned;
     logic [3:0] fine;
     logic [64:0] dt;
-    logic [63:0] times [64];
+    (* ram_style="distributed" *) logic [63:0] times [64];
     logic [63:0] now;
     logic [65:0] future;
     logic terminal;
@@ -172,16 +183,24 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101) (
     // Each reaction appears once per species, so the mass reads in a
     // range never depend on a preceding write in the same range.
     localparam int LOOKUP=2, TO_META=2+READ-META, TO_RATE=TO_META+1+25;
-    logic [11:0] edges [16384];
+    assign edge_load = set_edge;
+    assign desc_load = set_rx;
+    assign desc_data = data[119:0];
     logic [14:0] edge_ptr, edge_end;
     logic [2:0] gap;
     logic [11:0] edge_q, repair_rx;
     wire launch = repairing && edge_ptr < edge_end && gap == 0;
     logic [LOOKUP+TO_RATE+5:0] pending;
+    assign edge_read = edge_ptr[13:0];
+    if (!SHARED) begin : g_edges
+        logic [11:0] edges [16384];
+        always_ff @(posedge clk) begin
+            if (set_edge) edges[bus_wdata[13:0]] <= bus_wdata[25:14];
+            edge_q <= edges[edge_read];
+        end
+    end
     always_ff @(posedge clk) begin
-        if (set_edge) edges[bus_wdata[13:0]] <= bus_wdata[25:14];
-        edge_q <= edges[edge_ptr[13:0]];
-        repair_rx <= edge_q;
+        repair_rx <= SHARED ? shared_edge_q : edge_q;
         if (rst || init) begin
             repairing <= 0;
             pending <= '0;
@@ -214,7 +233,7 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101) (
     lane_b_select sel (.clk, .reset(rst), .wr_valid(set_node), .wr_ready(tree_ready),
         .wr_node(bus_wdata[11:0]), .wr_left(data[63:0]), .valid(valid[TREE-1]), .ready(),
         .target(target[127:64]), .patch, .leaf, .delta, .out_valid(), .reaction);
-    (* ram_style="block" *) logic [119:0] descriptors [4096];
+    assign desc_read = lookup;
     // One physical write port shared between GP0 and the drained repair
     // pipeline. Do not infer two writers plus an independent read port.
     wire mass_we = set_mass || patch;
@@ -222,11 +241,16 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101) (
     wire [63:0] mass_data = patch ? replacement : data[63:0];
     (* ram_style="block" *) logic [63:0] masses [4096];
     logic [119:0] desc_q, desc;
+    if (!SHARED) begin : g_descriptors
+        (* ram_style="block" *) logic [119:0] descriptors [4096];
+        always_ff @(posedge clk) begin
+            if (set_rx) descriptors[bus_wdata[11:0]] <= data[119:0];
+            desc_q <= descriptors[lookup];
+        end
+    end
     always_ff @(posedge clk) begin
-        if (set_rx) descriptors[bus_wdata[11:0]] <= data[119:0];
         if (mass_we) masses[mass_addr] <= mass_data;
-        desc_q <= descriptors[lookup];
-        desc <= desc_q;
+        desc <= SHARED ? shared_desc_q : desc_q;
         mass_q <= masses[lookup];
         mass <= mass_q;
     end
@@ -266,7 +290,7 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101) (
             end
         end
     end
-    lane_b_counts bank (.clk, .reset(rst),
+    lane_b_counts #(.PIPE_RAM(PIPE_RAM)) bank (.clk, .reset(rst),
         .rd_valid(valid[META-1] || peek || fetch), .rd_ready,
         .rd_slot(scanning ? cursor[5:0] : peek ? bus_addr[5:0] : tag[META]),
         .rd_len((peek || scanning) ? 3'd1 : 3'd4),
@@ -279,7 +303,7 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101) (
 
     wire [119:0] meta;
     dly #(.W(120),.N(READ-META)) dmeta (.clk, .d(desc), .q(meta));
-    // The descriptor is available five cycles before meta. Read the
+    // The descriptor is available before meta. Read the
     // same four interval memories early for the upper propensity.
     logic [95:0] upper_q;
     wire [95:0] upper;
@@ -370,7 +394,7 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101) (
                  (candidate && rate_bad) || (commit && (|overflow || !wr_ready))) fault <= 1;
     end
 
-    // Count reads use the same five-cycle bank path while stopped.
+    // Count reads use the same bank path while stopped.
     always_ff @(posedge clk) begin
         bus_rvalid <= bus_re && !peek;
         case (bus_addr)

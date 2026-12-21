@@ -14,7 +14,9 @@
 # as voxel-slot lanes (lane_a + the diffusion unit; docs/voxel_lane.md); GEOM2 bits 31:16 report it.
 
 # Optional sixth argument 1 selects the 10G W7 lane.
+# Seventh argument 1 enables pairwise descriptor and dependency sharing on W7 x5.
 set design_b [expr {[lindex $argv 5] eq "1"}]
+set share_tables [expr {[lindex $argv 6] eq "1"}]
 set lanes [lindex $argv 0]
 set bp    [lindex $argv 1]
 if {$bp == ""} { set bp 2 }
@@ -27,7 +29,7 @@ if {$vxmask == ""} { set vxmask 0 }
 set vxmask [expr {$vxmask}]
 set nn 16
 if {$design_b} {
-    if {!$use_net || $lanes ni {1 4} || $vxmask || $mm != 4096} { error "W7 requires -tclargs <1 or 4> 2 1 4096 0 1" }
+    if {!$use_net || $lanes ni {1 4 5} || $vxmask || $mm != 4096} { error "W7 requires -tclargs <1,4,5> 2 1 4096 0 1" }
     set nn 512
 }
 # Revision 3 direct lanes add ramp thinning and count-triggered pauses.
@@ -35,6 +37,10 @@ set revision [expr {$vxmask ? 2 : 3}]
 set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$design_b} { set image_id "32'h55B30101" }
 if {$design_b && $lanes == 4} { set image_id "32'h55B40401" }
+if {$share_tables && (!$design_b || $lanes != 5)} { error "Shared tables require W7 with five lanes" }
+if {$design_b && $lanes == 5} {
+    set image_id [expr {$share_tables ? "32'h55B50502" : "32'h55B50501"}]
+}
 if {$use_net} {
     foreach v {SSA_VETH SSA_FDFD_ZC706} {
         if {![info exists ::env($v)]} { error "net images need the environment variable $v" }
@@ -146,7 +152,7 @@ if {$use_net} {
     foreach f {ssa_net_mbox.sv ssa_net.sv ssa_zc706_net_top.sv} { read_verilog -sv $s3/$f }
     read_xdc $here/ssa_net.xdc
     synth_design -top ssa_zc706_net_top -part xc7z045ffg900-2 -flatten_hierarchy rebuilt -retiming \
-        -generic L=$lanes -generic BP=$bp -generic IMAGE_ID=$image_id -generic MM=$mm -generic NN=$nn -generic VXMASK=$vxmask -generic DESIGN_B=$design_b
+        -generic L=$lanes -generic BP=$bp -generic IMAGE_ID=$image_id -generic MM=$mm -generic NN=$nn -generic VXMASK=$vxmask -generic DESIGN_B=$design_b -generic SHARE_TABLES=$share_tables
     foreach f {syn/vivado/eth_mac_fifo.tcl lib/axis/syn/vivado/axis_async_fifo.tcl lib/axis/syn/vivado/sync_reset.tcl} {
         source $veth/$f
     }
@@ -179,6 +185,10 @@ if {[get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]] < 0} {
 report_utilization -file reports/util_impl.txt
 report_utilization -hierarchical -hierarchical_depth 3 -file reports/util_impl_hier.txt
 report_timing_summary -max_paths 20 -file reports/timing_impl.txt
+if {$design_b && $lanes == 5} {
+    report_bus_skew -file reports/bus_skew.txt
+    report_route_status -file reports/route_status.txt
+}
 report_timing -max_paths 300 -nworst 1 -unique_pins -file reports/paths_impl.txt
 report_power -file reports/power_impl.txt
 write_checkpoint -force image_routed.dcp

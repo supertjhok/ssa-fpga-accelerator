@@ -63,11 +63,14 @@ evaluate observables before it reduces records to moments.
 The [saved image store](stage3/README.md#saved-10g-images) keeps the runtime
 bundles outside the build tree. [Design B](docs/w7_design_b.md) covers the
 large-network C model and W7 10G image. The supervisor's `board_b` engine
-runs static mass-action groups of 64 trajectories. The [four-lane
-array](docs/w7_design_b.md#array-throughput) runs up to 256 trajectories
-at once. On `egfr_net` it reached 485.72 million accepted events/s
-including ARM service and 463.87 million/s with 10G transfers, 3.88×
-the throughput with one active lane on the same image.
+runs static mass-action groups of 64 trajectories. The [five-lane
+array](docs/w7_design_b.md#five-lane-throughput) runs up to 320 trajectories
+at once. On `egfr_net` it reached 606.76 million accepted events/s
+including ARM service and 575.28 million/s with 10G transfers, 4.82×
+the throughput with one active lane on the same image. Sharing read-only
+tables between pairs of lanes saves 39 BRAM tiles. The [MFK partition
+study](docs/w7_design_b.md#planning-larger-networks-with-mfk) evaluates
+traffic for larger networks offline.
 [FPGA tree repair](docs/w7_design_b.md#tree-repair-measurements) cut mean
 service per pause from 32.88 to 2.88 microseconds on this workload.
 

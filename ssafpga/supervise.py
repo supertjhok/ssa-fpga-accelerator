@@ -269,7 +269,7 @@ def _learned(key: str) -> dict:
         for eng, r in d.get("rates", {}).items():
             if eng == "board_b":
                 from . import w7
-                if r.get("image_id") not in (w7.IMAGE_ID, w7.ARRAY_ID):
+                if r.get("image_id") not in w7.SUPPORTED_IDS:
                     continue  # rates from ARM repair do not price FPGA repair
             if "traj_per_s" in r:
                 # a short run measures latency, not rate (100 Vilar trajectories on 20 threads: 726/s
@@ -538,7 +538,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             # resident image for a pilot. Include cold-start cost even when
             # a previous run supplied the throughput.
             ready = eng.probe(p)
-            width = min(eng.width, max(1, -(-(prefs.n or 256)//64)))
+            width = min(eng.width, max(1, -(-(prefs.n or eng.width*64)//64)))
             if lr and lr["image_id"] == eng.image_id and lr.get("width", 1) == width:
                 tps = lr["traj_per_s"]
                 events = lr.get("events_per_traj")
@@ -559,12 +559,21 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                 if events is None:
                     events = sum(r.propensity(eng.lane.initial) for r in eng.lane.channels) * p.T / (1 << eng.lane.frac)
                 # Cold egfr_net estimates, in M events/s and seconds per
-                # launch beyond simulation. Interpolate three active lanes.
+                # launch beyond simulation. Interpolate three active lanes on v8.
                 # A warm pilot measures the actual model's exit frequency.
                 speed, overhead = (122.21, .026)
                 if eng.width == 4:
                     speed, overhead = {1: (121.92, .0273), 2: (243.40, .0370),
                                        3: (364.56, .0504), 4: (485.72, .0637)}[width]
+                elif eng.width == 5:
+                    # Mean accepted rate and median wall minus run per wave.
+                    # study/results/w7_{five,service}_{private,shared}.json
+                    if eng.private:
+                        speed, overhead = {1: (121.89, .0272), 2: (243.32, .0402), 3: (364.79, .0506),
+                                           4: (485.96, .0628), 5: (606.91, .0746)}[width]
+                    else:
+                        speed, overhead = {1: (121.88, .0274), 2: (243.29, .0379), 3: (364.76, .0469),
+                                           4: (485.90, .0622), 5: (606.76, .0737)}[width]
                 tps = 64*width / (overhead + 64*width*events/(speed*1e6))
                 source = "W7 estimate including image load"
             rates[name] = Rate(name, "board", tps, 0. if ready else E.Board.net_program_s,

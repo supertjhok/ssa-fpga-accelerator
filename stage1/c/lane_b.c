@@ -153,6 +153,9 @@ static inline uint64_t wait_ticks(uint64_t random, uint64_t total) {
 static void simulate(Rng base, int banks, int trace, int deferred) {
     int restart = -1, dirty[4*KMAX], ndirty = 0;
     unsigned char *marked = array(1, N);
+    // Attribute each coalesced species repair to its first triggering
+    // reaction. This avoids generating a per-candidate trace for partition studies.
+    uint64_t *origins = deferred ? array(sizeof(uint64_t), 4*M) : NULL;
     uint64_t t[KMAX] = {0}, ready[KMAX] = {0}, free_at[8] = {0}, cycle = 0, blocked = 0;
     Rng streams[KMAX];
     for (int k = 0; k < K; k++) { streams[k] = base; jump(&base); }
@@ -229,7 +232,10 @@ static void simulate(Rng base, int banks, int trace, int deferred) {
                 exits++;
                 if (deferred) {
                     if (restart < 0) restart = k;
-                    if (!marked[s]) dirty[ndirty++] = s;
+                    if (!marked[s]) {
+                        dirty[ndirty++] = s;
+                        origins[4*j+a]++;
+                    }
                     marked[s] = 1;
                     continue;
                 }
@@ -261,6 +267,13 @@ static void simulate(Rng base, int banks, int trace, int deferred) {
     if (deferred) {
         printf("],\"selected\":[");
         for (int j = 0; j < M; j++) printf("%s%" PRIu64, j?",":"", selected[j]);
+        printf("],\"repair_origins\":[");
+        int comma = 0;
+        for (int j = 0; j < M; j++) for (int a = 0; a < rx[j].nd; a++) {
+            uint64_t v = origins[4*j+a];
+            if (v) printf("%s[%d,%d,%" PRIu64 "]", comma++ ? "," : "", j, rx[j].dest[a], v);
+        }
+        free(origins);
     }
     printf("],\"final\":[");
     for (int k = 0; k < K; k++) {

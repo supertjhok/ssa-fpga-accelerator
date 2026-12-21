@@ -276,8 +276,13 @@ to a new computer. A Git clone contains the source and build instructions.
 | W7 live-slot scan | 55B20100 | v6 |
 | [W7 scan and tree repair](../docs/w7_design_b.md) | 55B30101 | v7 |
 | [W7 four-lane array](../docs/w7_design_b.md#four-lane-integration) | 55B40401 | v8 |
+| [W7 five lanes, private tables](../docs/w7_design_b.md#five-lane-integration) | 55B50501 | v9 |
+| [W7 five lanes, paired tables](../docs/w7_design_b.md#five-lane-integration) | 55B50502 | v9 |
 
-W7 uses the same 10G mailbox and separate handlers. For v8, use
+W7 uses the same 10G mailbox and separate handlers. The v9 builds use
+`stage3/arm/build_ssab.ps1 -Five shared` and
+`stage3/run_w7_array.py --five shared --load --archive`. Use `private`
+in both commands for the comparison image. For v8, use
 `stage3/arm/build_ssab.ps1 -Array` and `stage3/run_w7_array.py --load --archive`.
 The v8 server supports one to four active lanes. For v7, build
 `ssajob.elf` with `stage3/arm/build_ssab.ps1` alongside the W7 bitstream.

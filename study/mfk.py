@@ -37,7 +37,7 @@ class MFK:
         self.species = list(nw.species)
         self.x0 = np.array(nw.x0, dtype=float)
         N, M = self.N, self.M
-        self.c = np.array([r.c for r in nw.reactions])
+        self.c = np.array([r.c for r in nw.reactions], dtype=float)
         # reactant slots: kind 0 none, 1 A, 2 A+B, 3 2A
         self.kind = np.zeros(M, int)
         self.ra = np.zeros(M, int)
@@ -45,6 +45,8 @@ class MFK:
         rows, cols, vals = [], [], []
         for j, r in enumerate(nw.reactions):
             re = sorted(r.reactants.items())
+            if sum(r.reactants.values()) > 2:
+                raise ValueError("order > 2")
             if not re:
                 self.kind[j] = 0
             elif len(re) == 1 and re[0][1] == 1:
@@ -68,10 +70,20 @@ class MFK:
             for a, da in zip(idx, dv):
                 for b, db in zip(idx, dv):
                     oi.append(a); ok.append(b); oj.append(j); ov.append(da * db)
-        self.oi, self.ok, self.oj, self.ov = map(np.array, (oi, ok, oj, ov))
+        self.oi, self.ok, self.oj, self.ov = (np.asarray(v, dtype=int) for v in (oi, ok, oj, ov))
         self.m1 = self.kind == 1
         self.m2 = self.kind == 2
         self.m3 = self.kind == 3
+        # Only reactants that are also changed contribute to diag(S G).
+        # Avoid constructing the entire sparse Jacobian for each fast pilot step.
+        self.diag_terms = []
+        for mask, species, other, offset in ((self.m1, self.ra, None, 0.), (self.m2, self.ra, self.rb, 0.),
+                                             (self.m2, self.rb, self.ra, 0.), (self.m3, self.ra, self.ra, .5)):
+            j = np.flatnonzero(mask)
+            if len(j):
+                i = species[j]
+                weight = self.c[j] * np.asarray(self.S[i, j]).ravel()
+                self.diag_terms.append((i, weight, None if other is None else other[j], offset))
         self.nfev = 0
 
     def prop(self, mu, C):
@@ -112,6 +124,13 @@ class MFK:
         np.add.at(D, (self.oi, self.ok), w)
         return D
 
+    def jac_diag(self, mu):
+        result = np.zeros(self.N)
+        for i, weight, other, offset in self.diag_terms:
+            v = weight if other is None else weight * (mu[other]-offset)
+            result += np.bincount(i, v, minlength=self.N)
+        return result
+
     def rhs(self, mode):
         N = self.N
 
@@ -128,8 +147,7 @@ class MFK:
             if mode == "diag":
                 v = y[N:]
                 Ea = self.prop(mu, v)
-                J = self.jac(mu)
-                dv = 2 * J.diagonal() * v + self.noise(Ea, True)
+                dv = 2 * self.jac_diag(mu) * v + self.noise(Ea, True)
                 return np.concatenate([self.S @ Ea, dv])
             # lna: mass-action mean, LNA covariance
             C = y[N:].reshape(N, N)

@@ -1,0 +1,249 @@
+{
+  "pilot": {
+    "mode": "diag",
+    "expected_events": 276716.2627179,
+    "wall_s": 1.7460092001128942
+  },
+  "capacity": 256,
+  "blocks": 96,
+  "objective": "repairs",
+  "species_limit": 512,
+  "max_species": 329,
+  "block_counts": {
+    "input": 96,
+    "topology": 97,
+    "topology_density": 96,
+    "mfk_activity": 96,
+    "mfk_activity_density": 96,
+    "mfk_excursions": 96,
+    "mfk_excursions_density": 96
+  },
+  "predicted_cost": {
+    "repairs": {
+      "input": 230.0103405540908,
+      "topology": 245.69915826144415,
+      "topology_density": 377.4740781613592,
+      "mfk_activity": 43.260142240120416,
+      "mfk_activity_density": 33.19144236268773,
+      "mfk_excursions": 20.581220282411934,
+      "mfk_excursions_density": 16.85718218695326
+    },
+    "populations": {
+      "input": 5497180.27337955,
+      "topology": 5072812.032663322,
+      "topology_density": 11245330.791111456,
+      "mfk_activity": 604694.9984372801,
+      "mfk_activity_density": 185428.5596472365,
+      "mfk_excursions": 3266644.5450969,
+      "mfk_excursions_density": 3949813.7264118786
+    }
+  },
+  "choices": {
+    "repairs": "mfk_excursions_density",
+    "populations": "mfk_activity_density"
+  },
+  "chosen": "mfk_excursions_density",
+  "plan_s": 2.490777400089428,
+  "T": 0.1,
+  "reactions": 24388,
+  "species": 1122,
+  "frac": 40,
+  "runs": [
+    {
+      "seed": 73,
+      "events": 17705047,
+      "candidates": 21963238,
+      "pauses": 322,
+      "scans": 339,
+      "traffic": {
+        "input": {
+          "messages": 4465,
+          "remote_updates": 36760,
+          "updates": 41015,
+          "population_messages": 351807204,
+          "peak_candidates": 21914822
+        },
+        "topology": {
+          "messages": 5507,
+          "remote_updates": 36627,
+          "updates": 41015,
+          "population_messages": 324671603,
+          "peak_candidates": 10961059
+        },
+        "topology_density": {
+          "messages": 7863,
+          "remote_updates": 39122,
+          "updates": 41015,
+          "population_messages": 719643470,
+          "peak_candidates": 21224021
+        },
+        "mfk_activity": {
+          "messages": 836,
+          "remote_updates": 40564,
+          "updates": 41015,
+          "population_messages": 38693236,
+          "peak_candidates": 20908730
+        },
+        "mfk_activity_density": {
+          "messages": 542,
+          "remote_updates": 39947,
+          "updates": 41015,
+          "population_messages": 11872707,
+          "peak_candidates": 21563910
+        },
+        "mfk_excursions": {
+          "messages": 344,
+          "remote_updates": 29836,
+          "updates": 41015,
+          "population_messages": 209020592,
+          "peak_candidates": 10624477
+        },
+        "mfk_excursions_density": {
+          "messages": 277,
+          "remote_updates": 30102,
+          "updates": 41015,
+          "population_messages": 252725534,
+          "peak_candidates": 21234618
+        }
+      }
+    },
+    {
+      "seed": 79,
+      "events": 17704214,
+      "candidates": 21963612,
+      "pauses": 330,
+      "scans": 339,
+      "traffic": {
+        "input": {
+          "messages": 4348,
+          "remote_updates": 35716,
+          "updates": 39887,
+          "population_messages": 351710201,
+          "peak_candidates": 21890057
+        },
+        "topology": {
+          "messages": 5414,
+          "remote_updates": 35740,
+          "updates": 39887,
+          "population_messages": 324558696,
+          "peak_candidates": 10941923
+        },
+        "topology_density": {
+          "messages": 7675,
+          "remote_updates": 38074,
+          "updates": 39887,
+          "population_messages": 719470051,
+          "peak_candidates": 21208214
+        },
+        "mfk_activity": {
+          "messages": 824,
+          "remote_updates": 39430,
+          "updates": 39887,
+          "population_messages": 38688549,
+          "peak_candidates": 20882828
+        },
+        "mfk_activity_density": {
+          "messages": 529,
+          "remote_updates": 38811,
+          "updates": 39887,
+          "population_messages": 11860781,
+          "peak_candidates": 21535678
+        },
+        "mfk_excursions": {
+          "messages": 335,
+          "remote_updates": 29217,
+          "updates": 39887,
+          "population_messages": 209007533,
+          "peak_candidates": 10611772
+        },
+        "mfk_excursions_density": {
+          "messages": 265,
+          "remote_updates": 29371,
+          "updates": 39887,
+          "population_messages": 252725313,
+          "peak_candidates": 21216690
+        }
+      }
+    },
+    {
+      "seed": 89,
+      "events": 17714951,
+      "candidates": 21931937,
+      "pauses": 320,
+      "scans": 335,
+      "traffic": {
+        "input": {
+          "messages": 4438,
+          "remote_updates": 36329,
+          "updates": 40593,
+          "population_messages": 351910846,
+          "peak_candidates": 21894080
+        },
+        "topology": {
+          "messages": 5394,
+          "remote_updates": 35772,
+          "updates": 40593,
+          "population_messages": 324746347,
+          "peak_candidates": 10943159
+        },
+        "topology_density": {
+          "messages": 7688,
+          "remote_updates": 38816,
+          "updates": 40593,
+          "population_messages": 719907753,
+          "peak_candidates": 21209386
+        },
+        "mfk_activity": {
+          "messages": 816,
+          "remote_updates": 40146,
+          "updates": 40593,
+          "population_messages": 38712569,
+          "peak_candidates": 20894937
+        },
+        "mfk_activity_density": {
+          "messages": 522,
+          "remote_updates": 39532,
+          "updates": 40593,
+          "population_messages": 11874207,
+          "peak_candidates": 21547014
+        },
+        "mfk_excursions": {
+          "messages": 326,
+          "remote_updates": 29593,
+          "updates": 40593,
+          "population_messages": 209115418,
+          "peak_candidates": 10608913
+        },
+        "mfk_excursions_density": {
+          "messages": 262,
+          "remote_updates": 29861,
+          "updates": 40593,
+          "population_messages": 252841022,
+          "peak_candidates": 21218001
+        }
+      }
+    }
+  ],
+  "total_messages": {
+    "repairs": {
+      "input": 13251,
+      "topology": 16315,
+      "topology_density": 23226,
+      "mfk_activity": 2476,
+      "mfk_activity_density": 1593,
+      "mfk_excursions": 1005,
+      "mfk_excursions_density": 804
+    },
+    "populations": {
+      "input": 1055428251,
+      "topology": 973976646,
+      "topology_density": 2159021274,
+      "mfk_activity": 116094354,
+      "mfk_activity_density": 35607695,
+      "mfk_excursions": 627143543,
+      "mfk_excursions_density": 758291869
+    }
+  },
+  "baseline_reduction": 0.9393253339370613,
+  "model": "BCR"
+}

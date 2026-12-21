@@ -8,6 +8,7 @@
 // Register map: stage2/rtl/ssa_regs.sv, at 0x4000_0000 (byte address = 4 x word address).
 module ssa_zc706_net_top #(
     parameter int DESIGN_B = 0,
+    parameter int SHARE_TABLES = 0,
     parameter int L = 10,
     parameter int BP = 2,
     parameter logic [31:0] IMAGE_ID = 32'h55A00000,
@@ -107,7 +108,7 @@ module ssa_zc706_net_top #(
             lane_b u_b (.clk, .rst, .bus_we(bus_we && !mb_sel), .bus_re(bus_re && !mb_sel),
                 .bus_addr(bus_addr[11:0]), .bus_wdata, .bus_rdata(t_rdata), .bus_rvalid(t_rvalid));
         end else begin : g_array
-            lane_b_array #(.L(L), .IMAGE_ID(IMAGE_ID)) u_array (.clk, .rst,
+            lane_b_array #(.L(L), .IMAGE_ID(IMAGE_ID), .SHARE_TABLES(SHARE_TABLES != 0)) u_array (.clk, .rst,
                 .bus_we(bus_we && !mb_sel), .bus_re(bus_re && !mb_sel),
                 .bus_addr(bus_addr[15:0]), .bus_wdata, .bus_rdata(t_rdata), .bus_rvalid(t_rvalid));
         end

@@ -10,14 +10,21 @@ IMAGE_ID = images.RELEASES[images.W7]
 ARRAY_ID = images.RELEASES[images.W7_ARRAY]
 ARRAY_HEADER = 24
 FETCH = 0x57475047
-BUILDS = {1: images.W7, 4: images.W7_ARRAY}
+BUILDS = {1: images.W7, 4: images.W7_ARRAY, 5: images.W7_SHARED}
+SUPPORTED_IDS = {images.RELEASES[name] for name in (*BUILDS.values(), images.W7_FIVE)}
 SLOTS = 64
 HEADER = 20
 PL_HZ = 200e6
 
 
-def image(width=1):
-    name = BUILDS[width]
+def release(width, private=False):
+    if private and width != 5:
+        raise ValueError("only the five-lane image has a private-table comparison build")
+    return images.W7_FIVE if private else BUILDS[width]
+
+
+def image(width=1, private=False):
+    name = release(width, private)
     path = images.installed(config.ROOT / "stage3/build" / name)
     if (any(not (path / f).is_file() for f in images.FILES)
             or int((path / "image_id.txt").read_text(), 16) != images.RELEASES[name]
@@ -26,8 +33,8 @@ def image(width=1):
     return path
 
 
-def serving(link, width=1):
-    name = BUILDS[width]
+def serving(link, width=1, private=False):
+    name = release(width, private)
     info = link.info()
     return (info["image_id"] == images.RELEASES[name] and info["lanes"] == width and info["M"] == 4096
             and info["N"] == 512 and net.serving(link)
@@ -40,17 +47,17 @@ def idle(link):
     return status != net.ST_RUNNING and done == link.words(net.A_CMD, 2)[1]
 
 
-def activate(link, width=1):
-    """Use the resident server, or switch once from an idle, restorable SSA release."""
+def activate(link, width=1, private=False, *, validate=None):
+    """Switch once from an idle release, rolling back if startup or validation fails."""
     from .engines import Board, foreign_board_tools
-    if serving(link, width):
+    if serving(link, width, private):
         if not idle(link):
             raise net.NetError("W7 board is busy")
         return False
-    target = image(width)
+    target = image(width, private)
     old = link.info()["image_id"]
     name = next((n for n, ident in images.RELEASES.items() if ident == old), None)
-    if not name or name == BUILDS[width]:
+    if not name or name == release(width, private):
         raise net.NetError("expected an active SSA release or a matching W7 server")
     previous = images.store() / name
     images.verify(previous)
@@ -61,8 +68,10 @@ def activate(link, width=1):
     Board.loaded = None
     try:
         net.bring_up(target, link)
-        if not serving(link, width) or not idle(link):
+        if not serving(link, width, private) or not idle(link):
             raise net.NetError("W7 10G server did not start")
+        if validate is not None:
+            validate(link, width, private)
     except Exception:
         net.bring_up(previous, link)
         raise
@@ -70,8 +79,8 @@ def activate(link, width=1):
 
 
 def _encode(lane, seed, first, mode, groups):
-    if not (1 <= groups <= 4 and 0 <= seed < 2**64 and 0 <= first <= 2**64-SLOTS*groups):
-        raise ValueError("W7 needs 1..4 groups and unsigned 64-bit seed and stream indices")
+    if not (1 <= groups <= 5 and 0 <= seed < 2**64 and 0 <= first <= 2**64-SLOTS*groups):
+        raise ValueError("W7 needs 1..5 groups and unsigned 64-bit seed and stream indices")
 
     def words(v):
         return v & 0xffffffff, v >> 32
@@ -123,10 +132,15 @@ def run(link, lane, seed, first=0, *, fpga=True, repair=None):
     return metrics, out[HEADER:]
 
 
-def run_array(link, lane, seed, first=0, groups=4):
+def run_array(link, lane, seed, first=0, groups=None, *, width=4, private=False):
     """Launch consecutive groups together. Fetch each completed bank exactly once."""
-    if not serving(link, 4) or not idle(link):
-        raise net.NetError("W7 array needs an idle four-lane 10G server v8")
+    if groups is None:
+        groups = width
+    if width not in (4, 5) or not 1 <= groups <= width:
+        raise ValueError("W7 groups exceed the array width")
+    if not serving(link, width, private) or not idle(link):
+        version = images.W7_SERVERS[release(width, private)]
+        raise net.NetError(f"W7 array needs an idle {width}-lane 10G server v{version}")
     words = _encode(lane, seed, first, groups, groups)
     pages, counts = [], []
     requests = retries = 0

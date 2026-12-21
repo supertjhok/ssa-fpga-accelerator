@@ -119,7 +119,7 @@ def program(f, lane, seed, repair=False, expect_overflow=False, first=0):
     print(len(trace), "candidates,", result["update_barriers"], "pauses")
 
 
-def array_program(f, model, active):
+def array_program(f, model, active, five):
     # Replay separate seed streams against one broadcast model. Hold the
     # other lanes stopped at their first barrier while each lane finishes.
     jobs = []
@@ -138,8 +138,9 @@ def array_program(f, model, active):
         for op, addr, value in rows:
             print(f"{op} {index*4096+addr:x} {value:x}", file=f)
 
-    for i in range(4):
-        page(i, [(1, 0, 0x55B40401)])
+    image = {None: 0x55B40401, "private": 0x55B50501, "shared": 0x55B50502}[five]
+    for i in range(5 if five else 4):
+        page(i, [(1, 0, image)])
     page(7, [(1, 0, 0)])
     page(15, rows[1:begin])
     for i, (seeds, shared, _) in enumerate(jobs):
@@ -147,7 +148,7 @@ def array_program(f, model, active):
         page(i, seeds)
     page(15, jobs[0][1])
     mask = (1 << active)-1
-    packed = sum(1 << (8*i) for i in range(active))
+    packed = sum(1 << ((6 if five else 8)*i) for i in range(active))
     page(15, [(0, 1, mask), (1, 1, packed)])
     for i, (_, _, checks) in enumerate(jobs):
         page(i, checks)
@@ -157,17 +158,20 @@ def array_program(f, model, active):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--array", action="store_true")
-    array = ap.parse_args().array
-    build = HERE / ("build/w7_array_sim" if array else "build/w7_sim")
+    ap.add_argument("--five", choices=("private", "shared"))
+    args = ap.parse_args()
+    array = args.array or bool(args.five)
+    build = HERE / (f"build/w7_five_{args.five}" if args.five else
+                    "build/w7_array_sim" if array else "build/w7_sim")
     build.mkdir(parents=True, exist_ok=True)
     model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
     (build / "lane_model_pkg.sv").write_text(package(model, LaneConfig(count_bits=17), 50., 64, 16, 16))
     with (build / "program.txt").open("w") as f:
-        vectors(f, array)
-    simulate(build, array)
+        vectors(f, array, args.five)
+    simulate(build, array, args.five)
 
 
-def vectors(f, array):
+def vectors(f, array, five):
     def rx(lhs, rhs, c):
         return Reaction(lhs, rhs, c, c, str(c))
 
@@ -175,8 +179,8 @@ def vectors(f, array):
                  rx({}, {2:1}, 1.5)]
     model = LaneB.compile(Network("four", list("abcd"), [6, 4, 3, 2], reactions, {}), 2.)
     if array:
-        for active in (4, 1, 3, 2):
-            array_program(f, model, active)
+        for active in ((5, 1, 4, 2, 3) if five else (4, 1, 3, 2)):
+            array_program(f, model, active, five)
     else:
         for repair in (False, True):
             program(f, model, 73, repair)
@@ -192,11 +196,16 @@ def vectors(f, array):
                                      1. if r.c < 2 else 1e-6, frac=41), 43)
 
 
-def simulate(build, array):
+def simulate(build, array, five):
     rtl = ["ssa_common", "lane_b_counts", "lane_b_rate", "lane_b_select", "lane_b"]
     if array:
         rtl.append("lane_b_array")
-    run([tool("xvlog"), "-sv", *(["-d", "W7_ARRAY"] if array else []),
+    defs = ["-d", "W7_ARRAY"] if array else []
+    if five:
+        defs += ["-d", "W7_FIVE"]
+        if five == "shared":
+            defs += ["-d", "W7_SHARED"]
+    run([tool("xvlog"), "-sv", *defs,
          "lane_model_pkg.sv", *(str(HERE / f"rtl/{s}.sv") for s in rtl),
          str(HERE / "tb/tb_lane_b.sv")], build)
     run([tool("xelab"), "-O3", "tb_lane_b", "-s", "w7"], build)

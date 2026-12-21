@@ -142,9 +142,40 @@ def test_learned_rate_depends_on_image(tmp_path, monkeypatch):
 
 class ArrayLink(Link):
     image_id, version = w7.ARRAY_ID, 8
+    width = 4
 
     def info(self):
-        return dict(super().info(), lanes=4)
+        return dict(super().info(), lanes=self.width)
+
+
+def test_failed_candidate_restores_previous_archive(tmp_path, monkeypatch):
+    link = ArrayLink()
+    loaded = []
+    monkeypatch.setattr(images, "store", lambda: tmp_path)
+    old = tmp_path / images.W7_ARRAY
+    old.mkdir()
+    (old / "ssajob.version").write_text("8")
+    new = tmp_path / images.W7_SHARED
+    monkeypatch.setattr(images, "verify", lambda path: None)
+    monkeypatch.setattr(w7, "image", lambda *args: new)
+    monkeypatch.setattr(E, "foreign_board_tools", lambda: [])
+    monkeypatch.setattr(E.Board, "loaded", None)
+
+    def switch(path, connection):
+        loaded.append(path)
+        link.image_id = images.RELEASES[path.name]
+        link.version = images.W7_SERVERS[path.name]
+        link.width = 5 if path == new else 4
+
+    def reject(connection, width, private):
+        assert w7.serving(connection, width, private)
+        raise RuntimeError("candidate mismatch")
+
+    monkeypatch.setattr(net, "bring_up", switch)
+    with pytest.raises(RuntimeError, match="candidate mismatch"):
+        w7.activate(link, 5, validate=reject)
+    assert loaded == [new, old] and w7.serving(link, 4)
+    assert not w7.activate(link, 4, validate=reject)
 
 
 def test_array_requires_verified_archive(tmp_path, monkeypatch):
@@ -165,24 +196,44 @@ def test_array_requires_verified_archive(tmp_path, monkeypatch):
     images.archive(images.W7_ARRAY, images.server(build), 8)
     assert board.eligible(p) is None and board.width == 4
     assert board.image_id == w7.ARRAY_ID
+    for name in (images.W7_FIVE, images.W7_SHARED):
+        build = config.ROOT / "stage3/build" / name
+        build.mkdir(parents=True)
+        for file in images.FILES:
+            (build/file).write_bytes(b"test")
+        (build/"image_id.txt").write_text(f"{images.RELEASES[name]:08X}")
+        (build/"ssajob.version").write_text("9")
+        images.archive(name, images.server(build), 9)
+        assert board.eligible(p) is None and board.width == 5
+        assert board.image_id == images.RELEASES[name]
+    images.server(w7.image(5)).write_bytes(b"damaged")
+    assert board.eligible(p) is None and board.width == 5 and board.private
+    images.server(w7.image(5, True)).write_bytes(b"damaged")
+    assert board.eligible(p) is None and board.width == 4
     images.server(w7.image(4)).write_bytes(b"damaged")
     assert board.eligible(p) is None and board.width == 1
 
 
-def test_array_wire_and_pages(monkeypatch):
+@pytest.mark.parametrize("width, private", [(4, False), (5, True), (5, False)])
+def test_array_wire_and_pages(monkeypatch, width, private):
     lane = LaneB.compile(problem().network, 1.)
     link = ArrayLink()
+    link.width = width
+    name = w7.release(width, private)
+    link.image_id, link.version = images.RELEASES[name], images.W7_SERVERS[name]
+    if width == 5:
+        assert not w7.serving(link, 5, not private)
     starts = []
     ticket = 37
 
     def job(connection, words, **kwargs):
         assert connection is link
         if words[0] != w7.FETCH:
-            assert words[5] == 4
-            for i in range(4):
+            assert words[5] == width
+            for i in range(width):
                 single = w7.encode(lane, 99, 128+64*i)
                 assert words[6+256*i:6+256*(i+1)] == single[6:262]
-            assert words[1030:] == single[262:]
+            assert words[6+256*width:] == single[262:]
             i = 0
         else:
             assert words == [w7.FETCH, 37, len(starts)]
@@ -190,27 +241,28 @@ def test_array_wire_and_pages(monkeypatch):
         starts.append(i)
         out = [200000, 120, 100, 2, 3, 4, i, 10,
                500, 0, 800000, 0, 100, 0, 40, 0, 120, 0,
-               700000, 0, ticket if i else 37, 4, 200, 0]
+               700000, 0, ticket if i else 37, width, 200, 0]
         return net.JobResult(net.ST_DONE, 64, 0, 100, .002, .0025 if i == 0 else .0001,
                              .003, out+[i, 0]*64, None, udp=dict(requests=6, retries=0))
 
     monkeypatch.setattr(net, "run_job", job)
-    row, counts = w7.run_array(link, lane, 99, 128)
-    assert starts == [0, 1, 2, 3] and counts == sum(([i, 0]*64 for i in starts), [])
-    assert row["run_s"] == .002 and row["run_events_s"] == 200000
-    assert row["job_s"] == pytest.approx(.0028)
-    assert row["barriers"] == 8 and row["udp"]["requests"] == 24
-    assert [p["first"] for p in row["pages"]] == [128, 192, 256, 320]
+    opts = dict(width=width, private=private)
+    row, counts = w7.run_array(link, lane, 99, 128, **opts)
+    assert starts == list(range(width)) and counts == sum(([i, 0]*64 for i in starts), [])
+    assert row["run_s"] == .002 and row["run_events_s"] == 50000*width
+    assert row["job_s"] == pytest.approx(.0025 + .0001*(width-1))
+    assert row["barriers"] == 2*width and row["udp"]["requests"] == 6*width
+    assert [p["first"] for p in row["pages"]] == [128+64*i for i in starts]
     with pytest.raises(ValueError, match="64-bit"):
-        w7.run_array(link, lane, 99, 2**64-255)
+        w7.run_array(link, lane, 99, 2**64-64*width+1, width, **opts)
     with pytest.raises(ValueError, match="groups"):
-        w7.run_array(link, lane, 99, groups=5)
-    with pytest.raises(net.NetError, match="v8"):
-        w7.run_array(Link(), lane, 99)
+        w7.run_array(link, lane, 99, groups=width+1, **opts)
+    with pytest.raises(net.NetError, match=f"v{link.version}"):
+        w7.run_array(Link(), lane, 99, **opts)
     starts.clear()
     ticket = 36
     with pytest.raises(net.NetError, match="page 1"):
-        w7.run_array(link, lane, 99, 128)
+        w7.run_array(link, lane, 99, 128, width, **opts)
 
 
 def test_array_and_partial_group(monkeypatch):
@@ -219,7 +271,7 @@ def test_array_and_partial_group(monkeypatch):
     monkeypatch.setattr(E.Board, "link", ArrayLink())
     calls = []
 
-    def job(link, lane, seed, first, active):
+    def job(link, lane, seed, first, active, **kwargs):
         calls.append((first, active))
         return dict(events=20*active, run_s=.5, species_scans=1, barriers=1,
                     service_s=.01, scan_s=.001, repair_s=.002, servicing_s=.005,

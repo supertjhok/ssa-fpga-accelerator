@@ -1,7 +1,18 @@
-/* W7 v8. Read one lane per mailbox reply. The PL holds every completed
+/* W7 v8/v9. Read one lane per mailbox reply. The PL holds every completed
  * count bank until the next model load. No input program is reused after
  * the first response, which may overlap the mailbox program area. */
-enum { LANES = 4, ARRAY_HEADER = 24, FETCH = 0x57475047 };
+enum { ARRAY_HEADER = 24, FETCH = 0x57475047 };
+#ifdef SSA_W7_FIVE
+enum { LANES = 5, STATUS_BITS = 6 };
+#ifdef SSA_W7_SHARED
+#define ARRAY_ID 0x55b50502u
+#else
+#define ARRAY_ID 0x55b50501u
+#endif
+#else
+enum { LANES = 4, STATUS_BITS = 8 };
+#define ARRAY_ID 0x55b40401u
+#endif
 static Service stats[LANES];
 static u64 elapsed[LANES], servicing[LANES], load_ticks, run_ticks;
 static u32 ticket, active, species;
@@ -51,12 +62,15 @@ static void run_program(const u32 *a, u32 words) {
     if (!lanes || lanes>LANES || !n || n>N || !m || m>P ||
         words != 6+4*SLOTS*lanes+n+4*m || out_cap < ARRAY_HEADER+SLOTS*n ||
         a[2]>117 || !(a[3] | a[4])) fail(1,m);
-    for (u32 l=0; l<LANES; l++)
-        if (PAGE(l)[0] != 0x55b40401) fail(5,l);
+    u32 busy_mask = 0;
+    for (u32 l=0; l<LANES; l++) {
+        if (PAGE(l)[0] != ARRAY_ID) fail(5,l);
+        busy_mask |= 25u << (STATUS_BITS*l);
+    }
     // A rejected job can leave another lane finishing a proposal burst.
     // Never initialize over a live lane or resume a failed job.
     u64 before = ticks();
-    while (PAGE(15)[1] & 0x19191919u)
+    while (PAGE(15)[1] & busy_mask)
         if (ticks()-before > 8000000000ull) fail(5,LANES);
     const u32 *x = a+6+4*SLOTS*lanes;
     desc = x+n;
@@ -87,7 +101,7 @@ static void run_program(const u32 *a, u32 words) {
         u32 status = PAGE(15)[1];
         u64 now = ticks();
         if (now-run > 8000000000ull) fail(6,pending);
-        for (u32 l=0; l<lanes; l++,status>>=8) {
+        for (u32 l=0; l<lanes; l++,status>>=STATUS_BITS) {
             if (!(pending & (1u<<l)) || (status & 1)) continue;
             if (status & 4) fail(7,l);
             if (status & 2) {

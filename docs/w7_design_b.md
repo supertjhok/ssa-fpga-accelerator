@@ -2,10 +2,11 @@
 
 ## Status on 2026-12-21
 
-The [four-lane ZC706 array](#array-throughput) reached **485.72 million
+The [five-lane ZC706 array](#five-lane-throughput) reached **606.76 million
 accepted events/s** on `egfr_net` at 200 MHz. The host measured
-**463.87 million/s** over 10G. The supervisor's `board_b` engine uses
-the archived v8 image for up to 256 simultaneous trajectories.
+**575.28 million/s** over 10G. The supervisor's `board_b` engine prefers
+the archived v9 shared image for up to 320 simultaneous trajectories.
+The [four-lane v8 release](#array-throughput) remains available.
 The [single-lane v7 release](#tree-repair-measurements) remains available
 for installations without the array and for ARM repair comparisons.
 
@@ -574,25 +575,190 @@ not measure CPU utilization.
 
 The next useful experiment for multisite2 is to combine live scanning,
 interval widening and repair into one PL command per dirty species.
-For egfr_net the measurements support trying more lanes. Two additional
-copies would leave only 13 BRAM tiles free before extra buffering.
-Timing closure and throughput at six lanes are unverified.
+For egfr_net the measurements supported trying a fifth lane. Six lanes
+with private tables would leave only 13 BRAM tiles free before extra
+buffering. Timing closure and throughput at six lanes are unverified.
 
-### Supervisor dispatch
+## Five-lane integration
+
+The v9 builds run up to 320 trajectories. Each lane still runs the
+complete model on 64 independent streams. All lanes can read a reaction
+on the same clock, even if they choose five different reactions.
+
+* `55B50501` gives each lane a private copy of the reaction descriptors
+  and the dependency lists. This is the control for measuring sharing.
+* `55B50502` gives lanes 0 and 1 one pair of tables and lanes 2 and 3
+  another pair. Lane 4 keeps private tables. Each table has two
+  independent read ports in block RAM. The 4,096 × 120-bit descriptor
+  memory and 16,384 × 12-bit edge memory use port A for broadcast writes
+  before launch. The server waits for idle hardware before initialization.
+  Once running, the lanes need no arbitration or DDR access for lookups.
+
+Population banks, bounds, mutable masses, selector trees, RNG states,
+and repair control remain local to each lane. A lane repairing its tree
+can read descriptors while its partner proposes new reactions. This
+sharing saves on-chip storage. It does not increase the maximum size
+of a single model, which remains 4,096 reactions and 512 species.
+
+The [v9 server](../stage3/arm/ssab_array.h) uses pages 0–4, a five-bit
+start mask and five six-bit status fields in word `0xF001`. A single
+read therefore still polls all lanes. The result header and sequence
+checks are unchanged from v8. The host checks the exact image ID,
+geometry and server version before submitting a job. XSIM passed 29,600
+bus transactions for each variant with 5, 1, 4, 2 and 3 active lanes.
+
+Both initial designs missed the 5 ns clock target after physical
+optimization, by 0.191 ns private and 0.126 ns shared. In the private
+build, 287 of the 300 worst paths ended at the population banks. The
+[v9 count bank](../stage2/rtl/lane_b_counts.sv) registers the addresses
+and write payload, then registers the read response before alignment.
+The read latency rises from five to seven clocks. Writeback moves from
+stage 72 to stage 74, still within the 80-clock issue period. The
+standalone test checked 16,642 reads and 766 blocked requests in each
+mode. Both revised images closed at 200 MHz with the original clocks.
+
+| Routed ZC706 10G image | LUTs | Registers | BRAM tiles / 545 | DSPs | Setup slack ns | Hold slack ns |
+|---|---:|---:|---:|---:|---:|---:|
+| v8 four lanes | 41,752 | 52,854 | 381 | 252 | +0.065 | +0.034 |
+| v9 five private | 50,975 | 64,945 | 456.5 | 315 | +0.036 | +0.043 |
+| v9 five shared | 50,818 | 65,338 | 417.5 | 315 | +0.123 | +0.023 |
+
+Sharing releases 39 BRAM tiles and 157 LUTs on the complete design.
+Each removed descriptor and dependency pair accounts for 13.5 + 6 tiles.
+The shared image leaves 127.5 tiles free. Both routed checkpoints passed
+the 10G bus skew checks with no routing errors. The port check found no
+unconditional writes in the 40 mass RAMs and 60 selector RAMs of either
+image or the 40 memory primitives in the paired tables.
+
+The first shared build that met timing failed the full-geometry board
+test. Lane 0 returned 766 candidates instead of 779. Only slot 0 on
+lanes 0 and 1 differed in the final populations. Vivado had moved the
+64-entry RNG and time arrays to 24 block RAMs across the four paired
+lanes. All 24 had both port B enable and write enable tied high in the
+routed checkpoint. The original check covered masses, selector nodes
+and shared tables. The [expanded check](../stage2/check_w7_ram.tcl)
+inspects all W7 block RAMs and requires distributed slot storage. It
+rejected the failing checkpoint with 24 errors and passed all 405 W7
+primitives in the private image and 365 in the corrected shared image.
+The failing build was never archived.
+The benchmark now includes the startup tests in the rollback path.
+
+### Reproducing the five-lane test
+
+Build each target in its own fresh directory. The last Vivado argument
+selects private (0) or shared (1) tables. Use the same setting for the
+ARM executable and benchmark. Load one target at a time on an idle
+board with a verified previous archive.
+
+```powershell
+python -m ssafpga build-c --lane-b
+python stage2/sim_lane_b.py
+foreach ($mode in "private","shared") {
+    $shared = [int]($mode -eq "shared")
+    $folder = if ($shared) { "img_w7_5x4096_shared_net" } else { "img_w7_5x4096_net" }
+    python stage2/sim_w7.py --five $mode
+    New-Item -ItemType Directory "stage3/build/$folder"
+    Copy-Item "stage2/build/w7_five_$mode/lane_model_pkg.sv" "stage3/build/$folder"
+    Push-Location "stage3/build/$folder"
+    try {
+        vivado -mode batch -source ../../synth/build_image.tcl -tclargs 5 2 1 4096 0 1 $shared
+        if ($LASTEXITCODE -or !(Test-Path image_id.txt)) { throw "Check routing and timing" }
+    } finally { Pop-Location }
+    ./stage3/arm/build_ssab.ps1 -Five $mode
+    python stage3/run_w7_array.py --five $mode --load --archive --repeats 2 --output "study/results/w7_five_$mode.json"
+    if ($LASTEXITCODE) { throw "Check hardware validation" }
+    python stage3/run_w7_array.py --five $mode --model multisite2 --T 1 --output "study/results/w7_five_${mode}_multisite2.json"
+    python stage3/run_w7_array.py --five $mode --active 2 3 --repeats 2 --output "study/results/w7_service_$mode.json"
+}
+```
+
+### Five-lane throughput
+
+The [10G runner](../stage3/run_w7_array.py) submits the same 20 groups
+of 64 streams, seed 73, in every main comparison. Each ensemble has
+3,284,518,587 accepted events on `egfr_net` (T = 10) or 66,761,920
+on `multisite2` (T = 1). One, four and five active lanes need 20, 5
+and 4 launches respectively. The order reverses on alternate repeats.
+The means use two ensembles for egfr_net and four for multisite2.
+Simulation includes ARM service. The 10G rate also includes upload,
+loading, polling and paged output. Startup and host reference work
+are outside both timers. Retries are totals across repeats.
+
+| Model and tables | Active | Simulation M/s | 10G M/s | Mean pause μs | ARM handler / simulation | UDP retries |
+|---|---:|---:|---:|---:|---:|---:|
+| [egfr_net private](../study/results/w7_five_private.json) | 1 | 121.89 | 118.92 | 3.07 | 1.98% | 1 |
+| egfr_net private | 4 | 485.96 | 456.41 | 3.33 | 7.91% | 5 |
+| egfr_net private | 5 | 606.91 | 573.99 | 3.43 | 9.88% | 4 |
+| [egfr_net shared](../study/results/w7_five_shared.json) | 1 | 121.88 | 119.42 | 3.09 | 1.99% | 2 |
+| egfr_net shared | 4 | 485.90 | 464.62 | 3.35 | 7.96% | 0 |
+| egfr_net shared | 5 | **606.76** | **575.28** | 3.46 | 9.94% | 0 |
+| [multisite2 private](../study/results/w7_five_private_multisite2.json) | 1 | 75.60 | 65.80 | 2.86 | 16.14% | 0 |
+| multisite2 private | 4 | 264.00 | 204.77 | 4.74 | 56.58% | 0 |
+| multisite2 private | 5 | 306.09 | 231.19 | 5.91 | 65.60% | 0 |
+| [multisite2 shared](../study/results/w7_five_shared_multisite2.json) | 1 | 75.53 | 62.18 | 2.87 | 16.23% | 1 |
+| multisite2 shared | 4 | 263.27 | 193.46 | 4.79 | 56.78% | 0 |
+| multisite2 shared | 5 | 304.76 | 206.60 | 5.97 | 65.70% | 1 |
+
+On the shared image the fifth lane increased egfr_net 10G throughput
+by 23.82% and simulation throughput by 24.87%. The five-lane simulation
+rates with private and paired tables differ by less than 0.03% here.
+The main benefit of sharing is available memory. On multisite2 the
+ARM handler occupied almost two thirds of the run at full width. Fusing
+the scan, interval update and tree repair is a better next experiment
+for this workload than adding another lane.
+
+The runner compared every group's cycle, proposal, accepted event,
+barrier, scan and dependency update counts and every final population
+with the C reference. All matched on both images. For each egfr_net
+ensemble that is 455,680 population values. UDP retries are included in
+wall time. They have a larger impact on the shorter multisite2 jobs.
+
+After a cold reload of the shared archive, the full startup checks
+passed again. A [12-repeat multisite2 series](../study/results/w7_five_shared_multisite2_repeat.json)
+had zero UDP retries at every width. One, four and five lanes averaged
+66.22, 200.03 and 229.92 M/s over 10G respectively. The fifth lane added
+14.94% over four. At full width simulation reached 305.42 M/s with
+5.94 μs mean pause and 65.73% ARM handler time. The original four-repeat
+measurements above are retained. To repeat the longer test, use
+`python stage3/run_w7_array.py --five shared --model multisite2 --T 1 --repeats 12`.
+
+The [v8 egfr_net control](../study/results/w7_control_v8.json) reached
+485.93 M/s in simulation and 438.86 M/s over 10G with three retries.
+The [v8 multisite2 control](../study/results/w7_control_v8_multisite2.json)
+reached 262.97 and 206.18 M/s with no retries. Reproduce these with
+`--active 4 --groups 20` on the resident v8 server, using the same
+models and repeat counts. Use the four-active-lane result on each
+v9 build to isolate the incremental effect of the fifth lane.
+
+## Supervisor dispatch
 
 `board_b` covers final populations of static, non-lattice mass-action
 networks through order four, with at most four distinct count addresses
 per channel. The supervisor keeps models that fit the direct lanes on
 their existing route. It checks the compiled range, installed bundle,
 live identity and protocol. A cold cost estimate includes image startup.
-A verified array archive enables up to four groups per launch. An
-installation with only the v7 release retains single-lane dispatch.
+The supervisor prefers a verified five-lane shared archive, then five
+private lanes, four lanes and finally the v7 single lane. A candidate
+array in a build directory alone cannot change supervisor dispatch.
 A warm pilot uses the requested width up to the image's capacity.
 The supervisor ignores rates from other W7 image IDs and widths.
 Each `board_b` chunk reports its active lane counts, service times, pauses and
 tree traffic under `w7`. The scheduler reserves the complete
 64-stream range even when rounding a partial group up. The host forms
 32 batches for the usual moment and uncertainty calculation.
+
+The cold estimates use mean simulation rates and median overhead per
+launch by image and active width. The supplemental [private](../study/results/w7_service_private.json)
+and [shared](../study/results/w7_service_shared.json) runs use six
+groups of 64 streams for two and three active lanes.
+
+On each resident v9 image, a board-only request for 384 egfr_net
+trajectories at T = 0.1, seed 73 ran five groups and then one without
+reprogramming. It produced 12,460,791 events. The maximum absolute
+differences from C across all 356 means and sample variances were
+2.33e−10 and 1.82e−10 respectively. Both archived bundles passed the
+startup tests after cold reloads. A reload took 88.8 s private and
+104.2 s shared, each measured once.
 
 On the resident v8 board the supervisor ran 320 egfr_net trajectories
 at T = 0.1 and seed 73, with image loading disabled. The four-lane
@@ -610,6 +776,82 @@ The earlier v7 supervisor test disabled image loading and ran
 and sample variances agreed with direct NumPy reductions of the two
 groups to within 2.33e−10 and 4.55e−9 respectively. Online merging
 changes floating-point summation order.
+
+## Planning larger networks with MFK
+
+The [offline planner](../study/w7_partition.py) asks which reactions
+should share a block if the model is too large for one lane. It uses
+the requested time horizon and initial state. The [diagonal mass
+fluctuation kinetics solver](../study/mfk.py) integrates means and
+variances, evaluating the diagonal of the Jacobian directly. Reactions
+above order two or a failed pilot fall back to topology. Neither the
+pilot nor the layout changes the simulated stochastic dynamics.
+
+The planner keeps input order as a candidate. It also groups the readers
+of a species with its writers in order of decreasing weight, with and
+without dividing by reader count. Each group respects the reaction
+capacity. Further splits enforce the local species limit, including
+catalysts and products. The planner scores two possible memory designs.
+
+* **Common count store** (`--objective repairs`). A change inside a
+  population interval requires no bound repair. Estimate a writer's
+  weight by integrating its expected firing rate times
+  `min(1, (delta / (1 + 0.1 mean + 2 sd))²)` for each changed species.
+  This approximates excursions relative to the width of an interval.
+  It ranks layouts and does not predict absolute exit counts.
+* **Replicated reactant counts** (`--objective populations`). Weight
+  each writer by integrated firing rate. Every accepted change must
+  reach all other blocks that read the species.
+
+For each objective, choose the layout with the fewest predicted
+notifications before running any stochastic streams. There is one
+notification per remote reader block per species, even if the block
+has several dependent channels. For a coalesced repair, the first
+reaction to mark the species dirty is the sender. The [C reference](../stage1/c/lane_b.c)
+records these origins and accepted firings. Replaying the same counts
+on each candidate keeps the random streams identical. The audit checks
+the independently summed number of dependent reactions against the C
+update count. Each row aggregates seeds 73, 79 and 89 with 64 streams
+each. Planning times are single host observations during other builds.
+
+| Network, horizon | Reactions per block | Selected repair blocks | MFK / total planning s | Input repairs sent remotely | Selected repairs sent remotely | Reduction | Reduction for replicated counts with its own layout |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| [BCR, 0.1](../study/results/w7_partition_bcr4096.json) | 4,096 | 11 | 2.59 / 3.28 | 2,447 | 102 | 95.8% | 76.5% |
+| [BCR, 0.1](../study/results/w7_partition_bcr.json) | 256 | 96 | 1.75 / 2.49 | 13,251 | 804 | 93.9% | 96.6% |
+| [egfr_net, 10](../study/results/w7_partition_egfr.json) | 256 | 15 | 0.27 / 0.37 | 93,234 | 73,639 | 21.0% | 35.1% |
+| [multisite2, 1](../study/results/w7_partition_multisite2.json) | 64 | 5 | 0.03 / 0.04 | 5,936 | 5,936 | 0% | 30.7% |
+
+On BCR (24,388 reactions, 1,122 species), sequential packing at the
+4,096 × 512 limits used 19 blocks. Reusing free space alone used 13
+blocks and sent 2,114 notifications. The best topology-only candidate
+sent 1,452. MFK selected an 11-block layout with 37, 34 and 31 remote
+notifications by seed. Its busiest block per run took 96.7% of all
+proposals. For a future DDR implementation, first test pinning the hot
+block in BRAM and fetching cold blocks on demand. A fixed assignment
+of one block per lane would have a severe load imbalance.
+
+On egfr_net the repair layout would **increase** replicated count
+traffic from 2.13 to 4.55 billion notifications. Optimizing specifically
+for replicated counts reduces it to 1.38 billion. On multisite2 the
+planner retained input order for repairs and a topology-only layout
+for populations. These are traffic estimates for a proposed memory
+system. They exclude global selection, cache fills and synchronization.
+The measured v9 images execute complete resident networks. Running a
+partitioned trajectory still requires one global stochastic clock and
+a selector over block totals, with consistent updates before reuse.
+
+```powershell
+python -m ssafpga build-c --lane-b
+python study/w7_partition.py BCR --T .1 --capacity 4096 --order bcr_blocks.json --output study/results/w7_partition_bcr4096.json
+python study/w7_partition.py BCR --T .1 --output study/results/w7_partition_bcr.json
+python study/w7_partition.py egfr_net --T 10 --output study/results/w7_partition_egfr.json
+python study/w7_partition.py multisite2 --T 1 --capacity 64 --output study/results/w7_partition_multisite2.json
+```
+
+`--order` exports a list of blocks with zero-based original reaction
+indices. Add `--plan-only` to export a layout directly from the pilot
+without a C replay. The default reports include predictions, measured
+traffic for both objectives, individual seeds and peak candidate counts.
 
 ## Reproduce the single-lane hardware test
 

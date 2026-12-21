@@ -7,10 +7,19 @@ module tb_lane_b;
     wire bus_rvalid;
 `ifdef W7_ARRAY
     logic [15:0] bus_addr;
+`ifdef W7_FIVE
+`ifdef W7_SHARED
+    lane_b_array #(.L(5), .SHARE_TABLES(1), .IMAGE_ID(32'h55B50502)) dut (.*);
+`else
+    lane_b_array #(.L(5), .IMAGE_ID(32'h55B50501)) dut (.*);
+`endif
+`else
     lane_b_array dut (.*);
+`endif
 `else
     logic [11:0] bus_addr;
-    lane_b dut (.*);
+    lane_b dut (.shared_edge_q('0), .shared_desc_q('0), .edge_load(), .desc_load(),
+                .edge_read(), .desc_read(), .desc_data(), .*);
 `endif
     always #2.5 clk = !clk;
     integer f, op, line_no;

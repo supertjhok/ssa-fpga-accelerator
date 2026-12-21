@@ -20,9 +20,12 @@ W7_SCAN = "img_w7_1x4096_net"
 W7 = "img_w7_1x4096_repair_net"
 W7_VERSION = 7
 W7_ARRAY = "img_w7_4x4096_net"
-W7_SERVERS = {W7_SCAN: 6, W7: W7_VERSION, W7_ARRAY: 8}
+W7_FIVE = "img_w7_5x4096_net"
+W7_SHARED = "img_w7_5x4096_shared_net"
+W7_SERVERS = {W7_SCAN: 6, W7: W7_VERSION, W7_ARRAY: 8, W7_FIVE: 9, W7_SHARED: 9}
 RELEASES = {
     W7_SCAN: 0x55B20100, W7: 0x55B30101, W7_ARRAY: 0x55B40401,
+    W7_FIVE: 0x55B50501, W7_SHARED: 0x55B50502,
     "img_9x16x16_net": 0x55A10910, "img_7x24x16_net": 0x55A10718, "img_5x32x16_net": 0x55A10520,
     "img_8x16x16_w5b_net": 0x55A30810, "img_6x24x16_w5b_net": 0x55A30618, "img_5x32x16_w5b_net": 0x55A30520,
     "img_vx4x16x16_net": 0x55A10410, "img_vx4x16x16_refined_net": 0x55A20410,
@@ -113,6 +116,8 @@ def main():
     parser.add_argument("--save", action="store_true")
     parser.add_argument("--w7-server", type=Path, help="tested W7 v7 server (otherwise keep the saved W7 bundle)")
     parser.add_argument("--w7-array-server", type=Path, help="tested four-lane W7 v8 server")
+    parser.add_argument("--w7-five-server", type=Path, help="tested private-table W7 v9 server")
+    parser.add_argument("--w7-shared-server", type=Path, help="tested shared-table W7 v9 server")
     parser.add_argument("--direct-server", type=Path, help="board-tested v5 ssajob.elf")
     parser.add_argument("--voxel-server", type=Path, help="board-tested v4 ssajob.elf")
     args = parser.parse_args()
@@ -121,7 +126,8 @@ def main():
     print(store())
     for name, identity in RELEASES.items():
         if name in W7_SERVERS:
-            elf = {W7: args.w7_server, W7_ARRAY: args.w7_array_server}.get(name)
+            elf = {W7: args.w7_server, W7_ARRAY: args.w7_array_server,
+                   W7_FIVE: args.w7_five_server, W7_SHARED: args.w7_shared_server}.get(name)
             if args.save and elf:
                 archive(name, elf, W7_SERVERS[name])
             elif not (store() / name).exists():

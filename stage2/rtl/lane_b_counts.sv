@@ -4,7 +4,7 @@
 // The scheduler owns a slot until writeback completes. Read and write
 // bursts may overlap on the same bank, but never on the same slot.
 `default_nettype none
-module lane_b_counts (
+module lane_b_counts #(parameter bit PIPE_RAM = 0) (
     input wire clk, reset,
     input wire rd_valid,
     output wire rd_ready,
@@ -13,7 +13,7 @@ module lane_b_counts (
     input wire [35:0] rd_addr,      // address 0 in low 9 bits
     output logic out_valid,
     output logic [5:0] out_slot,
-    output logic [95:0] counts,     // latency 5. Ignore fields >= rd_len.
+    output logic [95:0] counts,     // latency 5 or 7. Ignore fields >= rd_len.
     input wire wr_valid,
     output wire wr_ready,
     input wire [5:0] wr_slot,
@@ -22,6 +22,7 @@ module lane_b_counts (
     input wire [95:0] wr_data,
     input wire [3:0] wr_mask
 );
+    localparam int DELAY = PIPE_RAM ? 6 : 4;
     wire [3:0] r_free, w_free;
     wire [95:0] aligned [4];
     assign rd_ready = !reset && r_free[rd_slot[1:0]];
@@ -32,8 +33,8 @@ module lane_b_counts (
         logic [26:0] ra, wa;
         logic [71:0] wd;
         logic [2:0] wm;
-        wire r_start = rd_valid && rd_ready && rd_slot[1:0] == b;
-        wire w_start = wr_valid && wr_ready && wr_slot[1:0] == b;
+        wire r_start = rd_valid && !reset && r_free[b] && rd_slot[1:0] == b;
+        wire w_start = wr_valid && !reset && w_free[b] && wr_slot[1:0] == b;
         assign r_free[b] = rl == 0;
         assign w_free[b] = wl == 0;
         always_ff @(posedge clk) begin
@@ -68,21 +69,41 @@ module lane_b_counts (
         wire [12:0] wi = w_start ? {wr_slot[5:2],wr_addr[8:0]} : {ws,wa[8:0]};
         wire we = !reset && (w_start ? wr_mask[0] : wl != 0 && wm[0]);
         (* ram_style="block" *) logic [23:0] mem [8192];
-        logic [23:0] q;
-        always_ff @(posedge clk) begin
-            if (we) mem[wi] <= w_start ? wr_data[23:0] : wd[23:0];
-            if (r_start || rl != 0) q <= mem[ri];
+        wire [23:0] din = w_start ? wr_data[23:0] : wd[23:0];
+        wire re = r_start || rl != 0;
+        (* shreg_extract="no" *) logic [23:0] q;
+        if (PIPE_RAM) begin : g_pipe
+            // Add the same address stage to both ports. Keep the output
+            // register distinct from the subsequent burst alignment SRLs.
+            logic [12:0] ra_q, wa_q;
+            logic [23:0] di_q, dout;
+            logic re_q, we_q;
+            always_ff @(posedge clk) begin
+                ra_q <= ri;
+                wa_q <= wi;
+                di_q <= din;
+                we_q <= we;
+                re_q <= re;
+                if (we_q) mem[wa_q] <= di_q;
+                if (re_q) dout <= mem[ra_q];
+                q <= dout;
+            end
+        end else begin : g_direct
+            always_ff @(posedge clk) begin
+                if (we) mem[wi] <= din;
+                if (re) q <= mem[ri];
+            end
         end
         for (genvar j=0; j<4; j++) begin : g_align
             dly #(.W(24), .N(3-j)) align (.clk, .d(q), .q(aligned[b][24*j +: 24]));
         end
     end
     wire [5:0] slot;
-    dly #(.W(6), .N(4)) tag (.clk, .d(rd_slot), .q(slot));
-    logic [3:0] v;
+    dly #(.W(6), .N(DELAY)) tag (.clk, .d(rd_slot), .q(slot));
+    logic [DELAY-1:0] v;
     always_ff @(posedge clk) begin
-        v <= reset ? 4'b0 : {v[2:0],rd_valid && rd_ready};
-        out_valid <= !reset && v[3];
+        v <= reset ? '0 : {v[DELAY-2:0],rd_valid && rd_ready};
+        out_valid <= !reset && v[DELAY-1];
         out_slot <= slot;
         counts <= aligned[slot[1:0]];
     end
