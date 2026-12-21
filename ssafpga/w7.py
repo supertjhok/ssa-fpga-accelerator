@@ -1,29 +1,37 @@
 """W7 job protocol over the ZC706 10G mailbox. No per-job board resets."""
 from __future__ import annotations
 
+import time
+
 from . import config, images, net
 from ssa_model.xoroshiro import stream_states
 
 IMAGE_ID = images.RELEASES[images.W7]
+ARRAY_ID = images.RELEASES[images.W7_ARRAY]
+ARRAY_HEADER = 24
+FETCH = 0x57475047
+BUILDS = {1: images.W7, 4: images.W7_ARRAY}
 SLOTS = 64
 HEADER = 20
 PL_HZ = 200e6
 
 
-def image():
-    path = images.installed(config.ROOT / "stage3/build" / images.W7)
+def image(width=1):
+    name = BUILDS[width]
+    path = images.installed(config.ROOT / "stage3/build" / name)
     if (any(not (path / f).is_file() for f in images.FILES)
-            or int((path / "image_id.txt").read_text(), 16) != IMAGE_ID
-            or int((path / "ssajob.version").read_text()) != images.W7_VERSION):
+            or int((path / "image_id.txt").read_text(), 16) != images.RELEASES[name]
+            or int((path / "ssajob.version").read_text()) != images.W7_SERVERS[name]):
         raise ValueError("missing or incompatible W7 10G bundle")
     return path
 
 
-def serving(link):
+def serving(link, width=1):
+    name = BUILDS[width]
     info = link.info()
-    return (info["image_id"] == IMAGE_ID and info["lanes"] == 1 and info["M"] == 4096
+    return (info["image_id"] == images.RELEASES[name] and info["lanes"] == width and info["M"] == 4096
             and info["N"] == 512 and net.serving(link)
-            and link.words(net.A_VERSION, 1) == [images.W7_VERSION])
+            and link.words(net.A_VERSION, 1) == [images.W7_SERVERS[name]])
 
 
 def idle(link):
@@ -32,17 +40,17 @@ def idle(link):
     return status != net.ST_RUNNING and done == link.words(net.A_CMD, 2)[1]
 
 
-def activate(link):
+def activate(link, width=1):
     """Use the resident server, or switch once from an idle, restorable SSA release."""
     from .engines import Board, foreign_board_tools
-    if serving(link):
+    if serving(link, width):
         if not idle(link):
             raise net.NetError("W7 board is busy")
         return False
-    target = image()
+    target = image(width)
     old = link.info()["image_id"]
     name = next((n for n, ident in images.RELEASES.items() if ident == old), None)
-    if not name or old == IMAGE_ID:
+    if not name or name == BUILDS[width]:
         raise net.NetError("expected an active SSA release or a matching W7 server")
     previous = images.store() / name
     images.verify(previous)
@@ -53,7 +61,7 @@ def activate(link):
     Board.loaded = None
     try:
         net.bring_up(target, link)
-        if not serving(link) or not idle(link):
+        if not serving(link, width) or not idle(link):
             raise net.NetError("W7 10G server did not start")
     except Exception:
         net.bring_up(previous, link)
@@ -61,20 +69,24 @@ def activate(link):
     return True
 
 
-def encode(lane, seed, first=0, *, fpga=True, repair=None):
-    if not (0 <= seed < 2**64 and 0 <= first <= 2**64-SLOTS):
-        raise ValueError("W7 needs an unsigned 64-bit seed and 64 consecutive stream indices")
+def _encode(lane, seed, first, mode, groups):
+    if not (1 <= groups <= 4 and 0 <= seed < 2**64 and 0 <= first <= 2**64-SLOTS*groups):
+        raise ValueError("W7 needs 1..4 groups and unsigned 64-bit seed and stream indices")
 
     def words(v):
         return v & 0xffffffff, v >> 32
 
+    rng = [w for state in stream_states(seed, first + groups*SLOTS, first) for v in state for w in words(v)]
+    return [len(lane.initial), len(lane.channels), lane.ft+lane.frac, *words(lane.end),
+            mode, *rng, *lane.initial, *lane.descriptor_words()]
+
+
+def encode(lane, seed, first=0, *, fpga=True, repair=None):
     if repair is None:
         repair = fpga
     if repair and not fpga:
         raise ValueError("FPGA tree repair requires FPGA population reduction")
-    rng = [w for state in stream_states(seed, first + SLOTS, first) for v in state for w in words(v)]
-    return [len(lane.initial), len(lane.channels), lane.ft+lane.frac, *words(lane.end),
-            2 if repair else int(fpga), *rng, *lane.initial, *lane.descriptor_words()]
+    return _encode(lane, seed, first, 2 if repair else int(fpga), 1)
 
 
 def run(link, lane, seed, first=0, *, fpga=True, repair=None):
@@ -109,3 +121,50 @@ def run(link, lane, seed, first=0, *, fpga=True, repair=None):
                    run_events_s=events/run_s, loaded_events_s=events/(load+run_s+drain),
                    job_events_s=events/result.job_s, wall_events_s=events/result.wall_s)
     return metrics, out[HEADER:]
+
+
+def run_array(link, lane, seed, first=0, groups=4):
+    """Launch consecutive groups together. Fetch each completed bank exactly once."""
+    if not serving(link, 4) or not idle(link):
+        raise net.NetError("W7 array needs an idle four-lane 10G server v8")
+    words = _encode(lane, seed, first, groups, groups)
+    pages, counts = [], []
+    requests = retries = 0
+    job_s = 0.
+    size = SLOTS*len(lane.initial)
+    ticket = None
+    start = time.perf_counter()
+    for index in range(groups):
+        payload = words if index == 0 else [FETCH, ticket, index]
+        result = net.run_job(link, payload, cb=24, batches=1, timeout=30, poll=.001)
+        if result.status != net.ST_DONE:
+            raise net.NetError(f"W7 array page {index} failed: {result.err}")
+        out = result.out
+        if (len(out) != ARRAY_HEADER+size or result.records != SLOTS or out[2] != result.events
+                or out[6] != index or out[21] != groups or (index and out[20] != ticket)):
+            raise net.NetError(f"inconsistent W7 array page {index}")
+        ticket = out[20]
+        requests += result.udp["requests"]
+        retries += result.udp["retries"]
+        job_s += result.job_s
+        load, run_s, drain, scan, repair, elapsed, service = [
+            (out[i] | out[i+1] << 32)/net.GT_HZ for i in (8, 10, 12, 14, 16, 18, 22)]
+        if (not out[0] or not 0 < elapsed <= run_s or result.drain_s != run_s
+                or (index and run_s != pages[0]["run_s"])):
+            raise net.NetError(f"invalid W7 array timing on page {index}")
+        pages.append(dict(lane=index, first=first+index*SLOTS, cycles=out[0],
+                          candidates=out[1], events=out[2], barriers=out[3], species_scans=out[4],
+                          recomputed=out[5], edges=out[7], pl_s=out[0]/PL_HZ, elapsed_s=elapsed,
+                          run_s=run_s, scan_s=scan, repair_s=repair, servicing_s=service,
+                          service_s=elapsed-out[0]/PL_HZ, drain_s=drain))
+        counts.extend(out[ARRAY_HEADER:])
+    wall_s = time.perf_counter()-start
+    # Count shared initialization and the concurrent run once. Sum the
+    # individual paused intervals separately, since they can overlap.
+    totals = {key: sum(p[key] for p in pages) for key in
+              ("events", "candidates", "barriers", "species_scans", "recomputed",
+               "scan_s", "repair_s", "service_s", "servicing_s", "drain_s")}
+    events = totals["events"]
+    return dict(first=first, groups=groups, pages=pages, load_s=load, run_s=run_s, job_s=job_s,
+                wall_s=wall_s, run_events_s=events/run_s, wall_events_s=events/wall_s,
+                udp=dict(requests=requests, retries=retries), **totals), counts

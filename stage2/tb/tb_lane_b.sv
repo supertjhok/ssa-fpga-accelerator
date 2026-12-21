@@ -2,11 +2,16 @@
 `timescale 1ns/1ps
 module tb_lane_b;
     bit clk, rst=1, bus_re, bus_we;
-    logic [11:0] bus_addr;
     logic [31:0] bus_wdata, expected;
     wire [31:0] bus_rdata;
     wire bus_rvalid;
+`ifdef W7_ARRAY
+    logic [15:0] bus_addr;
+    lane_b_array dut (.*);
+`else
+    logic [11:0] bus_addr;
     lane_b dut (.*);
+`endif
     always #2.5 clk = !clk;
     integer f, op, line_no;
     logic [31:0] mn, mx;
@@ -22,7 +27,7 @@ module tb_lane_b;
         while ($fscanf(f,"%d %h %h",op,bus_addr,expected)==3) begin
             line_no++;
             if (op==0) begin
-                if (bus_addr == 9) begin
+                if (bus_addr[11:0] == 9) begin
                     mn = 32'hffffff;
                     mx = 0;
                 end

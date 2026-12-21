@@ -103,8 +103,14 @@ module ssa_zc706_net_top #(
         .bus_we, .bus_re, .bus_addr, .bus_wdata, .bus_rdata, .bus_rvalid);
 
     if (DESIGN_B) begin : g_b
-        lane_b u_b (.clk, .rst, .bus_we(bus_we && !mb_sel), .bus_re(bus_re && !mb_sel),
-            .bus_addr(bus_addr[11:0]), .bus_wdata, .bus_rdata(t_rdata), .bus_rvalid(t_rvalid));
+        if (L == 1) begin : g_single
+            lane_b u_b (.clk, .rst, .bus_we(bus_we && !mb_sel), .bus_re(bus_re && !mb_sel),
+                .bus_addr(bus_addr[11:0]), .bus_wdata, .bus_rdata(t_rdata), .bus_rvalid(t_rvalid));
+        end else begin : g_array
+            lane_b_array #(.L(L), .IMAGE_ID(IMAGE_ID)) u_array (.clk, .rst,
+                .bus_we(bus_we && !mb_sel), .bus_re(bus_re && !mb_sel),
+                .bus_addr(bus_addr[15:0]), .bus_wdata, .bus_rdata(t_rdata), .bus_rvalid(t_rvalid));
+        end
         assign {d_awaddr,d_awlen,d_awsize,d_awburst,d_awcache,d_awprot,d_awvalid,
                 d_wdata,d_wstrb,d_wlast,d_wvalid,d_bready} = '0;
     end else ssa_top #(.L(L), .BP(BP), .VXMASK(16'(VXMASK))) u_top (

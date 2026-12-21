@@ -45,6 +45,19 @@ def test_linear_oracle(slots):
 
 
 @compiled
+def test_array_stream_offsets():
+    p = model([9, 0], [rx({0:1}, {1:1}, .8), rx({1:1}, {0:1}, .2)])
+    groups = []
+    for first in (0, 64, 128, 192):
+        run = p.run(seed=73, first=first, deferred=True)
+        _, expected = p.reference(64, 73, first=first, deferred=True)
+        assert run["final"] == expected and expected not in groups
+        groups.append(expected)
+    with pytest.raises(ValueError, match="range"):
+        p.run(first=2**64-63)
+
+
+@compiled
 def test_absorption_and_ports():
     rare = model([0], [rx({}, {0:1}, 2.**-20)])
     trace, final = rare.reference(64, 73)

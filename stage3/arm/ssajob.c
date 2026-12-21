@@ -65,7 +65,9 @@
 #define OUT_ADDR    0x08000000u
 #define JOB_MAGIC   0x4A4F4231u          /* "JOB1" */
 #define BOOT_MAGIC  0x55A0B007u
-#ifdef SSA_W7
+#ifdef SSA_W7_ARRAY
+#define VERSION     8u              /* W7 multi-lane jobs and result pages */
+#elif defined(SSA_W7)
 #define VERSION     7u              /* W7 FPGA dependency repair and profiling */
 #else
 #define VERSION     5u              /* 5: timeline observables (op 10 mode 4) */

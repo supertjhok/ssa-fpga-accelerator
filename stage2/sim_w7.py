@@ -1,4 +1,6 @@
-"""Compare an integrated W7 lane against the Python linear scan and C tree."""
+"""Compare an integrated W7 lane or --array against the Python linear scan and C tree."""
+import argparse
+import io
 from sim import HERE, run, tool
 from gen_model import package
 from bngnet import Network, Reaction
@@ -7,7 +9,7 @@ from ssa_model.lane_b import LaneB, MAX_COUNT
 from ssa_model.xoroshiro import stream_states
 
 
-def program(f, lane, seed, repair=False, expect_overflow=False):
+def program(f, lane, seed, repair=False, expect_overflow=False, first=0):
     def write(addr, value):
         print(f"0 {addr:x} {value:x}", file=f)
 
@@ -25,7 +27,7 @@ def program(f, lane, seed, repair=False, expect_overflow=False):
 
     read(0, 0x55B30101)
     load(2, lane.ft+lane.frac, lane.end)
-    for k, (a, b) in enumerate(stream_states(seed, 64)):
+    for k, (a, b) in enumerate(stream_states(seed, first+64, first)):
         load(3, k, a | b << 64, 4)
     for i, v in enumerate(lane.initial):
         write(16, v)
@@ -99,8 +101,8 @@ def program(f, lane, seed, repair=False, expect_overflow=False):
         write(12, ranges[0])
         read(1, 4, 2)
         return
-    trace, final = lane.reference(64, seed, deferred=True, on_pause=pause)
-    result = lane.run(seed=seed, trace=True, deferred=True)
+    trace, final = lane.reference(64, seed, deferred=True, on_pause=pause, first=first)
+    result = lane.run(seed=seed, trace=True, deferred=True, first=first)
     assert result["trace"] == trace and result["final"] == final
     read(1, 2, 2)
     write(10, 0)
@@ -117,20 +119,67 @@ def program(f, lane, seed, repair=False, expect_overflow=False):
     print(len(trace), "candidates,", result["update_barriers"], "pauses")
 
 
+def array_program(f, model, active):
+    # Replay separate seed streams against one broadcast model. Hold the
+    # other lanes stopped at their first barrier while each lane finishes.
+    jobs = []
+    for lane in range(active):
+        buf = io.StringIO()
+        program(buf, model, 73, repair=True, first=64*lane)
+        rows = [(int(op), int(addr, 16), int(data, 16))
+                for op, addr, data in (line.split() for line in buf.getvalue().splitlines())]
+        start = rows.index((0, 1, 0))
+        # Split after the job reset and the last slot seed command.
+        begin = rows.index((0, 2, model.ft+model.frac))+1
+        end = rows.index((0, 3, 63))+1
+        jobs.append((rows[begin:end], rows[end:start], rows[start+1:]))
+
+    def page(index, rows):
+        for op, addr, value in rows:
+            print(f"{op} {index*4096+addr:x} {value:x}", file=f)
+
+    for i in range(4):
+        page(i, [(1, 0, 0x55B40401)])
+    page(7, [(1, 0, 0)])
+    page(15, rows[1:begin])
+    for i, (seeds, shared, _) in enumerate(jobs):
+        assert shared == jobs[0][1]
+        page(i, seeds)
+    page(15, jobs[0][1])
+    mask = (1 << active)-1
+    packed = sum(1 << (8*i) for i in range(active))
+    page(15, [(0, 1, mask), (1, 1, packed)])
+    for i, (_, _, checks) in enumerate(jobs):
+        page(i, checks)
+    page(15, [(1, 1, 2*packed)])
+
+
 def main():
-    build = HERE / "build/w7_sim"
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--array", action="store_true")
+    array = ap.parse_args().array
+    build = HERE / ("build/w7_array_sim" if array else "build/w7_sim")
     build.mkdir(parents=True, exist_ok=True)
     model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
     (build / "lane_model_pkg.sv").write_text(package(model, LaneConfig(count_bits=17), 50., 64, 16, 16))
+    with (build / "program.txt").open("w") as f:
+        vectors(f, array)
+    simulate(build, array)
 
+
+def vectors(f, array):
     def rx(lhs, rhs, c):
         return Reaction(lhs, rhs, c, c, str(c))
 
-    with (build / "program.txt").open("w") as f:
-        reactions = [rx({0:2, 1:2}, {2:1, 3:1}, .03), rx({2:1, 3:1}, {0:2, 1:2}, .3),
-                     rx({}, {2:1}, 1.5)]
+    reactions = [rx({0:2, 1:2}, {2:1, 3:1}, .03), rx({2:1, 3:1}, {0:2, 1:2}, .3),
+                 rx({}, {2:1}, 1.5)]
+    model = LaneB.compile(Network("four", list("abcd"), [6, 4, 3, 2], reactions, {}), 2.)
+    if array:
+        for active in (4, 1, 3, 2):
+            array_program(f, model, active)
+    else:
         for repair in (False, True):
-            program(f, LaneB.compile(Network("four", list("abcd"), [6, 4, 3, 2], reactions, {}), 2.), 73, repair)
+            program(f, model, 73, repair)
         # Pack many consecutive leaves under common parents, including
         # zero-to-positive transitions and both sides of the root.
         many = [rx({0:1}, {1:1}, .03125)]*9 + [rx({}, {}, 0.)]*2040 + [rx({1:1}, {0:1}, .25)]
@@ -141,8 +190,14 @@ def main():
         for r in [rx({0:4}, {}, 1.), rx({}, {0:1}, 2.**-20), rx({}, {0:1}, 2.**23-.5)]:
             program(f, LaneB.compile(Network("one", ["x"], [1], [r], {}),
                                      1. if r.c < 2 else 1e-6, frac=41), 43)
+
+
+def simulate(build, array):
     rtl = ["ssa_common", "lane_b_counts", "lane_b_rate", "lane_b_select", "lane_b"]
-    run([tool("xvlog"), "-sv", "lane_model_pkg.sv", *(str(HERE / f"rtl/{s}.sv") for s in rtl),
+    if array:
+        rtl.append("lane_b_array")
+    run([tool("xvlog"), "-sv", *(["-d", "W7_ARRAY"] if array else []),
+         "lane_model_pkg.sv", *(str(HERE / f"rtl/{s}.sv") for s in rtl),
          str(HERE / "tb/tb_lane_b.sv")], build)
     run([tool("xelab"), "-O3", "tb_lane_b", "-s", "w7"], build)
     out = run([tool("xsim"), "w7", "--runall"], build)

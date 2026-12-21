@@ -275,8 +275,11 @@ to a new computer. A Git clone contains the source and build instructions.
 | Refined voxel ensemble | 55A20410 | v4 |
 | W7 live-slot scan | 55B20100 | v6 |
 | [W7 scan and tree repair](../docs/w7_design_b.md) | 55B30101 | v7 |
+| [W7 four-lane array](../docs/w7_design_b.md#four-lane-integration) | 55B40401 | v8 |
 
-W7 uses the same 10G mailbox and a separate v7 job handler. Build
+W7 uses the same 10G mailbox and separate handlers. For v8, use
+`stage3/arm/build_ssab.ps1 -Array` and `stage3/run_w7_array.py --load --archive`.
+The v8 server supports one to four active lanes. For v7, build
 `ssajob.elf` with `stage3/arm/build_ssab.ps1` alongside the W7 bitstream.
 After loading and testing the new build, `stage3/run_w7.py --load --archive`
 saves its complete bundle. A resident server is reused without overwriting
@@ -292,7 +295,8 @@ in `stage3/build` using the configured ARM workspace.
 
 To create a store from known-good local builds, supply the board-tested
 v5 and v4 executables explicitly. Add `--w7-server` with the tested v7 ELF
-to include W7 when rebuilding the store. The command verifies the build IDs,
+and `--w7-array-server` with the v8 ELF to include those releases
+when rebuilding the store. The command verifies the build IDs,
 copies the files and refuses to overwrite a different release.
 
 ```powershell

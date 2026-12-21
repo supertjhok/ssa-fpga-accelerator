@@ -97,14 +97,17 @@ class LaneB:
             out.append(" ".join(map(str, line)))
         return "\n".join(out) + "\n"
 
-    def run(self, slots=64, seed=1, banks=4, *, trace=False, timeout=300, deferred=False):
+    def run(self, slots=64, seed=1, banks=4, *, trace=False, timeout=300, deferred=False, first=0):
         if not (1 <= slots <= 64 and banks in (1, 2, 4, 8) and 0 <= seed < 2**64):
             raise ValueError("expected 1..64 slots, 1/2/4/8 banks and an unsigned 64-bit seed")
+        if not 0 <= first <= 2**64-slots:
+            raise ValueError("stream range exceeds 64 bits")
+        state = list(map(str, stream_state(seed, first))) if first else []
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "lane_b.txt"
             path.write_text(self.text())
             r = subprocess.run([str(EXE), str(path), str(slots), str(seed), str(banks), str(int(trace)),
-                                str(int(deferred))],
+                                str(int(deferred)), *state],
                                capture_output=True, text=True, timeout=timeout)
         if r.returncode:
             raise RuntimeError(r.stderr.strip())
@@ -125,10 +128,10 @@ class LaneB:
             v |= r.mantissa << 88 | (r.shift & 255) << 112
             yield from ((v >> bit) & 0xffffffff for bit in (0, 32, 64, 96))
 
-    def reference(self, slots, seed, *, deferred=False, on_pause=None):
+    def reference(self, slots, seed, *, deferred=False, on_pause=None, first=0):
         """Independent linear-scan oracle. Rebuild all propensities on every attempt."""
         x = [self.initial.copy() for _ in range(slots)]
-        rng = [Stream(*stream_state(seed, k)) for k in range(slots)]
+        rng = [Stream(*stream_state(seed, first+k)) for k in range(slots)]
         t = [0]*slots
         lo = [v-v//10 for v in self.initial]
         hi = [min(MAX_COUNT, v+(v+9)//10) for v in self.initial]

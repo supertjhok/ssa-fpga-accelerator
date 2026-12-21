@@ -7,6 +7,14 @@
 enum { P = 4096, N = 512, MAX_X = 0xffffff, SLOTS = 64, HEADER = 20 };
 typedef uint32_t u32;
 typedef uint64_t u64;
+#ifdef SSA_W7_ARRAY
+// A single server services independent lanes. Only initialization uses
+// broadcast writes. The active lane owns the scratch space until resume.
+#undef REG
+#define PAGE(i) ((volatile u32 *)(0x40000000u + ((i) << 14)))
+static volatile u32 *regs;
+#define REG regs
+#endif
 static u64 tree[2*P];
 static u32 high[N], first[N+1], edges[4*P], dirty[N], todo[N];
 static u32 queued[P], nodes[P], nw, writes;
@@ -124,30 +132,7 @@ static void put64(u32 *p, u64 v) {
     p[1] = v >> 32;
 }
 
-static void run_program(const u32 *a, u32 words) {
-    if (words < 262 || nsp || nval) fail(1,words);
-    u32 n = a[0], m = a[1], fpga_scan = a[5] != 0, fpga_repair = a[5] == 2;
-    if (!n || n>N || !m || m>P || words != 262+n+4*m || out_cap < HEADER+64*n ||
-        a[5] > 2 || a[2] > 117 || !(a[3] | a[4])) fail(1,m);
-    if (REG[0] != 0x55b30101 || (REG[1]&25)) fail(5,0);
-    const u32 *x = a+262;
-    // No processor reset between jobs, even after a rejected program.
-    memset(tree,0,sizeof tree);
-    memset(dirty,0,sizeof dirty);
-    memset(queued,0,sizeof queued);
-    nw = writes = 0;
-    u64 scan_ticks = 0, repair_ticks = 0, flush_ticks = 0;
-    desc = x+n;
-    u64 begin = ticks();
-    send(2,a[2],a[3] | ((u64)a[4]<<32));
-    dependencies(n,m);
-    if (fpga_repair) {
-        for (u32 e=0; e<first[n]; e++) REG[13] = (edges[e]<<14) | e;
-    }
-    for (u32 k=0; k<SLOTS; k++) {
-        for (u32 i=0; i<4; i++) REG[16+i] = a[6+4*k+i];
-        REG[3] = k;
-    }
+static void load_model(const u32 *x, u32 n, u32 m) {
     for (u32 i=0; i<n; i++) {
         if (x[i] > MAX_X) fail(2,i);
         interval(i,x[i],x[i]);
@@ -164,91 +149,130 @@ static void run_program(const u32 *a, u32 words) {
         sum(p);
         send(8,p,tree[2*p]);
     }
-    u32 pauses=0, scans=0, updates=0;
+}
+
+typedef struct {
+    u32 pauses, scans, updates;
+    u64 scan_ticks, repair_ticks, flush_ticks;
+} Service;
+
+static inline void service_pause(Service *s, u32 n, u32 fpga_scan, u32 fpga_repair) {
+    u32 st;
+    s->pauses++;
+    u64 mask = pair(5), done = fpga_scan ? 0 : pair(7);
+    if (!mask) fail(8,s->pauses);
+    u32 count = 0;
+    while (mask) {
+        u32 k = __builtin_ctzll(mask);
+        mask &= mask-1;
+        u64 record = REG[128+k];
+        record |= (u64)REG[192+k]<<32;
+        for (u32 b=0; b<4; b++, record>>=10) if (record & 512) {
+            u32 i = record & 511;
+            if (i >= n) fail(9,i);
+            if (!dirty[i]) todo[count++] = i;
+            dirty[i] = 1;
+        }
+    }
+    for (u32 d=0; d<count; d++) {
+        u32 i = todo[d], mn = MAX_X, mx = 0;
+        dirty[i] = 0;
+        u64 before = ticks();
+        if (fpga_scan) {
+            REG[10] = i;
+            while (REG[1]&8) if (ticks()-before > 400000) fail(10,i);
+            mn = REG[10];
+            mx = REG[11];
+        } else {
+            REG[9] = i;
+            for (u32 k=0; k<SLOTS; k++) if (!((done>>k)&1)) {
+                u32 v = REG[64+k];
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+        }
+        s->scan_ticks += ticks()-before;
+        if (mn > mx) fail(11,i);
+        interval(i,mn,mx);
+        s->scans++;
+        u32 lo = first[i], hi = first[i+1];
+        if (lo == hi) continue;
+        before = ticks();
+        if (fpga_repair) {
+            REG[12] = lo | (hi<<15);
+            do {
+                st = REG[1];
+                if (ticks()-before > 400000) fail(12,i);
+            } while (st&16);
+            if (st&4) fail(13,i);
+        } else {
+            for (u32 e=lo; e<hi; e++) repair(edges[e]);
+        }
+        s->repair_ticks += ticks()-before;
+        s->updates += hi-lo;
+    }
+    if (!nw) return;
+    u64 flush = ticks();
+    for (u32 j=0; j<nw; j++) {
+        u32 p = nodes[j];
+        queued[p] = 0;
+        send(8,p,tree[2*p]);
+        writes++;
+    }
+    nw = 0;
+    s->flush_ticks += ticks()-flush;
+}
+
+#ifdef SSA_W7_ARRAY
+#include "ssab_array.h"
+#else
+static void run_program(const u32 *a, u32 words) {
+    if (words < 262 || nsp || nval) fail(1,words);
+    u32 n = a[0], m = a[1], fpga_scan = a[5] != 0, fpga_repair = a[5] == 2;
+    if (!n || n>N || !m || m>P || words != 262+n+4*m || out_cap < HEADER+64*n ||
+        a[5] > 2 || a[2] > 117 || !(a[3] | a[4])) fail(1,m);
+    if (REG[0] != 0x55b30101 || (REG[1]&25)) fail(5,0);
+    const u32 *x = a+262;
+    // No processor reset between jobs, even after a rejected program.
+    memset(tree,0,sizeof tree);
+    memset(dirty,0,sizeof dirty);
+    memset(queued,0,sizeof queued);
+    nw = writes = 0;
+    Service s = {0};
+    desc = x+n;
+    u64 begin = ticks();
+    send(2,a[2],a[3] | ((u64)a[4]<<32));
+    dependencies(n,m);
+    if (fpga_repair) {
+        for (u32 e=0; e<first[n]; e++) REG[13] = (edges[e]<<14) | e;
+    }
+    for (u32 k=0; k<SLOTS; k++) {
+        for (u32 i=0; i<4; i++) REG[16+i] = a[6+4*k+i];
+        REG[3] = k;
+    }
+    load_model(x,n,m);
     u64 run = ticks();
     for (;;) {
         // Only the initial launch loads a total in FPGA repair mode.
-        if (fpga_repair && pauses) REG[14] = 0;
+        if (fpga_repair && s.pauses) REG[14] = 0;
         else send(1,0,tree[1]);
         u32 st;
         do {
             st = REG[1];
             // Keep all three PL counters within 32 bits.
-            if (ticks()-run > 8000000000ull) fail(6,pauses);
+            if (ticks()-run > 8000000000ull) fail(6,s.pauses);
         } while (st&1);
-        if (st&4) fail(7,pauses);
+        if (st&4) fail(7,s.pauses);
         if (st&2) break;
-        pauses++;
-        u64 mask = pair(5), done = fpga_scan ? 0 : pair(7);
-        if (!mask) fail(8,pauses);
-        u32 count = 0;
-        while (mask) {
-            u32 k = __builtin_ctzll(mask);
-            mask &= mask-1;
-            u64 record = REG[128+k];
-            record |= (u64)REG[192+k]<<32;
-            for (u32 b=0; b<4; b++, record>>=10) if (record & 512) {
-                u32 i = record & 511;
-                if (i >= n) fail(9,i);
-                if (!dirty[i]) todo[count++] = i;
-                dirty[i] = 1;
-            }
-        }
-        for (u32 d=0; d<count; d++) {
-            u32 i = todo[d], mn = MAX_X, mx = 0;
-            dirty[i] = 0;
-            u64 before = ticks();
-            if (fpga_scan) {
-                REG[10] = i;
-                while (REG[1]&8) if (ticks()-before > 400000) fail(10,i);
-                mn = REG[10];
-                mx = REG[11];
-            } else {
-                REG[9] = i;
-                for (u32 k=0; k<SLOTS; k++) if (!((done>>k)&1)) {
-                    u32 v = REG[64+k];
-                    if (v < mn) mn = v;
-                    if (v > mx) mx = v;
-                }
-            }
-            scan_ticks += ticks()-before;
-            if (mn > mx) fail(11,i);
-            interval(i,mn,mx);
-            scans++;
-            u32 lo = first[i], hi = first[i+1];
-            if (lo == hi) continue;
-            before = ticks();
-            if (fpga_repair) {
-                REG[12] = lo | (hi<<15);
-                do {
-                    st = REG[1];
-                    if (ticks()-before > 400000) fail(12,i);
-                } while (st&16);
-                if (st&4) fail(13,i);
-            } else {
-                for (u32 e=lo; e<hi; e++) repair(edges[e]);
-            }
-            repair_ticks += ticks()-before;
-            updates += hi-lo;
-        }
-        if (!nw) continue;
-        u64 flush = ticks();
-        for (u32 j=0; j<nw; j++) {
-            u32 p = nodes[j];
-            queued[p] = 0;
-            send(8,p,tree[2*p]);
-            writes++;
-        }
-        nw = 0;
-        flush_ticks += ticks()-flush;
+        service_pause(&s, n, fpga_scan, fpga_repair);
     }
     u64 end = ticks();
     out[0] = REG[2];
     out[1] = REG[3];
     out[2] = REG[4];
-    out[3] = pauses;
-    out[4] = scans;
-    out[5] = updates;
+    out[3] = s.pauses;
+    out[4] = s.scans;
+    out[5] = s.updates;
     out[6] = writes;
     out[7] = first[n];
     for (u32 i=0; i<n; i++) {
@@ -258,11 +282,12 @@ static void run_program(const u32 *a, u32 words) {
     put64(out+8,run-begin);
     put64(out+10,end-run);
     put64(out+12,ticks()-end);
-    put64(out+14,scan_ticks);
-    put64(out+16,repair_ticks);
-    put64(out+18,flush_ticks);
+    put64(out+14,s.scan_ticks);
+    put64(out+16,s.repair_ticks);
+    put64(out+18,s.flush_ticks);
     nout = HEADER+64*n;
     events = out[2];
     records = SLOTS;
     drain_ticks = end-run;
 }
+#endif

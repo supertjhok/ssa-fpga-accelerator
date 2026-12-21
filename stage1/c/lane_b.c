@@ -150,11 +150,11 @@ static inline uint64_t wait_ticks(uint64_t random, uint64_t total) {
 
 // The integrated lane allows the other K-1 positions to retire before
 // refreshing bounds, then resumes at the first slot that left an interval.
-static void simulate(uint64_t seed, int banks, int trace, int deferred) {
+static void simulate(Rng base, int banks, int trace, int deferred) {
     int restart = -1, dirty[4*KMAX], ndirty = 0;
     unsigned char *marked = array(1, N);
     uint64_t t[KMAX] = {0}, ready[KMAX] = {0}, free_at[8] = {0}, cycle = 0, blocked = 0;
-    Rng streams[KMAX], base = seed_state(seed);
+    Rng streams[KMAX];
     for (int k = 0; k < K; k++) { streams[k] = base; jump(&base); }
     int live = K;
     uint64_t round_no = 0, last_issue = 0;
@@ -272,12 +272,19 @@ static void simulate(uint64_t seed, int banks, int trace, int deferred) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 6 && argc != 7) die("usage: lane_b MODEL SLOTS SEED BANKS TRACE [DEFERRED]");
+    if (argc != 6 && argc != 7 && argc != 9)
+        die("usage: lane_b MODEL SLOTS SEED BANKS TRACE [DEFERRED [S0 S1]]");
     K = atoi(argv[2]);
     int banks = atoi(argv[4]);
     if (K < 1 || K > KMAX || !(banks == 1 || banks == 2 || banks == 4 || banks == 8))
         die("invalid slot or bank count");
     load(argv[1]);
-    simulate(strtoull(argv[3], NULL, 10), banks, atoi(argv[5]), argc == 7 && atoi(argv[6]));
+    Rng base = seed_state(strtoull(argv[3], NULL, 10));
+    if (argc == 9) {
+        base.s0 = strtoull(argv[7], NULL, 10);
+        base.s1 = strtoull(argv[8], NULL, 10);
+        if (!(base.s0 | base.s1)) die("invalid stream state");
+    }
+    simulate(base, banks, atoi(argv[5]), argc >= 7 && atoi(argv[6]));
     return 0;
 }

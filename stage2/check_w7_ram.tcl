@@ -21,3 +21,6 @@ foreach cell [concat $w7_masses $w7_nodes] {
 }
 puts "W7_RAM_CHECK masses=[llength $w7_masses] selector=[llength $w7_nodes] bad=$w7_bad"
 if {$w7_bad} { error "W7 RAM writes on every clock. Check write port inference." }
+if {[info exists lanes] && [llength $w7_masses] < 8*$lanes} {
+    error "Incomplete W7 mass RAM coverage for $lanes lanes"
+}

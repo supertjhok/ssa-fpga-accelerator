@@ -269,7 +269,7 @@ def _learned(key: str) -> dict:
         for eng, r in d.get("rates", {}).items():
             if eng == "board_b":
                 from . import w7
-                if r.get("image_id") != w7.IMAGE_ID:
+                if r.get("image_id") not in (w7.IMAGE_ID, w7.ARRAY_ID):
                     continue  # rates from ARM repair do not price FPGA repair
             if "traj_per_s" in r:
                 # a short run measures latency, not rate (100 Vilar trajectories on 20 threads: 726/s
@@ -538,13 +538,14 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             # resident image for a pilot. Include cold-start cost even when
             # a previous run supplied the throughput.
             ready = eng.probe(p)
-            if lr:
+            width = min(eng.width, max(1, -(-(prefs.n or 256)//64)))
+            if lr and lr["image_id"] == eng.image_id and lr.get("width", 1) == width:
                 tps = lr["traj_per_s"]
                 events = lr.get("events_per_traj")
                 source = "log"
             elif ready:
                 try:
-                    c = eng.run(p, 64, 7_000_001)
+                    c = eng.run(p, 64*width, 7_000_001)
                 except RuntimeError as ex:
                     prof["excluded"][name] = str(ex)
                     del prof["eligible"][name]
@@ -557,12 +558,17 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                                if k in rates and rates[k].events_per_traj), ev_hint)
                 if events is None:
                     events = sum(r.propensity(eng.lane.initial) for r in eng.lane.channels) * p.T / (1 << eng.lane.frac)
-                # W7 v7 egfr_net on 10G: 122.21 M events/s and 26 ms per group
-                # beyond simulation. Other models can have different exit rates.
-                tps = 64 / (.026 + 64*events/122.21e6)
+                # Cold egfr_net estimates, in M events/s and seconds per
+                # launch beyond simulation. Interpolate three active lanes.
+                # A warm pilot measures the actual model's exit frequency.
+                speed, overhead = (122.21, .026)
+                if eng.width == 4:
+                    speed, overhead = {1: (121.92, .0273), 2: (243.40, .0370),
+                                       3: (364.56, .0504), 4: (485.72, .0637)}[width]
+                tps = 64*width / (overhead + 64*width*events/(speed*1e6))
                 source = "W7 estimate including image load"
             rates[name] = Rate(name, "board", tps, 0. if ready else E.Board.net_program_s,
-                               events, source, min_s=64/tps)
+                               events, source, min_s=64*width/tps)
             continue
         if lr and name == "board":
             # the board's per-call costs depend on the path (10G or JTAG) and on whether the image is loaded
@@ -1318,6 +1324,7 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
             extra["path"] = "10G" if ten else "jtag"
         elif name == "board_b":
             extra["image_id"] = cs[0].info["image_id"]
+            extra["width"] = max(max(c.info["active_lanes"]) for c in cs)
             extra["service_s"] = sum(c.info["service_s"] for c in cs)
         ev = sum(c.work for c in cs) / sum(c.n for c in cs) if name in ("lane_c", "rssa_cpu", "ode_cpu", "ode_gpu", "dm_gpu", "board", "board_b", "ir_ref") \
             else None

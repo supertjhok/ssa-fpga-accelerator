@@ -1,5 +1,6 @@
 # Reuse the ssarun BSP and linker script. Keep both release ELFs intact.
 param(
+    [switch]$Array,
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
@@ -9,13 +10,20 @@ $app = "$Workspace/ssarun/src"
 Push-Location "$PSScriptRoot/../.."
 try {
     $dest = "stage3/build/img_w7_1x4096_repair_net"
+    $version = 7
+    $defs = @("-DSSA_W7")
+    if ($Array) {
+        $dest = "stage3/build/img_w7_4x4096_net"
+        $version = 8
+        $defs += "-DSSA_W7_ARRAY"
+    }
     New-Item -ItemType Directory -Force $dest | Out-Null
     & $Gcc -Iinclude "-I$bsp/include" -DSDT -mcpu=cortex-a9 -mfpu=vfpv3 -mfloat-abi=hard `
-        "-specs=$bsp/Xilinx.spec" -O2 -Wall -Wextra -DSSA_W7 stage3/arm/ssajob.c `
+        "-specs=$bsp/Xilinx.spec" -O2 -Wall -Wextra @defs stage3/arm/ssajob.c `
         "-Wl,-T,$app/lscript.ld" "-L$app" "-L$bsp/lib" `
         "-Wl,--start-group,-lxilstandalone,-lxiltimer,-lxil,-lgcc,-lc,-lm,--end-group" -o "$dest/ssajob.elf"
     if ($LASTEXITCODE -ne 0) { throw "W7 ARM build failed" }
-    Set-Content -Path "$dest/ssajob.version" -Value 7 -Encoding ascii
+    Set-Content -Path "$dest/ssajob.version" -Value $version -Encoding ascii
 } finally {
     Pop-Location
 }

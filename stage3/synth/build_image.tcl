@@ -27,13 +27,14 @@ if {$vxmask == ""} { set vxmask 0 }
 set vxmask [expr {$vxmask}]
 set nn 16
 if {$design_b} {
-    if {!$use_net || $lanes != 1 || $vxmask || $mm != 4096} { error "W7 requires -tclargs 1 2 1 4096 0 1" }
+    if {!$use_net || $lanes ni {1 4} || $vxmask || $mm != 4096} { error "W7 requires -tclargs <1 or 4> 2 1 4096 0 1" }
     set nn 512
 }
 # Revision 3 direct lanes add ramp thinning and count-triggered pauses.
 set revision [expr {$vxmask ? 2 : 3}]
 set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$design_b} { set image_id "32'h55B30101" }
+if {$design_b && $lanes == 4} { set image_id "32'h55B40401" }
 if {$use_net} {
     foreach v {SSA_VETH SSA_FDFD_ZC706} {
         if {![info exists ::env($v)]} { error "net images need the environment variable $v" }
@@ -117,7 +118,7 @@ if {[info exists ::env(SSA_BD_ONLY)]} { puts "BD_ONLY done"; exit }
 # ---- RTL ------------------------------------------------------------------------------------------
 read_verilog -sv lane_model_pkg.sv
 if {$design_b} {
-    foreach f {ssa_common.sv lane_b_select.sv lane_b_counts.sv lane_b_rate.sv lane_b.sv} {
+    foreach f {ssa_common.sv lane_b_select.sv lane_b_counts.sv lane_b_rate.sv lane_b.sv lane_b_array.sv} {
         read_verilog -sv $s2/$f
     }
 } else {

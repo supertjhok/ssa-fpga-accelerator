@@ -2,7 +2,7 @@
 // 64 consecutive issue positions per 80 clocks. A bound exit stops
 // issue exactly at that slot's next turn. Drain before ARM updates.
 `default_nettype none
-module lane_b (
+module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101) (
     input wire clk, rst, bus_we, bus_re,
     input wire [11:0] bus_addr,
     input wire [31:0] bus_wdata,
@@ -374,7 +374,7 @@ module lane_b (
     always_ff @(posedge clk) begin
         bus_rvalid <= bus_re && !peek;
         case (bus_addr)
-            0: bus_rdata <= 32'h55B30101;
+            0: bus_rdata <= IMAGE_ID;
             1: bus_rdata <= {27'd0,repairing,scanning,fault,&done,busy};
             2: bus_rdata <= cycles;
             3: bus_rdata <= proposals;

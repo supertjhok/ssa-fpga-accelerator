@@ -2,11 +2,12 @@
 
 ## Status on 2026-12-21
 
-One 200 MHz ZC706 lane reached **122.21 million accepted events/s** on
-`egfr_net` with FPGA population scans and [tree repair](#tree-repair-measurements).
-The host measured **119.89 million/s** over 10G. The supervisor's
-`board_b` engine uses [v7](#10g-w7-protocol) with both optimizations
-enabled. ARM repair remains selectable for comparisons.
+The [four-lane ZC706 array](#array-throughput) reached **485.72 million
+accepted events/s** on `egfr_net` at 200 MHz. The host measured
+**463.87 million/s** over 10G. The supervisor's `board_b` engine uses
+the archived v8 image for up to 256 simultaneous trajectories.
+The [single-lane v7 release](#tree-repair-measurements) remains available
+for installations without the array and for ARM repair comparisons.
 
 ## Reproduce the experiment
 
@@ -449,10 +450,133 @@ At 122.21 M/s, egfr_net reaches 98.0% of the 124.70 M/s proposal
 pipeline limit measured in accepted events. More ARM work can be saved
 by combining the scan, interval update and repair into one command.
 This matters most for multisite2, where service still accounts for 16.3%
-of simulation time. For egfr_net the next substantial gain requires
-parallel lanes or a faster proposal schedule. With 79 tiles for the
-shell, six lanes fit by BRAM count alone. Routing, memory sharing and
-concurrent service have yet to be measured.
+of simulation time. This motivated replicating the lane for egfr_net.
+With 79 tiles for the shell, six lanes fit by BRAM count alone.
+The four-lane measurements below test concurrent service.
+
+## Four-lane integration
+
+The [array](../stage2/rtl/lane_b_array.sv) instantiates four independent
+copies of the repaired lane. Each copy has its own 64 streams, population
+banks, bounds, scheduler, dependency index, selector and rate unit.
+An interval exit stalls only its own lane. There is no shared acceptance
+bound across all 256 trajectories.
+
+Vivado 2026.1 routed the four-lane design at 200 MHz with +0.065 ns
+setup and +0.034 ns hold slack. All 32 mass RAMs and 48 selector RAMs
+passed the write-enable check. XSIM passed 19,247 transactions across
+four, one, three and two active lanes and the single-lane regression
+passed 30,448 transactions.
+
+| Routed resources | Complete 10G image | Four-lane array |
+|---|---:|---:|
+| LUTs | 41,752 | 35,752 |
+| Registers | 52,854 | 46,013 |
+| BRAM tiles | 381 | 302 |
+| DSPs | 252 | 252 |
+
+The ARM uses the same GP0 word map within each 4,096-word page. Pages
+0–3 select individual lanes and page 15 broadcasts common writes.
+The server broadcasts the model, initial counts, intervals and tree,
+then seeds each lane separately. A broadcast write to word 1 uses bits
+0–3 as a start mask. A read at word `0xF001` gives one status byte per
+lane, least significant byte first. [One ARM core](../stage3/arm/ssab_array.h)
+services every stopped lane in the snapshot once before polling again.
+The high-population scratch array is used to build the initial model.
+After launch each lane reads its own updated bounds for repair.
+
+The v8 job server and image `55B40401` use the v7 wire format with
+the sixth word replaced by the active lane count from one to four.
+There are 256 seed words per active lane. All active lanes use FPGA
+scan and repair. A full 512-species ensemble would need 512 KiB for
+counts alone, twice the 10G mailbox capacity. The job returns lane
+zero first and holds the other results in their count banks. The host
+fetches each remaining lane with three words, `0x57475047`, the
+original job sequence and the zero-based lane index. A new model
+invalidates earlier results. The client checks page identity, size,
+event count, sequence, active width and shared run duration.
+
+Each page has 24 header words followed by 64 slot-major count vectors.
+The first eight words match v7 except that word 6 holds the lane index.
+The 64-bit timer fields at words 8, 10, 12, 14, 16 and 18 give the
+common load, common run, lane readout, scan, repair and lane completion
+times. Words 20 and 21 identify the job and active width. Words 22–23
+measure time inside the ARM pause handler including the resume write.
+All timers run at 400 MHz. A lane's completion time includes waiting for
+the ARM to observe its done bit.
+
+### Reproducing the array test
+
+Use the same tool paths and model prerequisites as for v7. In a fresh
+build directory, the following commands build, check and archive v8.
+
+```powershell
+python -m ssafpga build-c --lane-b
+python stage2/sim_w7.py --array
+New-Item -ItemType Directory stage3/build/img_w7_4x4096_net
+Copy-Item stage2/build/w7_array_sim/lane_model_pkg.sv stage3/build/img_w7_4x4096_net
+Push-Location stage3/build/img_w7_4x4096_net
+vivado -mode batch -source ../../synth/build_image.tcl -tclargs 4 2 1 4096 0 1
+Pop-Location
+./stage3/arm/build_ssab.ps1 -Array
+python stage3/run_w7_array.py --load --archive --output study/results/w7_array.json
+python stage3/run_w7_array.py --model multisite2 --T 1 --output study/results/w7_array_multisite2.json
+```
+
+The [benchmark](../stage3/run_w7_array.py) checks the C reference
+separately for each group starting at streams 0, 64, 128 and 192.
+Every configuration processes the same four groups. One lane runs
+four jobs, two lanes run two jobs and four lanes run one job.
+The order alternates between ascending and descending lane counts.
+Simulation time sums one start-to-last-completion interval per job.
+10G wall time includes every program upload, model load, status poll,
+readout and result transfer. It excludes host model compilation,
+serialization of initial conditions, C verification and board startup.
+Rates are averaged over the repeated fixed ensembles.
+
+### Array throughput
+
+[egfr_net](../study/results/w7_array.json) used T = 10 and
+[multisite2](../study/results/w7_array_multisite2.json) used T = 1.
+The table gives means of four 256-stream ensembles per configuration
+on the same physical ZC706 and v8 bitstream, seed 73. Throughput counts
+millions of accepted events per second. Speedup uses the one-active-lane
+10G rate in the same row group.
+
+| Model | Active lanes | Simulation M/s | 10G M/s | 10G speedup | Mean pause, μs | ARM handler time / simulation |
+|---|---:|---:|---:|---:|---:|---:|
+| egfr_net | 1 | 121.92 | 119.51 | 1.00× | 3.05 | 1.96% |
+| egfr_net | 2 | 243.40 | 236.90 | 1.98× | 3.13 | 3.92% |
+| egfr_net | 4 | **485.72** | **463.87** | **3.88×** | 3.31 | 7.82% |
+| multisite2 | 1 | 75.43 | 65.73 | 1.00× | 2.86 | 16.15% |
+| multisite2 | 2 | 146.89 | 123.13 | 1.87× | 3.28 | 31.48% |
+| multisite2 | 4 | **262.94** | **205.75** | **3.13×** | 4.76 | 56.43% |
+
+Each egfr_net ensemble had 656,813,114 events, 840,551,158 proposals,
+36,890 pauses and 91,136 final counts. Each multisite2 ensemble had
+13,357,641 events, 22,618,676 proposals, 10,677 pauses and 16,896 final
+counts. All 24 timed ensembles matched C on every final count and on per-lane
+totals for proposals, events, pauses, recomputations and busy clocks. The
+28,820 timed UDP requests needed no retries. These are fixed-workload
+timings. Four-lane 10G rates ranged from 459.26 to 465.49 M/s for
+egfr_net and from 202.72 to 209.98 M/s for multisite2.
+
+On egfr_net the simulation itself scaled 3.98×. Time from request to
+last result fell from 5.496 s to 1.416 s. Broadcast initialization cut
+model load from 38.77 to 9.81 ms, while reading four count banks still
+took 12.93 ms. On multisite2 the simulation scaled 3.49×. The shared ARM
+handler took 28.67 ms of the 50.80 ms simulation. Simultaneous pauses
+can queue behind another lane. Mean pause includes that delay and
+polling. It divides the sum of per-lane elapsed times less PL busy time
+by total pauses. The handler fraction counts only time in the ARM pause
+handler including hardware waits. It excludes idle polling and does
+not measure CPU utilization.
+
+The next useful experiment for multisite2 is to combine live scanning,
+interval widening and repair into one PL command per dirty species.
+For egfr_net the measurements support trying more lanes. Two additional
+copies would leave only 13 BRAM tiles free before extra buffering.
+Timing closure and throughput at six lanes are unverified.
 
 ### Supervisor dispatch
 
@@ -461,13 +585,25 @@ networks through order four, with at most four distinct count addresses
 per channel. The supervisor keeps models that fit the direct lanes on
 their existing route. It checks the compiled range, installed bundle,
 live identity and protocol. A cold cost estimate includes image startup.
-A warm pilot uses one group. The supervisor ignores rates from other
-W7 image IDs. Each `board_b` chunk reports service times, pauses and
+A verified array archive enables up to four groups per launch. An
+installation with only the v7 release retains single-lane dispatch.
+A warm pilot uses the requested width up to the image's capacity.
+The supervisor ignores rates from other W7 image IDs and widths.
+Each `board_b` chunk reports its active lane counts, service times, pauses and
 tree traffic under `w7`. The scheduler reserves the complete
 64-stream range even when rounding a partial group up. The host forms
 32 batches for the usual moment and uncertainty calculation.
 
-A separate 10G-only supervisor test disabled image loading and ran
+On the resident v8 board the supervisor ran 320 egfr_net trajectories
+at T = 0.1 and seed 73, with image loading disabled. The four-lane
+launch and one-lane tail produced 10,385,600 events. Every one of the
+356 means and sample variances agreed with reductions of the five C
+groups within 2.33e−10 and 1.78e−9 respectively. A separate cold load
+of the archived bundle verified its hashes and repeated the full-width
+512-species test, active masks 1/2/3/4, stale-page and invalid-width
+rejections, rate overflow and recovery with 16,384 dependency edges.
+
+The earlier v7 supervisor test disabled image loading and ran
 `egfr_net` at T = 0.1, seed 73. The two groups starting at streams 0 and
 64 produced 2,078,246 and 2,075,899 events. The supervisor chose
 `board_b` for a board-only request of 128 trajectories. Its 356 means
@@ -475,7 +611,7 @@ and sample variances agreed with direct NumPy reductions of the two
 groups to within 2.33e−10 and 4.55e−9 respectively. Online merging
 changes floating-point summation order.
 
-## Reproduce the hardware test
+## Reproduce the single-lane hardware test
 
 From the repository root, use the existing Vitis PS-only workspace
 described in [stage 3](../stage3/README.md). The simulator generates

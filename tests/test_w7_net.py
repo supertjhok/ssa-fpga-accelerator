@@ -138,3 +138,97 @@ def test_learned_rate_depends_on_image(tmp_path, monkeypatch):
     log.write_text("".join(json.dumps(dict(key="test", rates=dict(board_b=r))) + "\n"
                            for r in records))
     assert supervise._learned("test")["board_b"]["rate"] == records[-1]
+
+
+class ArrayLink(Link):
+    image_id, version = w7.ARRAY_ID, 8
+
+    def info(self):
+        return dict(super().info(), lanes=4)
+
+
+def test_array_requires_verified_archive(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ROOT", tmp_path / "repo")
+    monkeypatch.setenv("SSA_IMAGE_STORE", str(tmp_path / "saved"))
+    monkeypatch.setattr(E, "foreign_board_tools", lambda: [])
+    p = problem()
+    monkeypatch.setattr(type(p), "lane_size", property(lambda self: None))
+    for name in (images.W7, images.W7_ARRAY):
+        build = config.ROOT / "stage3/build" / name
+        build.mkdir(parents=True)
+        for file in images.FILES:
+            (build/file).write_bytes(b"test")
+        (build/"image_id.txt").write_text(f"{images.RELEASES[name]:08X}")
+        (build/"ssajob.version").write_text(str(images.W7_SERVERS[name]))
+    board = E.BoardB()
+    assert board.eligible(p) is None and board.width == 1
+    images.archive(images.W7_ARRAY, images.server(build), 8)
+    assert board.eligible(p) is None and board.width == 4
+    assert board.image_id == w7.ARRAY_ID
+    images.server(w7.image(4)).write_bytes(b"damaged")
+    assert board.eligible(p) is None and board.width == 1
+
+
+def test_array_wire_and_pages(monkeypatch):
+    lane = LaneB.compile(problem().network, 1.)
+    link = ArrayLink()
+    starts = []
+    ticket = 37
+
+    def job(connection, words, **kwargs):
+        assert connection is link
+        if words[0] != w7.FETCH:
+            assert words[5] == 4
+            for i in range(4):
+                single = w7.encode(lane, 99, 128+64*i)
+                assert words[6+256*i:6+256*(i+1)] == single[6:262]
+            assert words[1030:] == single[262:]
+            i = 0
+        else:
+            assert words == [w7.FETCH, 37, len(starts)]
+            i = words[2]
+        starts.append(i)
+        out = [200000, 120, 100, 2, 3, 4, i, 10,
+               500, 0, 800000, 0, 100, 0, 40, 0, 120, 0,
+               700000, 0, ticket if i else 37, 4, 200, 0]
+        return net.JobResult(net.ST_DONE, 64, 0, 100, .002, .0025 if i == 0 else .0001,
+                             .003, out+[i, 0]*64, None, udp=dict(requests=6, retries=0))
+
+    monkeypatch.setattr(net, "run_job", job)
+    row, counts = w7.run_array(link, lane, 99, 128)
+    assert starts == [0, 1, 2, 3] and counts == sum(([i, 0]*64 for i in starts), [])
+    assert row["run_s"] == .002 and row["run_events_s"] == 200000
+    assert row["job_s"] == pytest.approx(.0028)
+    assert row["barriers"] == 8 and row["udp"]["requests"] == 24
+    assert [p["first"] for p in row["pages"]] == [128, 192, 256, 320]
+    with pytest.raises(ValueError, match="64-bit"):
+        w7.run_array(link, lane, 99, 2**64-255)
+    with pytest.raises(ValueError, match="groups"):
+        w7.run_array(link, lane, 99, groups=5)
+    with pytest.raises(net.NetError, match="v8"):
+        w7.run_array(Link(), lane, 99)
+    starts.clear()
+    ticket = 36
+    with pytest.raises(net.NetError, match="page 1"):
+        w7.run_array(link, lane, 99, 128)
+
+
+def test_array_and_partial_group(monkeypatch):
+    board = E.BoardB()
+    board.width = 4
+    monkeypatch.setattr(E.Board, "link", ArrayLink())
+    calls = []
+
+    def job(link, lane, seed, first, active):
+        calls.append((first, active))
+        return dict(events=20*active, run_s=.5, species_scans=1, barriers=1,
+                    service_s=.01, scan_s=.001, repair_s=.002, servicing_s=.005,
+                    recomputed=4), [v for k in range(first, first+64*active) for v in (k, 0)]
+
+    monkeypatch.setattr(w7, "run_array", job)
+    chunk = board.run(problem(), 321, 43, first=64)
+    assert calls == [(64, 4), (320, 2)]
+    assert chunk.n == 384 and chunk.info["active_lanes"] == [4, 2]
+    assert chunk.info["image_id"] == w7.ARRAY_ID
+    assert chunk.info["run_s"] == 1. and chunk.work == 120
+    np.testing.assert_array_equal(chunk.mom.mean, [255.5, 0])
