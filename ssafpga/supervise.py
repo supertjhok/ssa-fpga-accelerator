@@ -596,7 +596,10 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                 if eng.paged:
                     # 16-slot BCR with resident subtrees. Miss-heavy layouts
                     # can be slower. Learn a model-specific rate after use.
-                    if eng.variant == images.W7_DDR_AUTO:
+                    if eng.variant == images.W7_DDR_HP:
+                        # Direct HP0, four-block BCR (w7_hp_14_bcr20).
+                        speed, overhead = 22.077, .012 if ready and eng.program is not None else .048
+                    elif eng.variant == images.W7_DDR_AUTO:
                         # v13 BCR with warm tables vs the initial dependency load.
                         speed, overhead = 22.077, .030 if ready and eng.program is not None else .075
                     else:
@@ -605,7 +608,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                 source = "W7 estimate"
             fixed = 0. if ready else E.Board.net_program_s
             if eng.paged and eng.program is None:
-                fixed += 2.99 if eng.variant in (images.W7_DDR_PL, images.W7_DDR_AUTO) else 2.60  # BCR planning and upload
+                fixed += 2.99 if eng.variant in (images.W7_DDR_PL, *images.AUTO_DDR_IMAGES) else 2.60  # BCR planning and upload
             elif eng.paged and not ready:
                 fixed += .070  # Image switching always invalidates the staged payload.
             rates[name] = Rate(name, "board", tps, fixed,

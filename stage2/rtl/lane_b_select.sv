@@ -4,7 +4,7 @@
 // Hold wr_valid through wr_ready. Writes quiesce and drain the pipeline
 // before changing any node. Keep requests off during a multi-word update.
 `default_nettype none
-module lane_b_select #(parameter int DEPTH = 12) (
+module lane_b_select #(parameter int DEPTH = 12, parameter bit LATE_MUX = 0) (
     input wire clk,
     input wire reset,
     input wire wr_valid,
@@ -62,7 +62,7 @@ module lane_b_select #(parameter int DEPTH = 12) (
         wire [AW-1:0] index = store ? store_addr : write_addr;
         logic [63:0] mem [SIZE];
         logic [63:0] revised;
-        logic [63:0] left, value, next_value;
+        logic [63:0] left, value;
         logic [DEPTH-1:0] path, next_path;
         wire [64:0] difference = {1'b0,value} - {1'b0,left};
         always_ff @(posedge clk) begin
@@ -75,10 +75,25 @@ module lane_b_select #(parameter int DEPTH = 12) (
             path <= prefix[d];
             // Borrow selects the left child. Equality goes right, even
             // when the left subtree is empty.
-            next_value <= difference[64] ? value : difference[63:0];
             next_path <= (path << 1) | DEPTH'(!difference[64]);
         end
-        assign residual[d+1] = next_value;
+        if (LATE_MUX) begin : late
+            // Register both candidates. Select in parallel with the next
+            // address read, keeping the 64-way borrow fanout off the
+            // RAM-to-subtractor path without changing selector latency.
+            (* keep="true" *) logic [63:0] saved, reduced;
+            logic borrow;
+            always_ff @(posedge clk) begin
+                saved <= value;
+                reduced <= difference[63:0];
+                borrow <= difference[64];
+            end
+            assign residual[d+1] = borrow ? saved : reduced;
+        end else begin : early
+            logic [63:0] next_value;
+            always_ff @(posedge clk) next_value <= difference[64] ? value : difference[63:0];
+            assign residual[d+1] = next_value;
+        end
         assign prefix[d+1] = next_path;
     end
 endmodule

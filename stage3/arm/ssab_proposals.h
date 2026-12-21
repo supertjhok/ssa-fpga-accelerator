@@ -41,10 +41,10 @@ static void pack_channel(u32 j,const u32 *r) {
 }
 
 static void load_rx(u32 reg,u32 index,u32 j) {
-    for (u32 w=0;w<4;w++) REG[16+w]=packed[j][w];
-    REG[20]=masses[j];
-    REG[21]=masses[j]>>32;
-    REG[reg]=index;
+    for (u32 w=0;w<4;w++) emit(16+w,packed[j][w]);
+    emit(20,masses[j]);
+    emit(21,masses[j]>>32);
+    emit(reg,index);
 }
 
 #ifdef SSA_W7_DDR_AUTO
@@ -54,11 +54,19 @@ static void load_repair_tables(void) {
     restored=0;
     if (!warm) {
         for (u32 i=0;i<n;i++) write64(22,i,ptr[i]|((u64)ptr[i+1]<<18));
-        for (u32 e=0;e<ptr[n];e++) REG[23]=e|(edges[e]<<17);
+        for (u32 e=0;e<ptr[n];e++) emit(23,e|(edges[e]<<17));
     }
     for (u32 id=0;id<blocks;id++) {
+#ifdef SSA_W7_DDR_HP
+        emit(30,(id<<16)|page[id].first); // also resets the cold histogram
+#endif
         if (warm && !(changed[id/32]&(1u<<(id%32)))) continue;
         Block p=page[id];
+#ifdef SSA_W7_DDR_HP
+        u32 level=p.base<64 ? 1 : p.base/64;
+        for (u32 g=0;g*64<p.size;g++)
+            write64(31,(id<<6)|g,sub[p.offset+level+g]);
+#endif
         restored+=p.size;
         for (u32 k=0;k<p.size;k++) {
             u32 j=p.first+k;
@@ -71,19 +79,20 @@ static void load_repair_tables(void) {
                     f|=(u64)(8192|(v&2047)|((v>>16)<<11))<<(14*a);
                 }
                 u32 key=(id<<12)|k;
-                REG[16]=f;
-                REG[17]=(f>>32)|(r[0]<<24);
-                REG[18]=(r[0]>>8)|(key<<24);
-                REG[19]=key>>8;
+                emit(16,f);
+                emit(17,(f>>32)|(r[0]<<24));
+                emit(18,(r[0]>>8)|(key<<24));
+                emit(19,key>>8);
             }
-            REG[20]=masses[j];
-            REG[21]=masses[j]>>32;
-            REG[warm ? 27 : 24]=j;
+            emit(20,masses[j]);
+            emit(21,masses[j]>>32);
+            emit(warm ? 27 : 24,j);
         }
     }
     refreshed=0;
 }
 
+#ifndef SSA_W7_DDR_HP
 // The FPGA repairs every leaf and the global selector. Only materialize a
 // stale cold subtree in PS DDR when a saved residual actually needs it.
 static void refresh_cold(u32 id) {
@@ -105,9 +114,33 @@ static void refresh_cold(u32 id) {
 }
 #endif
 
+#endif
+
+#ifdef SSA_W7_DDR_HP
+// A repeated restore list has a variable job/seed prefix and a constant
+// body. Only reuse it when every skipped page is still clean, the
+// destination banks match and every stream will be reinitialized.
+static u32 list_slots,list_mask[4],list_size,reused_list;
+static void publish_setup(u32 words) {
+    // HP0 is noncoherent. Publish whole cache lines before the doorbell.
+    if (!warm) Xil_DCacheFlushRange((INTPTR)packed,m*sizeof packed[0]);
+    Xil_DCacheFlushRange((INTPTR)commands,words*sizeof commands[0]);
+    hp_barrier();
+    REG[128]=(u32)(uintptr_t)packed;
+    REG[129]=(u32)(uintptr_t)commands;
+    REG[130]=used/16;
+}
+#endif
+
+static u32 wait_pl(u64 start);
 static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
+#ifdef SSA_W7_DDR_HP
+    if (REG[0]!=0x55ba0101u || (REG[1]&1)) fail(39,0);
+    used=0;
+#else
     if (REG[0]!=0x55b90101u || (REG[1]&1)) fail(39,0);
+#endif
     // Save this before init clears the PL stale bitmap.
     if (warm) for (u32 w=0;w<4;w++) changed[w]|=REG[28+w];
 #else
@@ -115,14 +148,30 @@ static void load_pl(void) {
 #endif
     write64(1,slots|(scale<<8),end);
     for (u32 k=0;k<slots;k++) {
-        REG[18]=rng[k].b;
-        REG[19]=rng[k].b>>32;
+        emit(18,rng[k].b);
+        emit(19,rng[k].b>>32);
         write64(2,k,rng[k].a);
     }
+#ifdef SSA_W7_DDR_HP
+    reused_list=warm && slots==list_slots && !memcmp(pin,last_pin,sizeof pin) &&
+                !memcmp(changed,list_mask,sizeof changed);
+    if (reused_list) {
+        u32 prefix=used;
+        used=list_size;
+        memset(changed,0,sizeof changed);
+        publish_setup(prefix);
+        wait_pl(ticks());
+        return;
+    }
+    // A cold list contains extra immutable tables. Build the smaller
+    // restore list once before allowing prefix-only host updates.
+    list_slots=warm ? slots : 0;
+    memcpy(list_mask,changed,sizeof changed);
+#endif
     for (u32 i=0;i<n;i++) {
         write64(4,i,lo[i]|((u64)hi[i]<<24));
-        REG[16]=counts[0][i];
-        for (u32 k=0;k<slots;k++) REG[3]=(k<<11)|i;
+        emit(16,counts[0][i]);
+        for (u32 k=0;k<slots;k++) emit(3,(k<<11)|i);
     }
 #ifdef SSA_W7_DDR_AUTO
     load_repair_tables();
@@ -130,7 +179,7 @@ static void load_pl(void) {
     for (u32 k=1;k<BLOCKS;k++) write64(5,k,global[2*k]);
     for (u32 b=0;b<CACHE;b++) if (pin[b]<blocks) {
         Block p=page[pin[b]];
-        REG[9]=(b<<8)|128|pin[b];
+        emit(9,(b<<8)|128|pin[b]);
 #ifdef SSA_W7_DDR_AUTO
         if (warm && pin[b]==last_pin[b] && !(changed[pin[b]/32]&(1u<<(pin[b]%32)))) continue;
 #endif
@@ -139,6 +188,12 @@ static void load_pl(void) {
     }
 #ifdef SSA_W7_DDR_AUTO
     memset(changed,0,sizeof changed);
+#ifdef SSA_W7_DDR_HP
+    while (used%16) emit(0,0);
+    list_size=used;
+    publish_setup(used);
+    wait_pl(ticks());
+#endif
 #endif
 }
 
@@ -152,6 +207,7 @@ static u32 wait_pl(u64 start) {
     return state;
 }
 
+#ifndef SSA_W7_DDR_HP
 static void supply_cold(u32 mask,u64 start) {
     if (!mask) fail(47,mask);
     for (u32 k=0;k<slots;k++) if (mask&(1u<<k)) {
@@ -209,9 +265,17 @@ static void repair_pl(u32 state,u32 mask) {
 }
 
 #endif
+#endif
 static void simulate_pl(void) {
     proposals=pauses=scans=repairs=hits=misses=patches=0;
     u64 start=ticks();
+#ifdef SSA_W7_DDR_HP
+    REG[16]=global[1];
+    REG[17]=global[1]>>32;
+    REG[10]=0;
+    u32 state=wait_pl(start);
+    if ((state&10)!=2) fail(47,state);
+#else
     write64(10,0,global[1]);
     for (;;) {
         u32 state=wait_pl(start);
@@ -229,7 +293,15 @@ static void simulate_pl(void) {
 #endif
         }
     }
+#endif
     drain_ticks=ticks()-start;
+#ifdef SSA_W7_DDR_HP
+    for (u32 id=0;id<blocks;id++) {
+        selections[id]=REG[256+id];
+        misses+=selections[id];
+    }
+    if (misses!=REG[128]) fail(48,misses);
+#endif
 #ifdef SSA_W7_DDR_AUTO
     pauses=REG[5]; scans=REG[6]; repairs=REG[7]; patches=REG[12];
 #endif

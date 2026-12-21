@@ -72,6 +72,53 @@ def model():
     return ddr.compile_model(SimpleNamespace(network=nw), 3., 2)
 
 
+def test_hp_firmware_restore(tmp_path_factory, model):
+    fw = build(tmp_path_factory, "-DSSA_W7_PROPOSALS", "-DSSA_W7_DDR_AUTO", "-DSSA_W7_DDR_HP")
+    p = replace(model, variant=images.W7_DDR_HP)
+    jobs = [p.command(s, n, pins) for s,n,pins in
+            [(73,16,[]), (78,16,[]), (89,16,[]), (89,5,[]), (89,5,[1])]]
+    res = fw(*p.chunks(), *jobs, *p.chunks(), jobs[-1])
+    res.check_returncode()
+    data = res.stdout
+    setups = []
+    for expected in (0,0,1,0,0,0):
+        flushed, size, reused = struct.unpack_from("<3I", data)
+        assert reused == expected and size%128 == 0 and size
+        assert (flushed == size) == (not reused)
+        setups.append(list(struct.iter_unpack("<II",data[12:12+size])))
+        data = data[12+size:]
+    assert not data
+    cold, warm, repeat, fewer, repin, fresh = setups
+    assert warm[:83] != repeat[:83] and warm[83:] == repeat[83:]
+    assert sum(a==3 for v,a in fewer) == 5*len(p.lane.initial)
+    for ops in (cold, fresh):
+        assert [v for v,a in ops if a==24] == list(range(4))
+        assert [v for v,a in ops if a==30] == [0,(1<<16)|2]
+        assert [v for v,a in ops if a==31] == [0,64]
+    assert [v for v,a in warm if a==27] == [0,1]
+    assert [v for v,a in repin if a==7] == [0,1]
+
+
+def test_direct_ddr_protocol(model):
+    hp = replace(model, variant=images.W7_DDR_HP)
+    auto = replace(model, variant=images.W7_DDR_AUTO)
+    assert w7.DDR_IMAGES[:2] == (hp.variant, auto.variant)
+    assert images.W7_SERVERS[hp.variant] == 14
+    assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
+    assert list(hp.chunks()) == list(auto.chunks())
+    cmd = hp.command(73, 2, [0])
+    assert cmd == auto.command(73, 2, [0])
+    raw = [15,0,0,0,10,5,0,ddr.PROPOSALS,0,0,2,2,1,0,5,4,4096,1,10,5,1,2,3,4]
+    row, counts = ddr.decode(hp, cmd, raw)
+    assert counts == [1,2,3,4]
+    assert row["descriptor_reads"] == 5 and row["cold_refreshes"] == 0
+    assert row["reused_list"] and row["setup_bytes"] == 4096
+    assert ddr.decode(auto, cmd, raw[:16]+raw[18:])[0]["cold_refreshes"] == 5
+    raw[14] -= 1
+    with pytest.raises(net.NetError, match="descriptor read"):
+        ddr.decode(hp, cmd, raw)
+
+
 def test_residency(model):
     assert model.sizes == [2, 2] and sorted(model.order) == list(range(4))
     assert set(model.order[2*model.hot:2*model.hot+2]) == {1, 3}

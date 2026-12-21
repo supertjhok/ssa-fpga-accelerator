@@ -204,6 +204,9 @@ and tables for the same model and T next time.
 
 ### Board (stage 3)
 
+For the [v14 HP0 server](w7_ddr_hp.md) use `python stage3/run_w7_ddr.py --hp --slots 16 --check-capacity`.
+Pass `--hp` to `stage3/bench_w7_ddr.py` for v14. Use `--pin-count N` to force
+the same number of resident blocks (0 through 4) in direct benchmarks.
 For the v13 server use `python stage3/run_w7_ddr.py --auto --slots 16 --check-capacity`.
 [End-to-end benchmarks](w7_ddr_auto.md#reproduce) use `stage3/bench_w7_ddr.py`.
 

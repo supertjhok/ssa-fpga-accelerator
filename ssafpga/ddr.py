@@ -53,7 +53,7 @@ class Program:
 
     @cached_property
     def identity(self):
-        if self.variant != images.W7_DDR_AUTO:
+        if self.variant not in images.AUTO_DDR_IMAGES:
             return ()
         payload = struct.pack(f"<{len(self.words)}I", *self.words)
         return struct.unpack("<4I", hashlib.sha256(payload).digest()[:16])
@@ -67,7 +67,7 @@ class Program:
         extra = []
         if self.variant in w7.PROPOSAL_IMAGES:
             if mode != SOFTWARE:
-                if mode is None and self.variant == images.W7_DDR_AUTO:
+                if mode is None and self.variant in images.AUTO_DDR_IMAGES:
                     mode = self.residency(slots)["pins"]
                 pins = self.pins if mode is None else mode
                 if (not isinstance(pins, (list, tuple)) or len(pins) > 4 or len(set(pins)) != len(pins)
@@ -91,7 +91,7 @@ def compile_model(model, horizon, capacity=4096, variant=images.W7_DDR, *, cache
     if variant not in w7.DDR_IMAGES:
         raise ValueError("expected a DDR image")
     if cache is None:
-        cache = variant == images.W7_DDR_AUTO
+        cache = variant in images.AUTO_DDR_IMAGES
     if not cache or os.environ.get("SSA_MODEL_CACHE") == "off":
         return _compile(model, horizon, capacity, variant, lane)
     key = ddr_cache.key(model.network, horizon, capacity)
@@ -170,7 +170,7 @@ def decode(program, command, out):
     pins = [mode] if mode < count else []
     if mode == PROPOSALS:
         pins = [v-128 for v in command[-1].to_bytes(4, "little") if v]
-    header = 16 if program.variant == images.W7_DDR_AUTO else HEADER
+    header = {images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16}.get(program.variant, HEADER)
     if (len(out) != header+count+n*slots or out[7] != mode or out[10:12] != [n, count]
             or sum(out[header:header+count]) != out[0] or out[4]+out[5] != out[0]
             or out[4] != sum(out[header+b] for b in pins)):
@@ -178,9 +178,16 @@ def decode(program, command, out):
     row = dict(candidates=out[0], barriers=out[1], scans=out[2], updates=out[3],
                hits=out[4], misses=out[5], patches=out[6], mode=mode, pins=pins,
                load_s=(out[8] | out[9] << 32)/net.GT_HZ, selections=out[header:header+count])
-    if header == 16:
+    if header >= 16:
         row.update(warm_tables=bool(out[12]), repair_s=out[13]/w7.PL_HZ,
                    cold_refreshes=out[14], restored=out[15])
+        if program.variant == images.W7_DDR_HP:
+            if out[14] != (out[5] if mode == PROPOSALS else 0):
+                raise net.NetError("DDR descriptor read count mismatch")
+            if out[16]%128 or (mode == PROPOSALS and not out[16]) or out[17] not in (0, 1):
+                raise net.NetError("invalid HP0 setup counters")
+            row.update(cold_refreshes=0, descriptor_reads=out[14], setup_bytes=out[16],
+                       reused_list=bool(out[17]))
     return row, out[header+count:]
 
 
@@ -193,6 +200,6 @@ def run(link, program, seed, slots, mode=None, first=0):
         raise net.NetError("invalid DDR slot count or timing")
     row.update(events=r.events, run_s=r.drain_s, wall_s=r.wall_s, udp=r.udp,
                run_events_s=r.events/r.drain_s, wall_events_s=r.events/r.wall_s)
-    if mode is None and program.variant == images.W7_DDR_AUTO:
+    if mode is None and program.variant in images.AUTO_DDR_IMAGES:
         ddr_cache.learn(program, slots, row["selections"], row["pins"], row["cold_refreshes"])
     return row, final

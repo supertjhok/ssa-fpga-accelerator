@@ -20,7 +20,7 @@ def descriptor(r):
     return data
 
 
-def generate(f, slots, seed, auto=False):
+def generate(f, slots, seed, auto=False, hp=False):
     def rx(a, b, c):
         return Reaction(a, b, c, c, str(c))
 
@@ -35,6 +35,8 @@ def generate(f, slots, seed, auto=False):
     flat = [0, 4096, 8192, 12288, 16384, 20480, 24576, 28672, 32767]
     # Exercise a sibling pair, a middle level and both ends of the cache.
     leaves = [0, 4095, 0, 1, 0, 257, 0, 2048, 0]
+    if hp:
+        leaves[-1] = 4095  # last leaf of the last 64-entry group
     x = [0]*2048
     x[a], x[b], x[c], x[d] = 6, 8, 3, 2
     lane = LaneB.compile(Network("ddr", list(map(str, range(len(x)))), x, reactions, {}), 2.)
@@ -98,6 +100,13 @@ def generate(f, slots, seed, auto=False):
             key = (j//2)<<12 | leaves[j]
             coeff = r.mantissa | ((r.shift & 255)<<24)
             load(24, flat[j], factors | (coeff<<56) | (key<<88) | (masses[j]<<128), 6)
+    if hp:
+        op(30, (4 << 16) | 28672)
+        for g in range(64):
+            load(31, 4*64+g, masses[-1] if g==63 else 0)
+        for j in range(32704,32767):
+            load(27, j, 0, 6)
+        op(0, 0, 4)  # issue the accumulated commands as HP0 bursts
     load(10, 0, sum(masses))
     for lo, hi, dirty, t in ([] if auto else pauses):
         done = sum(1 << k for k,v in enumerate(t) if v == lane.end)
@@ -116,7 +125,10 @@ def generate(f, slots, seed, auto=False):
         op(5, len(pauses), 1)
         op(6, sum(v for _,_,v in ref["repair_origins"]), 1)
         op(7, ref["updates"], 1)
-        if pauses:
+        if hp:
+            op(128, ref["selected"][-1], 1)
+            op(260, ref["selected"][-1], 1)
+        if pauses and not hp:
             for j,r in enumerate(lane.channels):
                 mass = r.propensity(pauses[-1][1])
                 op(25,flat[j])
@@ -136,16 +148,19 @@ def generate(f, slots, seed, auto=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--auto",action="store_true")
-    auto = parser.parse_args().auto
-    build = HERE / ("build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
+    parser.add_argument("--hp", action="store_true")
+    args = parser.parse_args()
+    hp = args.hp
+    auto = args.auto or hp
+    build = HERE / ("build/w7_ddr_hp_sim" if hp else "build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
     build.mkdir(parents=True, exist_ok=True)
     model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
     (build / "lane_model_pkg.sv").write_text(package(model, LaneConfig(count_bits=17), 50., 64, 16, 16))
     with (build / "program.txt").open("w") as f:
         for slots in (16, 5, 1):
-            generate(f, slots, 73, auto)
-    rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr_repair", "lane_b_ddr"]
-    run([tool("xvlog"), "-sv", *(["-d", "DDR_AUTO"] if auto else []), "lane_model_pkg.sv", *(str(HERE/f"rtl/{s}.sv") for s in rtl),
+            generate(f, slots, 73, auto, hp)
+    rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr_repair", "lane_b_ddr_hp", "lane_b_ddr"]
+    run([tool("xvlog"), "-sv", *(["-d", "DDR_HP"] if hp else []), *(["-d", "DDR_AUTO"] if auto else []), "lane_model_pkg.sv", *(str(HERE/f"rtl/{s}.sv") for s in rtl),
          str(HERE/"tb/tb_lane_b_ddr.sv")], build)
     run([tool("xelab"), "-O3", "tb_lane_b_ddr", "-s", "ddr"], build)
     out = run([tool("xsim"), "ddr", "--runall"], build)

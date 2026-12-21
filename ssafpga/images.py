@@ -26,12 +26,15 @@ W7_AUTO = "img_w7_5x4096_auto_net"
 W7_DDR = "img_w7_ddr_net"
 W7_DDR_PL = "img_w7_ddr_pl_net"
 W7_DDR_AUTO = "img_w7_ddr_auto_net"
+W7_DDR_HP = "img_w7_ddr_hp_net"
+AUTO_DDR_IMAGES = (W7_DDR_HP, W7_DDR_AUTO)
 W7_SERVERS = {W7_SCAN: 6, W7: W7_VERSION, W7_ARRAY: 8, W7_FIVE: 9, W7_SHARED: 9,
-              W7_AUTO: 10, W7_DDR: 11, W7_DDR_PL: 12, W7_DDR_AUTO: 13}
+              W7_AUTO: 10, W7_DDR: 11, W7_DDR_PL: 12, W7_DDR_AUTO: 13, W7_DDR_HP: 14}
 RELEASES = {
     W7_SCAN: 0x55B20100, W7: 0x55B30101, W7_ARRAY: 0x55B40401,
     W7_FIVE: 0x55B50501, W7_SHARED: 0x55B50502,
     W7_AUTO: 0x55B60501, W7_DDR: 0x55B70101, W7_DDR_PL: 0x55B80101, W7_DDR_AUTO: 0x55B90101,
+    W7_DDR_HP: 0x55BA0101,
     "img_9x16x16_net": 0x55A10910, "img_7x24x16_net": 0x55A10718, "img_5x32x16_net": 0x55A10520,
     "img_8x16x16_w5b_net": 0x55A30810, "img_6x24x16_w5b_net": 0x55A30618, "img_5x32x16_w5b_net": 0x55A30520,
     "img_vx4x16x16_net": 0x55A10410, "img_vx4x16x16_refined_net": 0x55A20410,
@@ -142,6 +145,7 @@ def main():
     parser.add_argument("--w7-auto-server", type=Path, help="tested W7 v10 autonomous server")
     parser.add_argument("--w7-ddr-server", type=Path, help="tested W7 v11 DDR server")
     parser.add_argument("--w7-ddr-pl-server", type=Path, help="tested W7 v12 DDR proposal server")
+    parser.add_argument("--w7-ddr-hp-server", type=Path, help="tested W7 v14 direct DDR server")
     parser.add_argument("--w7-ddr-auto-server", type=Path, help="tested W7 v13 autonomous DDR server")
     parser.add_argument("--direct-server", type=Path, help="board-tested v5 ssajob.elf")
     parser.add_argument("--voxel-server", type=Path, help="board-tested v4 ssajob.elf")
@@ -154,7 +158,8 @@ def main():
             elf = {W7: args.w7_server, W7_ARRAY: args.w7_array_server,
                    W7_FIVE: args.w7_five_server, W7_SHARED: args.w7_shared_server,
                    W7_AUTO: args.w7_auto_server, W7_DDR: args.w7_ddr_server,
-                   W7_DDR_PL: args.w7_ddr_pl_server, W7_DDR_AUTO: args.w7_ddr_auto_server}.get(name)
+                   W7_DDR_PL: args.w7_ddr_pl_server, W7_DDR_AUTO: args.w7_ddr_auto_server,
+                   W7_DDR_HP: args.w7_ddr_hp_server}.get(name)
             if args.save and elf:
                 archive(name, elf, W7_SERVERS[name])
             elif not (store() / name).exists():

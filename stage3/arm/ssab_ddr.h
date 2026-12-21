@@ -9,7 +9,9 @@ typedef int64_t s64;
 enum { D_N=2048, D_M=32768, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
        COEFF=3072, MODEL_WORDS=3+BLOCKS+D_N+9*D_M+COEFF,
        STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128,
-#ifdef SSA_W7_DDR_AUTO
+#ifdef SSA_W7_DDR_HP
+       TAG=4, HEADER=18
+#elif defined(SSA_W7_DDR_AUTO)
        TAG=4, HEADER=16
 #else
        TAG=0, HEADER=12
@@ -22,7 +24,7 @@ static u32 model[MODEL_WORDS], received, token, identity[4];
 static u32 n,m,blocks,mode,slots,scale;
 #ifdef SSA_W7_PROPOSALS
 enum { CACHE=4, PROPOSALS=130 };
-static u32 pin[CACHE], packed[D_M][4];
+static u32 pin[CACHE], packed[D_M][4] __attribute__((aligned(128)));
 #else
 enum { CACHE=1 };
 #endif
@@ -110,15 +112,29 @@ static void interval(u32 i,u32 mn,u32 mx) {
     mx+=(mx+9)/10;
     hi[i]=mx>MAX_COUNT ? MAX_COUNT : mx;
 }
+#ifdef SSA_W7_DDR_HP
+// Every command is one little-endian AXI beat. At maximum size this
+// covers 4*M edges, 7*M repair words, 10*4096 per pin, 23*N population
+// and CSR words, plus group, stream and root setup. Keep below PROG_ADDR.
+enum { COMMANDS=655360 };
+static u64 commands[COMMANDS] __attribute__((aligned(128)));
+static u32 used;
+static inline void emit(u32 reg,u32 value) {
+    if (used>=COMMANDS) fail(49,used);
+    commands[used++]=((u64)reg<<32)|value;
+}
+#else
+static inline void emit(u32 reg,u32 value) { REG[reg]=value; }
+#endif
 static inline void write64(u32 reg,u32 index,u64 value) {
 #ifdef SSA_W7_PROPOSALS
-    REG[16]=(u32)value;
-    REG[17]=(u32)(value>>32);
+    emit(16,(u32)value);
+    emit(17,(u32)(value>>32));
 #else
     REG[2]=(u32)value;
     REG[3]=(u32)(value>>32);
 #endif
-    REG[reg]=index;
+    emit(reg,index);
 }
 static void update(u32 j,int live) {
     u64 next=rate(j,hi), old=masses[j];
@@ -381,7 +397,13 @@ static void run_program(const u32 *a,u32 words) {
 #ifdef SSA_W7_DDR_AUTO
     out[12]=warm;
     out[13]=mode==PROPOSALS ? REG[13] : 0;
+#ifdef SSA_W7_DDR_HP
+    out[14]=mode==PROPOSALS ? REG[128] : 0;
+    out[16]=mode==PROPOSALS ? used*sizeof commands[0] : 0;
+    out[17]=mode==PROPOSALS ? reused_list : 0;
+#else
     out[14]=mode==PROPOSALS ? refreshed : 0;
+#endif
     out[15]=mode==PROPOSALS ? restored : 0;
 #endif
     memcpy(out+HEADER,selections,blocks*4);

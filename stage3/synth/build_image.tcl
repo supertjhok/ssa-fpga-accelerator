@@ -1,6 +1,6 @@
 # Build the ZC706 board image: block design ssa_ps (Zynq PS, ZC706 preset, ARM 800 MHz,
 # FCLK_CLK0 200 MHz, M_AXI_GP0 -> AXI4-Lite port m_axil at 0x4000_0000; AXI4 slave port s_dma
-# (64-bit, write only) -> interconnect (AXI4 to AXI3) -> S_AXI_HP0 -> PS DDR), the lane array
+# (64-bit, read/write on v14) -> interconnect (AXI4 to AXI3) -> S_AXI_HP0 -> PS DDR), the lane array
 # (stage2/rtl) behind stage3/rtl/ssa_axil.sv, placed and routed; writes the bitstream and the
 # block design's ps7_init.tcl (it sets FCLK_CLK0 when the board is initialised over JTAG). ARM
 # programs are built against a PS-only platform, as FDFD_PE's are (stage3/arm).
@@ -13,12 +13,12 @@
 # reaction count (16, 24 or 32), reported by the image over UDP. vxmask (decimal or 0x..): the lanes built
 # as voxel-slot lanes (lane_a + the diffusion unit; docs/voxel_lane.md); GEOM2 bits 31:16 report it.
 
-# Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair.
+# Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair, 5 direct HP0 reads.
 # Seventh argument 1 enables pairwise descriptor and dependency sharing on W7 x5.
 # Eighth argument 1 enables autonomous service on the paired five-lane array.
 set design_b [lindex $argv 5]
 if {$design_b eq ""} {set design_b 0}
-if {$design_b ni {0 1 2 3 4}} {error "Unknown W7 architecture"}
+if {$design_b ni {0 1 2 3 4 5}} {error "Unknown W7 architecture"}
 set share_tables [expr {[lindex $argv 6] eq "1"}]
 set auto_service [expr {[lindex $argv 7] eq "1"}]
 set lanes [lindex $argv 0]
@@ -33,7 +33,7 @@ if {$vxmask == ""} { set vxmask 0 }
 set vxmask [expr {$vxmask}]
 set nn 16
 if {$design_b >= 2} {
-    if {!$use_net || $lanes != 1 || $vxmask || $mm != 32768 || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3 or 4" }
+    if {!$use_net || $lanes != 1 || $vxmask || $mm != 32768 || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3, 4 or 5" }
     set nn 2048
 } elseif {$design_b} {
     if {!$use_net || $lanes ni {1 4 5} || $vxmask || $mm != 4096} { error "W7 requires -tclargs <1,4,5> 2 1 4096 0 1" }
@@ -44,6 +44,7 @@ set revision [expr {$vxmask ? 2 : 3}]
 set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$design_b} { set image_id "32'h55B30101" }
 if {$design_b == 2} { set image_id "32'h55B70101" }
+if {$design_b == 5} { set image_id "32'h55BA0101" }
 if {$design_b == 4} { set image_id "32'h55B90101" }
 if {$design_b == 3} { set image_id "32'h55B80101" }
 if {$design_b && $lanes == 4} { set image_id "32'h55B40401" }
@@ -100,6 +101,7 @@ set_property -dict [list CONFIG.PROTOCOL {AXI4} CONFIG.DATA_WIDTH {64} CONFIG.AD
     CONFIG.HAS_REGION {0} CONFIG.HAS_CACHE {1} CONFIG.HAS_PROT {1} CONFIG.HAS_BURST {1} \
     CONFIG.HAS_BRESP {1} CONFIG.HAS_WSTRB {1} CONFIG.MAX_BURST_LENGTH {16} \
     CONFIG.NUM_WRITE_OUTSTANDING {8} CONFIG.NUM_READ_OUTSTANDING {1}] $sd
+if {$design_b == 5} { set_property -dict [list CONFIG.READ_WRITE_MODE READ_WRITE CONFIG.HAS_RRESP 1] $sd }
 connect_bd_intf_net $sd [get_bd_intf_pins ic2/S00_AXI]
 connect_bd_intf_net [get_bd_intf_pins ic2/M00_AXI] [get_bd_intf_pins ps7/S_AXI_HP0]
 set clk [get_bd_pins ps7/FCLK_CLK0]
@@ -138,7 +140,8 @@ if {[info exists ::env(SSA_BD_ONLY)]} { puts "BD_ONLY done"; exit }
 # ---- RTL ------------------------------------------------------------------------------------------
 read_verilog -sv lane_model_pkg.sv
 if {$design_b == 2} { read_verilog -sv $s2/lane_b_paged.sv }
-if {$design_b == 4} { read_verilog -sv $s2/lane_b_ddr_repair.sv }
+if {$design_b == 5} { read_verilog -sv $s2/lane_b_ddr_hp.sv }
+if {$design_b >= 4} { read_verilog -sv $s2/lane_b_ddr_repair.sv }
 if {$design_b >= 3} { read_verilog -sv $s2/lane_b_ddr.sv }
 if {$design_b} {
     foreach f {ssa_common.sv lane_b_select.sv lane_b_counts.sv lane_b_rate.sv lane_b_service.sv lane_b.sv lane_b_array.sv} {
@@ -190,8 +193,14 @@ if {!$design_b} {
 }
 report_utilization -file reports/util_synth.txt
 opt_design
+if {$design_b == 5} {
+    write_checkpoint -force hp_opt.dcp
+    # Leave margin for routed BRAM paths during placement only.
+    set_clock_uncertainty -setup 0.150 [get_clocks clk_fpga_0]
+}
 place_design
 phys_opt_design
+if {$design_b == 5} { set_clock_uncertainty -setup 0.000 [get_clocks clk_fpga_0] }
 route_design
 # a routed design a little short of timing: post-route physical optimisation (images that meet timing
 # skip it, so they build as before)

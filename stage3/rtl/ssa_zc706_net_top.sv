@@ -64,7 +64,18 @@ module ssa_zc706_net_top #(
     wire [63:0] d_wdata;
     wire d_awvalid, d_awready, d_wlast, d_wvalid, d_wready, d_bvalid, d_bready;
 
-    ssa_ps_wrapper u_ps (
+    // The wrapper only exports the HP0 read channels on v14. Match those
+    // optional ports by name, keeping earlier write-only wrappers intact.
+    wire [31:0] s_dma_araddr;
+    wire [7:0] s_dma_arlen;
+    wire [2:0] s_dma_arsize=3'd3, s_dma_arprot=3'd0;
+    wire [1:0] s_dma_arburst=2'b01;
+    wire [1:0] s_dma_rresp;
+    wire [3:0] s_dma_arcache=4'b0011, s_dma_arqos=0, s_dma_arregion=0;
+    wire s_dma_arlock=0;
+    wire s_dma_arvalid,s_dma_arready,s_dma_rlast,s_dma_rvalid,s_dma_rready;
+    wire [63:0] s_dma_rdata;
+    ssa_ps_wrapper u_ps (.*,
         .DDR_addr, .DDR_ba, .DDR_cas_n, .DDR_ck_n, .DDR_ck_p, .DDR_cke, .DDR_cs_n, .DDR_dm, .DDR_dq,
         .DDR_dqs_n, .DDR_dqs_p, .DDR_odt, .DDR_ras_n, .DDR_reset_n, .DDR_we_n,
         .FIXED_IO_ddr_vrn, .FIXED_IO_ddr_vrp, .FIXED_IO_mio, .FIXED_IO_ps_clk, .FIXED_IO_ps_porb,
@@ -105,7 +116,10 @@ module ssa_zc706_net_top #(
 
     if (DESIGN_B) begin : g_b
         if (DESIGN_B >= 3) begin : g_ddr
-            lane_b_ddr #(.IMAGE_ID(IMAGE_ID), .AUTO(DESIGN_B==4)) u_b (.clk, .rst, .bus_we(bus_we && !mb_sel),
+            lane_b_ddr #(.IMAGE_ID(IMAGE_ID), .AUTO(DESIGN_B>=4), .HP(DESIGN_B==5)) u_b (
+                .hp_araddr(s_dma_araddr),.hp_arlen(s_dma_arlen),.hp_arvalid(s_dma_arvalid),
+                .hp_arready(s_dma_arready),.hp_rdata(s_dma_rdata),.hp_rvalid(s_dma_rvalid),
+                .hp_rlast(s_dma_rlast),.hp_rready(s_dma_rready),.hp_rresp(s_dma_rresp),.clk, .rst, .bus_we(bus_we && !mb_sel),
                 .bus_re(bus_re && !mb_sel), .bus_addr(bus_addr[11:0]), .bus_wdata,
                 .bus_rdata(t_rdata), .bus_rvalid(t_rvalid));
         end else if (DESIGN_B == 2) begin : g_paged

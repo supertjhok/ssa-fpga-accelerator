@@ -1,0 +1,224 @@
+// v14. A single in-flight HP0 INCR read, either a 128-byte stream of
+// setup writes or one 16-byte descriptor. Both are naturally aligned
+// and cannot straddle a 4 KiB AXI boundary. No PS writes during ownership.
+`default_nettype none
+module lane_b_ddr_hp (
+    input wire clk,rst,
+    input wire wr,
+    input wire [11:0] addr,
+    input wire [31:0] value,
+    output logic [31:0] araddr,
+    output wire [7:0] arlen,
+    output wire arvalid,
+    input wire arready,
+    input wire [63:0] rdata,
+    input wire [1:0] rresp,
+    input wire rlast,rvalid,
+    output wire rready,
+    output logic cfg_we,
+    output logic [5:0] cfg_addr,
+    output logic [31:0] cfg_data,
+    output wire loading,
+    output logic error,
+    input wire request,
+    input wire [14:0] rx,
+    output wire replay,
+    output logic [127:0] descriptor,
+    output logic [31:0] reads
+);
+    typedef enum logic [2:0] {IDLE,ADDRESS,RECEIVE,FLUSH,RETURN_RX} phase_t;
+    phase_t phase;
+    logic [31:0] base,commands;
+    logic [15:0] left;
+    logic [3:0] beat;
+    logic setup;
+    assign arvalid = phase==ADDRESS;
+    assign arlen = setup ? 8'd15 : 8'd1;
+    // With one outstanding burst the sink can always accept a beat.
+    // Register the return bus before decoding commands and checking RLAST.
+    assign rready = 1'b1;
+    logic beat_valid,last;
+    logic [63:0] payload;
+    logic [1:0] response;
+    always_ff @(posedge clk) begin
+        beat_valid <= rvalid && !rst;
+        last <= rlast;
+        payload <= rdata;
+        response <= rresp;
+    end
+    assign replay = phase==RETURN_RX && !error;
+    assign loading = phase!=IDLE && setup;
+    always_ff @(posedge clk) begin
+        cfg_we <= 0;
+        if (rst) begin
+            phase <= IDLE;
+            error <= 0;
+            reads <= 0;
+        end else case (phase)
+            IDLE: if (request) begin
+                araddr <= base+{13'd0,rx,4'd0};
+                setup <= 0;
+                phase <= ADDRESS;
+            end else if (wr) case (addr)
+                128: base <= value;
+                129: commands <= value;
+                130: begin
+                    error <= |base[3:0] || |commands[6:0] || !value || |value[31:16];
+                    reads <= 0;
+                    left <= value[15:0];
+                    setup <= 1;
+                    araddr <= commands;
+                    phase <= ADDRESS;
+                end
+                default: ;
+            endcase
+            ADDRESS: if (arready) begin
+                beat <= 0;
+                phase <= RECEIVE;
+            end
+            RECEIVE: if (beat_valid) begin
+                beat <= beat+1'b1;
+                if (|response || last!=(beat==arlen[3:0])) error <= 1;
+                if (setup) begin
+                    cfg_we <= !error && !(|response);
+                    cfg_addr <= payload[37:32];
+                    cfg_data <= payload[31:0];
+                end else if (beat==0) descriptor[63:0] <= payload;
+                else descriptor[127:64] <= payload;
+                if (last) begin
+                    if (!setup) begin
+                        phase <= RETURN_RX;
+                        reads <= reads+1;
+                    end else if (left==1 || error || |response || beat!=15) phase <= FLUSH;
+                    else begin
+                        araddr <= araddr+128;
+                        left <= left-1'b1;
+                        phase <= ADDRESS;
+                    end
+                end
+            end
+            default: phase <= IDLE;
+        endcase
+    end
+endmodule
+
+// After drain, walk up to 64 group sums then up to 64 exact masses via
+// the repair RAM's idle read port. Signed deltas are applied modulo 2^64
+// under the repair engine's checked global sum. No stale DDR tree copies.
+module lane_b_ddr_cold (
+    input wire clk,rst,init,load,
+    input wire [11:0] addr,
+    input wire [31:0] value,
+    input wire [63:0] data,
+    input wire patch,
+    input wire [18:0] leaf,
+    input wire [63:0] delta,
+    input wire [15:0] missed,
+    output logic [3:0] slot,
+    input wire [70:0] entry,
+    input wire launch,
+    output logic request,
+    output logic [14:0] rx,
+    output logic [14:0] lookup,
+    input wire [63:0] mass,
+    output logic [63:0] selected,
+    output logic fault,
+    input wire [6:0] hist_addr,
+    output wire [31:0] histogram
+);
+    typedef enum logic [2:0] {IDLE,PICK,BEGIN_GROUP,GROUPS,LEAVES} phase_t;
+    phase_t phase;
+    logic [14:0] first [128];
+    logic [31:0] counts [128];
+    logic [6:0] page;
+    logic [5:0] group_idx;
+    assign histogram = counts[hist_addr];
+    wire map = load && addr==30;
+    always_ff @(posedge clk) begin
+        if (map) first[value[22:16]] <= value[14:0];
+        if (map || phase==BEGIN_GROUP)
+            counts[map ? value[22:16] : page] <= map ? 0 : counts[page]+1;
+    end
+    (* ram_style="block" *) logic [63:0] sums [8192];
+    logic [63:0] a,b,change_q,change_qq,revised;
+    logic [12:0] dest;
+    logic [2:0] updating;
+    wire fill = load && addr==31;
+    always_ff @(posedge clk) begin
+        a <= sums[patch ? leaf[18:6] : {page,group_idx}];
+        b <= a;
+        if (patch) dest <= leaf[18:6];
+        change_q <= delta;
+        change_qq <= change_q;
+        revised <= b+change_qq;
+        updating <= rst ? 0 : {updating[1:0],patch};
+        if (fill || updating[2]) sums[fill ? value[12:0] : dest] <= fill ? data : revised;
+    end
+
+    // Align valid and index with two cycles of group RAM or four of mass RAM.
+    logic [1:0] gv;
+    logic [3:0] mv;
+    logic [14:0] row,start;
+    logic [5:0] index;
+    logic [63:0] residual,weight;
+    logic valid;
+    wire [64:0] diff = {1'b0,residual}-{1'b0,weight};
+    always_ff @(posedge clk) begin
+        gv <= {gv[0],phase==GROUPS};
+        mv <= {mv[2:0],phase==LEAVES};
+        valid <= phase==GROUPS ? gv[1] : mv[3];
+        weight <= phase==GROUPS ? b : mass;
+        request <= 0;
+        if (rst || init) begin
+            phase <= IDLE;
+            fault <= 0;
+            gv <= 0;
+            mv <= 0;
+            valid <= 0;
+        end else case (phase)
+            IDLE: if (launch) begin
+                for (int i=15;i>=0;i--) if (missed[i]) slot <= i[3:0];
+                phase <= PICK;
+            end
+            PICK: begin
+                {page,residual} <= entry;
+                group_idx <= 0;
+                index <= 0;
+                phase <= BEGIN_GROUP;
+            end
+            BEGIN_GROUP: begin
+                row <= first[page];
+                phase <= GROUPS;
+            end
+            GROUPS,LEAVES: begin
+                group_idx <= group_idx+1'b1;
+                lookup <= lookup+1'b1;
+                if (valid) begin
+                    if (diff[64]) begin
+                        if (phase==GROUPS) begin
+                            start <= row;
+                            lookup <= row;
+                            index <= 0;
+                            valid <= 0;
+                            phase <= LEAVES;
+                        end else begin
+                            selected <= weight;
+                            rx <= start+index;
+                            request <= 1;
+                            phase <= IDLE;
+                        end
+                    end else if (&index) begin
+                        fault <= 1;
+                        phase <= IDLE;
+                    end else begin
+                        row <= row+64;
+                        residual <= diff[63:0];
+                        index <= index+1'b1;
+                    end
+                end
+            end
+            default: phase <= IDLE;
+        endcase
+    end
+endmodule
+`default_nettype wire

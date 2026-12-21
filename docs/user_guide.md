@@ -227,11 +227,12 @@ ssafpga partition third_party/catalyst_models/BCR.net 0.1
 ssafpga supervise third_party/catalyst_models/BCR.net 0.1 --devices board -n 16 --seed 73 --json bcr.json
 ```
 
-On v12 and v13 the FPGA generates proposals, consumes per-stream random numbers and
+On v12 through v14 the FPGA generates proposals, consumes per-stream random numbers and
 decides acceptance. Check `chunks[].w7` in the JSON for the image ID, resident
-blocks, hits, misses and timing. The ARM services cold lookups. The
-[v13 controller](w7_ddr_auto.md) also handles deferred bound repairs in
-the FPGA. Repeating a v13 job reuses the compiled model and adapts block
+blocks, hits, misses and timing. On v12 and v13 the ARM services cold lookups.
+The [v14 controller](w7_ddr_hp.md) reads the selected descriptor directly
+from PS DDR. Both v13 and v14 handle deferred bound repairs in
+the FPGA. Repeating a job on either image reuses the compiled model and adapts block
 residency from prior selections. Compare `upload_s`, `warm_tables` and
 `pin_history` to see which work was reused.
 [The W7 measurements](w7_design_b.md#ddr-proposal-measurements) separate

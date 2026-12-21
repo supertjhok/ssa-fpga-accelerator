@@ -28,7 +28,7 @@ def moments(values):
 
 
 def measure(link, args, variant):
-    auto = variant == images.W7_DDR_AUTO
+    auto = variant in images.AUTO_DDR_IMAGES
     path = resolve(args.model)
     trials = []
     oracle = None
@@ -38,7 +38,7 @@ def measure(link, args, variant):
         parsed = time.perf_counter()
         program = ddr.compile_model(model, args.T, args.capacity, variant)
         decision = program.residency(args.slots) if auto else dict(source="fixed", pins=program.pins)
-        pins = program.pins if args.fixed else decision["pins"]
+        pins = program.pins[:args.pin_count] if args.fixed else decision["pins"]
         compiled = time.perf_counter()
         upload = None
         if not i or not auto:
@@ -113,14 +113,20 @@ def main():
     ap.add_argument("--seed", type=int, default=73)
     ap.add_argument("--slots", type=int, default=16)
     ap.add_argument("--repeats", type=int, default=4)
-    ap.add_argument("--v12", action="store_true")
+    releases = ap.add_mutually_exclusive_group()
+    releases.add_argument("--hp", action="store_true", help="v14 direct DDR over HP0")
+    releases.add_argument("--v12", action="store_true")
     ap.add_argument("--supervisor", action="store_true")
-    ap.add_argument("--fixed", action="store_true", help="use all four pins even after learning")
+    residency = ap.add_mutually_exclusive_group()
+    residency.add_argument("--pin-count", type=int, choices=range(5), help="force the top N resident blocks")
+    residency.add_argument("--fixed", action="store_true", help="use all four pins even after learning")
     ap.add_argument("--output", required=True, type=Path)
     args = ap.parse_args()
     if args.repeats<1 or not 2<=args.slots<=16:
         ap.error("expected repeats >= 1 and 2..16 slots")
-    variant = images.W7_DDR_PL if args.v12 else images.W7_DDR_AUTO
+    if args.pin_count is not None:
+        args.fixed = True
+    variant = images.W7_DDR_HP if args.hp else images.W7_DDR_PL if args.v12 else images.W7_DDR_AUTO
     link = net.Link()
     try:
         ddr.require_idle(link,variant)
@@ -136,7 +142,7 @@ def main():
         link.close()
     repeated = median(t["end_to_end_s"] for t in trials[1:])
     output = dict(model=args.model, T=args.T, slots=args.slots, seed=args.seed, capacity=args.capacity,
-                  image=variant, transport="10G UDP", supervisor=args.supervisor, fixed=args.fixed,
+                  image=variant, transport="10G UDP", supervisor=args.supervisor, fixed=args.fixed, pin_count=args.pin_count,
                   first_s=trials[0]["end_to_end_s"], repeat_median_s=repeated,
                   repeat_events_s=trials[0]["events"]/repeated, trials=trials)
     args.output.write_text(json.dumps(output, indent=2, allow_nan=False)+"\n")

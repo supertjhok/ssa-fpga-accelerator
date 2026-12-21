@@ -1,15 +1,21 @@
 // DDR-backed W7. At most one proposal per live slot in a burst.
 // Stop before reissuing a dirty slot. A cold selection saves its residual
-// and third draw until the PS supplies a descriptor and upper mass.
+// and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0) (
     input wire clk, rst, bus_we, bus_re,
     input wire [11:0] bus_addr,
     input wire [31:0] bus_wdata,
     output logic [31:0] bus_rdata,
-    output logic bus_rvalid
+    output logic bus_rvalid,
+    output wire [31:0] hp_araddr,
+    output wire [7:0] hp_arlen,
+    output wire hp_arvalid,hp_rready,
+    input wire hp_arready,hp_rlast,hp_rvalid,
+    input wire [63:0] hp_rdata,
+    input wire [1:0] hp_rresp
 );
-    typedef enum logic [2:0] {IDLE, ISSUE, DRAIN, CHECK, COLD, SERVICE} state_t;
+    typedef enum logic [2:0] {IDLE, ISSUE, DRAIN, CHECK, COLD, SERVICE, WAIT_HP} state_t;
     state_t state;
     logic [6:0] delay_count;
     logic [3:0] cursor;
@@ -22,12 +28,24 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     logic [6:0] scale;
     logic [7:0] pins [4];
     logic [10:0] species;
-    wire busy = state != IDLE;
-    wire load = bus_we && !busy;
-    wire init = load && bus_addr == 1;
-    wire seed = load && bus_addr == 2;
-    wire set_x = load && bus_addr == 3;
-    wire set_bounds = load && bus_addr == 4;
+    wire loading,cfg_we,hp_fault,cold_fault,hp_replay;
+    wire [5:0] cfg_addr;
+    wire [31:0] cfg_data,hp_reads,histogram;
+    wire [3:0] hp_slot;
+    wire [14:0] hp_lookup;
+    wire [191:0] hp_record;
+    wire busy = state != IDLE || loading;
+    wire direct = bus_we && !busy;
+    // HP setup has a dedicated write port. GP0 only stages a new total,
+    // launches the job and selects the species during final readout.
+    logic [63:0] gp_total;
+    wire load = HP ? cfg_we : direct;
+    wire [11:0] op_addr = HP ? {6'd0,cfg_addr} : bus_addr;
+    wire [31:0] op_data = HP ? cfg_data : bus_wdata;
+    wire init = load && op_addr == 1;
+    wire seed = load && op_addr == 2;
+    wire set_x = load && op_addr == 3;
+    wire set_bounds = load && op_addr == 4;
     wire auto_patch,auto_range,auto_restart,auto_fault,fetch;
     wire [4:0] scan_slot;
     wire [10:0] auto_species;
@@ -37,17 +55,19 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire [31:0] pauses,scans,updates,patches,cycles;
     wire [127:0] stale;
     wire range_we = auto_range || set_bounds;
-    wire [10:0] range_addr = auto_range ? auto_species : bus_wdata[10:0];
+    wire [10:0] range_addr = auto_range ? auto_species : op_data[10:0];
     wire [47:0] range_data = auto_range ? limits_new : data[47:0];
-    wire patch = AUTO ? auto_patch : load && bus_addr == 8;
-    wire [18:0] key = AUTO ? leaf : bus_wdata[18:0];
+    wire patch = AUTO ? auto_patch : load && op_addr == 8;
+    wire [18:0] key = AUTO ? leaf : op_data[18:0];
     wire [63:0] change = AUTO ? delta : data[63:0];
-    wire start = load && bus_addr == 10;
-    wire resume_job = load && bus_addr == 11;
-    wire replay = load && bus_addr == 12;
+    wire start = direct && bus_addr == 10;
+    wire resume_job = !HP && direct && bus_addr == 11;
+    wire replay = HP ? hp_replay : load && op_addr == 12;
+    wire [3:0] replay_slot = HP ? hp_slot : op_data[3:0];
     wire [63:0] done, r3;
     wire complete = &(done[15:0] | disabled_slots);
     wire begin_rowset = AUTO && state==CHECK && !fault && !complete && !missed && dirty[cursor];
+    wire launch = HP && state==CHECK && !fault && !complete && |missed;
     wire issue = state == ISSUE && !dirty[cursor] && !done[cursor] && !fault;
     wire terminal;
     wire signed [129:0] target;
@@ -58,21 +78,23 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     for (genvar t=1; t<=META; t++) begin : tags
         dly #(.W(4)) d (.clk, .d(tag[t-1]), .q(tag[t]));
     end
-    lane_b_draw draw (.clk, .rst, .init, .seed, .seed_slot(bus_wdata[5:0]),
+    lane_b_draw draw (.clk, .rst, .init, .seed, .seed_slot(op_data[5:0]),
         .slot({2'b0,cursor}), .data(data[127:0]), .total, .horizon, .scale,
         .valid(valid[29:0]), .t4({2'b0,tag[4]}), .t27({2'b0,tag[27]}),
         .t29({2'b0,tag[29]}), .t30({2'b0,tag[30]}), .done, .r3, .terminal, .target);
 
     always_ff @(posedge clk) begin
-        if (load && bus_addr >= 16 && bus_addr <= 21) data[32*bus_addr[2:0] +: 32] <= bus_wdata;
-        if (load && bus_addr == 13) species <= bus_wdata[10:0];
+        if (load && op_addr >= 16 && op_addr <= 21) data[32*op_addr[2:0] +: 32] <= op_data;
+        if (direct && bus_addr == 13) species <= bus_wdata[10:0];
+        if (direct && bus_addr == 16) gp_total[31:0] <= bus_wdata;
+        if (direct && bus_addr == 17) gp_total[63:32] <= bus_wdata;
         if (init) begin
-            slots <= bus_wdata[4:0];
-            disabled_slots <= 16'hffff << bus_wdata[4:0];
-            scale <= bus_wdata[14:8];
+            slots <= op_data[4:0];
+            disabled_slots <= 16'hffff << op_data[4:0];
+            scale <= op_data[14:8];
             horizon <= data[63:0];
         end
-        if (start) total <= data[63:0];
+        if (start) total <= HP ? gp_total : data[63:0];
         else if (auto_patch) total <= total+delta;
         if (rst || init) begin
             state <= IDLE;
@@ -81,7 +103,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             for (int i=0;i<4;i++) pins[i] <= 0;
         end else begin
             valid <= {valid[META-2:0],issue};
-            if (load && bus_addr == 9) pins[bus_wdata[9:8]] <= bus_wdata[7:0];
+            if (load && op_addr == 9) pins[op_data[9:8]] <= op_data[7:0];
             case (state)
                 IDLE: if (replay) begin
                     state <= COLD;
@@ -89,7 +111,13 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
                 end else if (start || resume_job) state <= CHECK;
                 SERVICE: if (auto_fault || fault) state <= IDLE;
                          else if (auto_restart) state <= CHECK;
-                CHECK: if (begin_rowset) state <= SERVICE;
+                WAIT_HP: if (cold_fault || hp_fault) state <= IDLE;
+                         else if (hp_replay) begin
+                             state <= COLD;
+                             delay_count <= 44;
+                         end
+                CHECK: if (launch) state <= WAIT_HP;
+                       else if (begin_rowset) state <= SERVICE;
                        else if (fault || complete || (|missed) || dirty[cursor]) state <= IDLE;
                        else state <= ISSUE;
                 ISSUE: begin
@@ -100,7 +128,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
                     end
                 end
                 DRAIN, COLD: if (delay_count != 0) delay_count <= delay_count-1'b1;
-                             else state <= state == COLD ? IDLE : CHECK;
+                             else state <= !HP && state == COLD ? IDLE : CHECK;
                 default: state <= IDLE;
             endcase
         end
@@ -109,8 +137,8 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire [6:0] block_id;
     wire [63:0] residual;
     wire root_valid;
-    lane_b_select #(.DEPTH(7)) root (.clk, .reset(rst),
-        .wr_valid(load && bus_addr == 5), .wr_ready(), .wr_node(bus_wdata[6:0]),
+    lane_b_select #(.DEPTH(7),.LATE_MUX(HP)) root (.clk, .reset(rst),
+        .wr_valid(load && op_addr == 5), .wr_ready(), .wr_node(op_data[6:0]),
         .wr_left(data[63:0]), .patch, .leaf(key[18:12]), .delta(change),
         .valid(valid[13]), .ready(), .target(target[127:64]), .out_valid(root_valid),
         .reaction(block_id), .remainder(residual));
@@ -120,10 +148,10 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     for (genvar b=0; b<4; b++) begin : cache
         assign match_pin[b] = pins[b] == {1'b1,block_id};
         wire update = patch && pins[b] == {1'b1,key[18:12]};
-        wire fill = load && bus_wdata[13:12] == b;
+        wire fill = load && op_data[13:12] == b;
         wire [11:0] index;
-        lane_b_select sel (.clk, .reset(rst), .wr_valid(fill && bus_addr == 6),
-            .wr_ready(), .wr_node(bus_wdata[11:0]), .wr_left(data[63:0]),
+        lane_b_select #(.LATE_MUX(HP)) sel (.clk, .reset(rst), .wr_valid(fill && op_addr == 6),
+            .wr_ready(), .wr_node(op_data[11:0]), .wr_left(data[63:0]),
             .patch(update), .leaf(key[11:0]), .delta(change),
             .valid(root_valid && match_pin[b]), .ready(), .target(residual),
             .out_valid(), .reaction(index), .remainder());
@@ -132,9 +160,9 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         logic [11:0] rd;
         logic [191:0] q, held;
         always_ff @(posedge clk) begin
-            if (fill && bus_addr == 7) desc[bus_wdata[11:0]] <= data[127:0];
-            if ((fill && bus_addr == 7) || update)
-                masses[update ? key[11:0] : bus_wdata[11:0]] <=
+            if (fill && op_addr == 7) desc[op_data[11:0]] <= data[127:0];
+            if ((fill && op_addr == 7) || update)
+                masses[update ? key[11:0] : op_data[11:0]] <=
                     update ? (AUTO ? new_mass : data[127:64]) : data[191:128];
             rd <= index; // 53
             q <= {masses[rd],desc[rd]};
@@ -157,7 +185,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             candidates <= 0;
             for (int b=0;b<4;b++) selections[b] <= 0;
         end else begin
-            if (replay) missed[bus_wdata[3:0]] <= 0;
+            if (replay) missed[replay_slot] <= 0;
             if (candidate) candidates <= candidates+1;
             for (int b=0;b<4;b++) if (candidate && hit[b]) selections[b] <= selections[b]+1;
             if (miss) begin
@@ -181,9 +209,9 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     logic [127:0] descriptor;
     always_ff @(posedge clk) begin
         process_rx <= !rst && (replay || (valid[META-1] && resident));
-        slot <= replay ? bus_wdata[3:0] : tag[META];
-        uniform3 <= replay ? pending_draw[bus_wdata[3:0]] : draw_hot;
-        {mass,descriptor} <= replay ? data : selected;
+        slot <= replay ? replay_slot : tag[META];
+        uniform3 <= replay ? pending_draw[replay_slot] : draw_hot;
+        {mass,descriptor} <= replay ? (HP ? hp_record : data) : selected;
     end
 
     localparam int READ=7, RATE=READ+1+25, WB=RATE+1;
@@ -198,8 +226,8 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         .rd_slot(fetch ? scan_slot[3:0] : peek ? bus_addr[3:0] : slot), .rd_len((peek || fetch) ? 3'd1 : 3'd4),
         .rd_addr(fetch ? {33'd0,auto_species} : peek ? {33'd0,species} : descriptor[43:0]),
         .out_valid(result), .counts, .out_slot(returned), .wr_valid(commit || set_x), .wr_ready,
-        .wr_slot(set_x ? bus_wdata[14:11] : dest), .wr_len(set_x ? 3'd1 : 3'd4),
-        .wr_addr(set_x ? {33'd0,bus_wdata[10:0]} : addresses),
+        .wr_slot(set_x ? op_data[14:11] : dest), .wr_len(set_x ? 3'd1 : 3'd4),
+        .wr_addr(set_x ? {33'd0,op_data[10:0]} : addresses),
         .wr_data(set_x ? {72'd0,data[23:0]} : updated), .wr_mask(set_x ? 4'd1 : mask));
     wire [127:0] meta;
     dly #(.W(128),.N(READ)) md (.clk, .d(descriptor), .q(meta));
@@ -251,7 +279,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             fault <= 0;
         end else begin
             if (start || auto_restart) dirty <= 0;
-            if (auto_fault || (fetch && !rd_ready)) fault <= 1;
+            if (cold_fault || hp_fault || auto_fault || (fetch && !rd_ready)) fault <= 1;
             if (commit) begin
                 events <= events+1;
                 if (|outside) begin
@@ -261,14 +289,33 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             end
             if ((rate_valid && rate_bad) || (process_rx && (!rd_ready || !mass)) ||
                 (commit && (|overflow || !wr_ready)) || (candidate && &candidates) ||
-                (replay && !missed[bus_wdata[3:0]])) fault <= 1;
+                (replay && !missed[replay_slot])) fault <= 1;
         end
     end
 
     if (AUTO) begin : automatic_service
         wire [3:0] log_slot;
-        lane_b_ddr_repair repair (.clk,.rst,.init,.load,.begin_rowset,.abort_job(fault),
-            .bus_addr,.bus_wdata,.data,.dirty,.done(done[15:0]),.cursor,.slots,
+        // Keep the wide repair RAM write bus local. No setup operation
+        // depends on the previous repair write, and the start is via GP0.
+        logic table_we;
+        logic [11:0] table_addr;
+        logic [31:0] table_word;
+        logic [191:0] table_data;
+        if (HP) begin
+            always_ff @(posedge clk) begin
+                table_we <= !rst && load;
+                table_addr <= op_addr;
+                table_word <= op_data;
+                table_data <= data;
+            end
+        end else begin
+            assign table_we = load;
+            assign table_addr = op_addr;
+            assign table_word = op_data;
+            assign table_data = data;
+        end
+        lane_b_ddr_repair #(.HP(HP)) repair (.clk,.rst,.init,.load(table_we),.begin_rowset,.abort_job(fault),
+            .bus_addr(table_addr),.bus_wdata(table_word),.hp_lookup,.data(table_data),.dirty,.done(done[15:0]),.cursor,.slots,
             .log_slot,.entry(exits[log_slot]),.fetch,.scan_slot,.result,.returned,
             .value(counts[23:0]),.species(auto_species),.range_we,.range_addr,.high(range_data[47:24]),
             .set_range(auto_range),.limits(limits_new),.restart(auto_restart),.total,
@@ -279,12 +326,29 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
                 new_mass,delta,leaf,pauses,scans,updates,patches,cycles,stale,peek_mass} = '0;
     end
 
+    if (HP) begin : direct_ddr
+        wire request;
+        wire [14:0] rx;
+        lane_b_ddr_cold cold (.clk,.rst,.init,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
+            .patch(auto_patch),.leaf,.delta,.missed,.slot(hp_slot),.entry(requests[hp_slot]),
+            .launch,.request,.rx,.lookup(hp_lookup),.mass(peek_mass),.selected(hp_record[191:128]),
+            .fault(cold_fault),.hist_addr(bus_addr[6:0]),.histogram);
+        lane_b_ddr_hp reader (.clk,.rst,.wr(direct),.addr(bus_addr),.value(bus_wdata),
+            .araddr(hp_araddr),.arlen(hp_arlen),.arvalid(hp_arvalid),.arready(hp_arready),
+            .rdata(hp_rdata),.rresp(hp_rresp),.rlast(hp_rlast),.rvalid(hp_rvalid),.rready(hp_rready),
+            .cfg_we,.cfg_data,.cfg_addr,.loading,.error(hp_fault),.request,.rx,.replay(hp_replay),
+            .descriptor(hp_record[127:0]),.reads(hp_reads));
+    end else begin
+        assign {hp_araddr,hp_arlen,hp_arvalid,hp_rready,loading,cfg_we,cfg_addr,cfg_data,hp_fault,
+                cold_fault,hp_slot,hp_lookup,hp_record,hp_replay,hp_reads,histogram} = '0;
+    end
+
     wire [3:0] which = bus_addr[5:2];
     always_ff @(posedge clk) begin
         bus_rvalid <= bus_re && !peek;
         case (bus_addr)
             0: bus_rdata <= IMAGE_ID;
-            1: bus_rdata <= {done[15:0],8'd0,cursor,|missed,fault,complete,busy};
+            1: bus_rdata <= {done[15:0],8'd0,cursor,|missed,(fault || hp_fault),complete,busy};
             2: bus_rdata <= {missed,dirty};
             3: bus_rdata <= candidates;
             4: bus_rdata <= events;
@@ -304,6 +368,8 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
                 3: bus_rdata <= requests[which][63:32];
             endcase
         endcase
+        if (HP && bus_addr==128) bus_rdata <= hp_reads;
+        if (HP && bus_addr[11:7]==2) bus_rdata <= histogram;
         if (result && !busy) begin
             bus_rvalid <= 1;
             bus_rdata <= {8'd0,counts[23:0]};

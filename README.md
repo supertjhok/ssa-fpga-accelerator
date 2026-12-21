@@ -70,14 +70,16 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_design_b.md#ddr-proposal-engine) | 32,768 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and four resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_hp.md) | 32,768 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and four resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
 pilot estimates activity and helps choose blocks. The FPGA generates proposals and random
-draws, selects reactions and tests acceptance. On misses the ARM completes the lookup
-in PS DDR using the original draw. The [v13 image](docs/w7_ddr_auto.md) also
-repairs bounds in the FPGA. Repeated runs reuse compiled models, adjust block
+draws, selects reactions and tests acceptance. The [v14 image](docs/w7_ddr_hp.md)
+repairs bounds and resolves misses in the FPGA. It uses the original draw to
+select a reaction and reads its descriptor directly from PS DDR over HP0.
+The [v13 fallback](docs/w7_ddr_auto.md) uses the ARM for misses.
+Repeated runs reuse compiled models, adjust block
 residency from measured proposals and skip uploads when the board already
 holds the same model.
 
@@ -100,7 +102,14 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [multisite2](docs/w7_design_b.md#autonomous-five-lane-service) | Five resident lanes, v10 | 295.4 M/s |
 | [BCR](study/results/w7_ddr_pl_bcr16.json) | ARM proposals, v12 | 0.734 M/s |
 | [BCR](study/results/w7_ddr_pl_bcr16.json) | FPGA proposals, four resident blocks, v12 | 17.414 M/s |
-| [BCR](docs/w7_ddr_auto.md#zc706-measurements) | Autonomous repair, four reused blocks, v13 | **19.107 M/s** |
+| [BCR](docs/w7_ddr_auto.md#zc706-measurements) | Autonomous repair, four reused blocks, v13 | 19.107 M/s |
+| [BCR](docs/w7_ddr_hp.md#four-block-follow-up) | Direct HP0 reads, four reused blocks, v14 | **20.839 M/s** |
+
+In the [v13 and v14 comparison](docs/w7_ddr_hp.md#zc706-results-over-10g),
+direct DDR reads reduced repeated BCR file-to-JSON time from 1.160 to
+0.673 s with one block resident. The default four-block layout had zero
+misses. It gained 9.15% in staged throughput over 20 repeats, with little
+change in total execution time (618 to 609 ms).
 
 BCR has 24,388 reactions and 1,122 species. At T = 0.1 the 16-stream run accepted
 4,428,967 events. On v12, FPGA proposals improved staged host throughput **23.74×** on

@@ -56,7 +56,7 @@ def check_server(link, *_, variant=images.W7_DDR):
     bad = p.command(29, 5)
     bad[1] ^= 1
     rejected = [(bad, 43), ([ddr.STAGE, p.ticket, 2, 0], 42)]
-    if variant == images.W7_DDR_AUTO:
+    if variant in images.AUTO_DDR_IMAGES:
         bad_tag = p.command(29, 5)
         bad_tag[8] ^= 1
         rejected.append((bad_tag, 43))
@@ -154,13 +154,14 @@ def main():
     ap.add_argument("--archive", action="store_true")
     ap.add_argument("--check-capacity", action="store_true")
     group = ap.add_mutually_exclusive_group()
+    group.add_argument("--hp", action="store_true", help="v14 direct DDR over HP0")
     group.add_argument("--auto", action="store_true", help="v13 autonomous DDR repair")
     group.add_argument("--proposals", action="store_true", help="v12 PL proposal and replay engine")
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
     if not 1 <= args.slots <= 16 or args.repeats<1 or (args.archive and not args.load):
         ap.error("expected 1..16 slots, positive repeats and --load with --archive")
-    name = images.W7_DDR_AUTO if args.auto else images.W7_DDR_PL if args.proposals else images.W7_DDR
+    name = images.W7_DDR_HP if args.hp else images.W7_DDR_AUTO if args.auto else images.W7_DDR_PL if args.proposals else images.W7_DDR
     results = dict(transport="10G UDP", image_id=f"{images.RELEASES[name]:08X}",
                    server=images.W7_SERVERS[name], pl_hz=w7.PL_HZ)
     link = net.Link()

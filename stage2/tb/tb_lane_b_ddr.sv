@@ -11,11 +11,53 @@ module tb_lane_b_ddr;
     logic [31:0] bus_wdata, expected;
     wire [31:0] bus_rdata;
     wire bus_rvalid;
-    lane_b_ddr #(.AUTO(AUTO!=0)) dut (.*);
+`ifdef DDR_HP
+    localparam bit HP=1;
+`else
+    localparam bit HP=0;
+`endif
+    wire [31:0] hp_araddr;
+    wire [7:0] hp_arlen;
+    wire hp_arvalid,hp_rready;
+    bit hp_arready,hp_rlast,hp_rvalid;
+    logic [63:0] hp_rdata;
+    bit [1:0] hp_rresp;
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
     logic [31:0] status, masks, field;
+    logic [63:0] commands [4096];
+    int ncommands=0;
+    bit collect=HP;
+    int inject=0;
+    // Hold AR and R independently, including gaps between descriptor halves.
+    initial if (HP) forever begin
+        @(negedge clk);
+        if (hp_arvalid) begin
+            repeat (3) @(negedge clk);
+            hp_arready=1;
+            @(negedge clk);
+            hp_arready=0;
+            if (hp_arlen==15) begin
+                if (hp_araddr[6:0] || hp_araddr>=8*ncommands) $fatal(1,"setup address");
+            end else begin
+                if (hp_arlen!==1 || hp_araddr!==32'h17fff0) $fatal(1,"descriptor address %x",hp_araddr);
+                cold++;
+            end
+            for (int b=0;b<=hp_arlen;b++) begin
+                if (b%3==1) repeat (2) @(negedge clk);
+                hp_rlast=b==hp_arlen || (inject==2 && b==6);
+                hp_rresp=inject==1 && b==5 ? 2'b10 : 0;
+                hp_rdata=hp_arlen==15 ? commands[hp_araddr/8+b] : {payload[2*b+1],payload[2*b]};
+                hp_rvalid=1;
+                do @(posedge clk); while (!hp_rready);
+                @(negedge clk);
+                hp_rvalid=0;
+                if (hp_rlast) break;
+            end
+        end
+    end
     task automatic wr(input int a, input logic [31:0] data);
         bus_addr=a; bus_wdata=data; bus_we=1;
         @(negedge clk);
@@ -44,11 +86,24 @@ module tb_lane_b_ddr;
         rst=0;
         while ($fscanf(f,"%d %h %h",op,addr,expected)==3) begin
             line_no++;
-            if (op==0) wr(addr,expected);
+            if (op==0 && collect && addr!=13) commands[ncommands++]={addr,expected};
+            else if (op==4) begin
+                while (ncommands%16) commands[ncommands++]=0;
+                wr(128,'h100000);
+                wr(129,0);
+                wr(130,ncommands/16);
+                wait_idle();
+                ncommands=0;
+                collect=0;
+            end else if (op==0) wr(addr,expected);
             else if (op==3) payload[addr]=expected;
             else begin
                 if (op==2) begin
                     wait_idle();
+                    if (HP) begin
+                        if (status[3]) $fatal(1,"HP requested PS replay");
+                        collect=1;
+                    end
                     while (status[3]) begin
                         rd(2,masks);
                         for (int i=0;i<16;i++) if (masks[16+i]) begin
@@ -80,7 +135,16 @@ module tb_lane_b_ddr;
                     $fatal(1,"line %d read %h expected %h got %h",line_no,addr,expected,field);
             end
         end
-        if (AUTO && !refreshes) $fatal(1,"no cold refreshes");
+        if (HP) begin
+            ncommands=16;
+            for (int i=0;i<16;i++) commands[i]=0;
+            for (inject=1;inject<=2;inject++) begin
+                wr(130,1);
+                do rd(1,status); while (status[0]);
+                if (!status[2]) $fatal(1,"failed to reject HP read error %d",inject);
+            end
+        end
+        if (AUTO && !HP && !refreshes) $fatal(1,"no cold refreshes");
         if (!cold) $fatal(1,"no cold cases");
         $display("PASS DDR proposal transactions %d cold replays %d refreshes %d",line_no,cold,refreshes);
         $finish;

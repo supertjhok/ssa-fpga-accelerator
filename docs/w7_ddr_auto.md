@@ -204,5 +204,5 @@ refreshes. Mean 10G throughput fell from 7.218 M/s on v12 to 5.511 M/s on
 v13. With four blocks the corresponding rates rose from 17.414 to 18.510 M/s
 over four alternating-order runs. These include both changed and reused
 assignments. See the [v12 protocol](w7_design_b.md#ddr-proposal-measurements)
-for the comparison. Reducing the number of GP0 reads needed to synchronize
-a cold block remains important for high-miss workloads.
+for the comparison. [Version 14](w7_ddr_hp.md) eliminates that
+synchronization by keeping the cold selector current in the FPGA.

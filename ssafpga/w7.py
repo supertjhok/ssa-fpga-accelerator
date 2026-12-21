@@ -11,7 +11,7 @@ ARRAY_ID = images.RELEASES[images.W7_ARRAY]
 ARRAY_HEADER = 24
 FETCH = 0x57475047
 BUILDS = {1: images.W7, 4: images.W7_ARRAY, 5: images.W7_SHARED}
-PROPOSAL_IMAGES = (images.W7_DDR_AUTO, images.W7_DDR_PL)
+PROPOSAL_IMAGES = (*images.AUTO_DDR_IMAGES, images.W7_DDR_PL)
 DDR_IMAGES = (*PROPOSAL_IMAGES, images.W7_DDR)
 SUPPORTED_IDS = {images.RELEASES[name] for name in
                  (*BUILDS.values(), images.W7_FIVE, images.W7_AUTO, *DDR_IMAGES)}

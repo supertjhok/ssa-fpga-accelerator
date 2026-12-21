@@ -2,7 +2,8 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair (
+module lane_b_ddr_repair #(parameter bit HP=0) (
+    input wire [14:0] hp_lookup,
     input wire clk,rst,init,load,begin_rowset,abort_job,
     input wire [11:0] bus_addr,
     input wire [31:0] bus_wdata,
@@ -190,8 +191,8 @@ module lane_b_ddr_repair (
         if (load && bus_addr==25) peek <= bus_wdata[14:0];
     end
     // 4 x (11-bit address, offset, present), coefficient, block/leaf.
-    // RAM read during idle is for lazy PS synchronization only.
-    wire [14:0] lookup = state==IDLE ? peek : rx;
+    // RAM read during idle serves the v14 cold selector or v13 PS synchronization.
+    wire [14:0] lookup = state==IDLE ? (HP ? hp_lookup : peek) : rx;
     logic [14:0] store_rx;
     wire fill = load && bus_addr==24;
     wire [14:0] dest = patch ? store_rx : bus_wdata[14:0];
@@ -209,7 +210,8 @@ module lane_b_ddr_repair (
         end
         assign bank_data[b] = held;
     end
-    logic [2:0] b0,b1;
+    logic [2:0] b0;
+    (* max_fanout=48 *) logic [2:0] b1;
     logic b2;
     logic [170:0] half0,half1,record;
     always_ff @(posedge clk) begin

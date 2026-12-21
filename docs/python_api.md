@@ -39,7 +39,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   row gives the path, release name, hexadecimal image ID and status. Verified rows
   include the server version. Invalid rows include an error. Set `SSA_IMAGE_STORE`
   to change the default sibling directory `SSA_ZC706_images`.
-- `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans v13 DDR residency for static
+- `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
   compares predicted repair traffic and chooses up to four blocks for residency.
   `order` lists original zero-based reaction indices in packed order, `sizes`
@@ -55,6 +55,9 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   The [v13 counters](w7_ddr_auto.md) include `cache`, `pin_history`,
   `warm_tables` (groups that reused FPGA tables), `load_s`, `repair_s`
   and `cold_refreshes`. Service time is part of simulation time.
+  On [v14](w7_ddr_hp.md), `descriptor_reads` counts 16-byte HP0 descriptor
+  reads, `setup_bytes` counts the padded command stream, and `reused_lists`
+  counts groups that reused its body. `cold_refreshes` is zero.
   See [hardware measurements](w7_design_b.md#ddr-proposal-measurements).
 
 ## Models

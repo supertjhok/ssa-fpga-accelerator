@@ -1290,7 +1290,7 @@ class BoardB(Engine):
         if self.problem is not p:
             from . import ddr_cache, images
             self.program = self.staged_link = None
-            if self.variant == images.W7_DDR_AUTO and os.environ.get("SSA_MODEL_CACHE") != "off":
+            if self.variant in images.AUTO_DDR_IMAGES and os.environ.get("SSA_MODEL_CACHE") != "off":
                 key = ddr_cache.key(p.network, p.T, 4096)
                 self.program = ddr_cache.lookup(key, self.variant)
             lane = self.program.lane if self.program else LaneB.compile(p.network, p.T)
@@ -1345,7 +1345,7 @@ class BoardB(Engine):
             return str(exc)
         # No programming is required when this exact release is already idle.
         # w7.activate checks availability again at the point of dispatch.
-        if self.variant == images.W7_DDR_AUTO and self.probe(p):
+        if self.variant in images.AUTO_DDR_IMAGES and self.probe(p):
             return None
         if foreign_board_tools() and not self.probe(p):
             return "board tools in use"
@@ -1360,7 +1360,7 @@ class BoardB(Engine):
             from . import ddr, images
             # Only the initial eligibility compile retains input channel
             # order. A cached program has already applied its permutation.
-            if self.variant == images.W7_DDR_AUTO and self.program is None:
+            if self.variant in images.AUTO_DDR_IMAGES and self.program is None:
                 self.program = ddr.compile_model(p, p.T, 4096, self.variant, lane=self.lane)
             else:
                 self.program = ddr.compile_model(p, p.T, 4096, self.variant)
@@ -1378,8 +1378,8 @@ class BoardB(Engine):
             self.staged_link = Board.link
             return upload["wall_s"]
 
-        auto = self.variant == images.W7_DDR_AUTO
-        # v13 checks the content tag before starting any stream, including
+        auto = self.variant in images.AUTO_DDR_IMAGES
+        # v13+ checks the content tag before starting any stream, including
         # across supervisor processes. Re-stage only on explicit rejection.
         upload_s = stage() if programmed or (not auto and self.staged_link is not Board.link) else 0.
         parts, rows = [], []
@@ -1407,6 +1407,9 @@ class BoardB(Engine):
                      pin_history=[r.get("pins",self.program.pins) for r in rows],
                      cache=self.program.cache_status, warm_tables=sum(r.get("warm_tables",0) for r in rows),
                      load_s=sum(r.get("load_s",0) for r in rows), repair_s=sum(r.get("repair_s",0) for r in rows),
+                     setup_bytes=sum(r.get("setup_bytes",0) for r in rows),
+                     reused_lists=sum(r.get("reused_list",0) for r in rows),
+                     descriptor_reads=sum(r.get("descriptor_reads",0) for r in rows),
                      cold_refreshes=sum(r.get("cold_refreshes",0) for r in rows),
                      proposals="fpga" if self.variant in w7.PROPOSAL_IMAGES else "arm",
                      repair="fpga" if auto else "arm", **totals))
