@@ -1,0 +1,135 @@
+"""Archive and verify deployable 10G images independently of Vivado builds.
+
+python -m ssafpga.images [--save --direct-server PATH --voxel-server PATH]
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+
+from . import config
+
+# Only released configurations. Never discover arbitrary scratch builds.
+W7_SCAN = "img_w7_1x4096_net"
+W7 = "img_w7_1x4096_repair_net"
+W7_VERSION = 7
+W7_SERVERS = {W7_SCAN: 6, W7: W7_VERSION}
+RELEASES = {
+    W7_SCAN: 0x55B20100, W7: 0x55B30101,
+    "img_9x16x16_net": 0x55A10910, "img_7x24x16_net": 0x55A10718, "img_5x32x16_net": 0x55A10520,
+    "img_8x16x16_w5b_net": 0x55A30810, "img_6x24x16_w5b_net": 0x55A30618, "img_5x32x16_w5b_net": 0x55A30520,
+    "img_vx4x16x16_net": 0x55A10410, "img_vx4x16x16_refined_net": 0x55A20410,
+}
+FILES = ("ssa_zc706.bit", "ssa_zc706_ps7_init.tcl", "image_id.txt", "ssajob.elf", "ssajob.version")
+
+
+def store():
+    return Path(os.environ.get("SSA_IMAGE_STORE", config.ROOT.with_name(config.ROOT.name + "_images")))
+
+
+def server(image):
+    if image is not None and (image.parent == store() or image.name in W7_SERVERS):
+        return image / "ssajob.elf"
+    return config.arm_work() / "ws" / "ssajob" / "build" / "ssajob.elf"
+
+
+def _manifest(folder, name):
+    return dict(name=name, image_id=f"{RELEASES[name]:08X}",
+                sha256={f: hashlib.sha256((folder / f).read_bytes()).hexdigest() for f in FILES})
+
+
+def verify(folder):
+    name = folder.name
+    if name not in RELEASES or json.loads((folder / "manifest.json").read_text()) != _manifest(folder, name):
+        raise ValueError(f"image file integrity check failed: {folder}")
+    if int((folder / "image_id.txt").read_text(), 16) != RELEASES[name]:
+        raise ValueError(f"wrong image ID: {folder}")
+    version = int((folder / "ssajob.version").read_text())
+    if name in W7_SERVERS and version != W7_SERVERS[name]:
+        raise ValueError(f"incorrect W7 server version: {folder}")
+    if name not in W7_SERVERS and version < (4 if name.startswith("img_vx") else 5):
+        raise ValueError(f"incorrect job server version: {folder}")
+
+
+def installed(build):
+    """Prefer saved releases. Never substitute a build for a damaged archive."""
+    folder = store() / build.name
+    if build.parent != config.ROOT / "stage3/build" or build.name not in RELEASES or not folder.exists():
+        return build
+    # Check hashes once per process, and again if any file changes.
+    signature = [(s.st_size, s.st_mtime_ns) for s in
+                 ((folder / f).stat() for f in (*FILES, "manifest.json"))]
+    if _checked.get(folder) != signature:
+        verify(folder)
+        _checked[folder] = signature
+    return folder
+
+
+_checked = {}
+
+
+def archive(name, elf, version):
+    """Publish a complete bundle atomically. Never overwrite a release."""
+    source = config.ROOT / "stage3/build" / name
+    target = store() / name
+    expected = f"{RELEASES[name]:08X}"
+    marker = source / "image_id.txt"
+    if marker.is_file():
+        identity = marker.read_text().strip()
+    else:
+        match = re.search(r"^RESULT .*image_id=32'h([0-9A-F]{8}) ", (source / "vivado.log").read_text(), re.M)
+        identity = match[1] if match else None
+    if identity != expected:
+        raise ValueError(f"{source}: expected image {expected}, found {identity}")
+    store().mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=store()) as tmp:
+        folder = Path(tmp) / name
+        folder.mkdir()
+        for f in FILES[:2]:
+            shutil.copy2(source / f, folder / f)
+        shutil.copy2(elf, folder / "ssajob.elf")
+        (folder / "image_id.txt").write_text(expected + "\n")
+        (folder / "ssajob.version").write_text(f"{version}\n")
+        manifest = _manifest(folder, name)
+        (folder / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        verify(folder)
+        if target.exists():
+            verify(target)
+            if manifest != _manifest(target, name):
+                raise FileExistsError(f"{target} differs. Use another SSA_IMAGE_STORE for a new release.")
+        else:
+            folder.rename(target)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--save", action="store_true")
+    parser.add_argument("--w7-server", type=Path, help="tested W7 v7 server (otherwise keep the saved W7 bundle)")
+    parser.add_argument("--direct-server", type=Path, help="board-tested v5 ssajob.elf")
+    parser.add_argument("--voxel-server", type=Path, help="board-tested v4 ssajob.elf")
+    args = parser.parse_args()
+    if args.save and not (args.direct_server and args.voxel_server):
+        parser.error("--save requires both tested server executables")
+    print(store())
+    for name, identity in RELEASES.items():
+        if name in W7_SERVERS:
+            if name == W7 and args.save and args.w7_server:
+                archive(name, args.w7_server, W7_VERSION)
+            elif not (store() / name).exists():
+                print(f"{identity:08X}  {name}  not installed")
+                continue
+        elif args.save:
+            voxel = name.startswith("img_vx")
+            archive(name, args.voxel_server if voxel else args.direct_server, 4 if voxel else 5)
+        verify(store() / name)
+        print(f"{identity:08X}  {name}  OK")
+
+
+if __name__ == "__main__":
+    main()

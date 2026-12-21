@@ -56,6 +56,36 @@ static inline double w5_arg(const uint32_t *p) {
 }
 
 #define W5_STACK 64
+#define W5_MAX_SP 16
+/* Grid observable program: count, then one length and that many op/lo/hi
+ * triples per observable. Check once before consuming any packed records. */
+static inline int w5_obs_valid(const uint32_t *p, uint32_t words, uint32_t nsp) {
+    if (!words || !p[0]) return 0;
+    uint32_t at = 1;
+    for (uint32_t i = 0; i < p[0]; ++i) {
+        if (at >= words) return 0;
+        uint32_t len = p[at++], depth = 0;
+        if (len > (words - at) / 3) return 0;
+        for (uint32_t j = 0; j < len; ++j, at += 3) {
+            uint32_t op = p[at], take = 1;
+            double arg = w5_arg(p + at + 1);
+            if (op > 19 || !isfinite(arg)) return 0;
+            if (op <= 1) {
+                if (op == 1 && (arg < 0 || arg >= nsp || arg != floor(arg))) return 0;
+                take = 0;
+            } else if (op <= 5 || (op >= 10 && op <= 15)) take = 2;
+            else if (op == 16 || op == 17 || op == 19) {
+                if (arg < 1 || arg > W5_STACK || arg != floor(arg)) return 0;
+                take = op == 19 ? 2 * (uint32_t)arg + 1 : (uint32_t)arg;
+            }
+            if (depth < take || depth - take >= W5_STACK) return 0;
+            depth = depth - take + 1;
+        }
+        if (depth != 1) return 0;
+    }
+    return at == words;
+}
+
 /* evaluates one code of `len` ops at p (3 words each); returns its value */
 static inline double w5_eval(const uint32_t *p, int len, const int64_t *x) {
     double st[W5_STACK];
@@ -101,6 +131,51 @@ static inline double w5_eval(const uint32_t *p, int len, const int64_t *x) {
         }
     }
     return st[0];
+}
+
+/* ARM moment buffer, one grid time in one batch. Raw species precede
+ * observables, which must see the joint counts of this particular trajectory.
+ * The caller passes a validated program or NULL for a counts-only job. */
+static inline int w5_fold_record_compensated(double *m, const uint32_t *w, uint32_t nsp, uint32_t cb,
+                                             const uint32_t *obs, double *residual) {
+    int64_t counts[W5_MAX_SP];
+    if (obs && nsp > W5_MAX_SP) return 0;
+    const double n = m[0] + 1.0, inv = 1.0 / n;
+    const uint32_t mask = cb >= 32 ? 0xFFFFFFFFu : (1u << cb) - 1u;
+    const uint32_t width = nsp + (obs ? *obs++ : 0);
+    for (uint32_t i = 0; i < width; ++i, m += 5) {
+        double x;
+        if (i < nsp) {
+            const uint32_t bit = i * cb, k = 1 + bit / 32, s = bit % 32;
+            uint64_t win = w[k] | ((uint64_t)w[k + 1] << 32);
+            uint32_t v = (uint32_t)(win >> s) & mask;
+            if (obs) counts[i] = v;
+            x = (double)v;
+        } else {
+            uint32_t len = *obs++;
+            x = w5_eval(obs, (int)len, counts);
+            if (!isfinite(x)) return 0;
+            obs += 3 * len;
+        }
+        /* Retain the part of the mean increment lost to rounding. For
+         * nearly constant, large counts it affects the next M3 update. */
+        const double low = residual ? residual[i] : 0.;
+        const double d = (x - m[1]) - low, dn = d * inv, dn2 = dn * dn, t1 = d * dn * (n - 1.0);
+        m[4] += t1 * dn2 * (n * n - 3.0 * n + 3.0) + 6.0 * dn2 * m[2] - 4.0 * dn * m[3];
+        m[3] += t1 * dn * (n - 2.0) - 3.0 * dn * m[2];
+        m[2] += t1;
+        const double step = dn + low, mean = m[1] + step;
+        if (residual) residual[i] = (m[1] - mean) + step;
+        m[1] = mean;
+        m[0] = n;
+        if (i >= nsp && (!isfinite(m[4]) || !isfinite(m[3]) || !isfinite(m[2]))) return 0;
+    }
+    return 1;
+}
+
+static inline int w5_fold_record(double *m, const uint32_t *w, uint32_t nsp, uint32_t cb,
+                                 const uint32_t *obs) {
+    return w5_fold_record_compensated(m, w, nsp, cb, obs, NULL);
 }
 
 static inline int64_t w5_to_count(double v, int64_t cmax) {

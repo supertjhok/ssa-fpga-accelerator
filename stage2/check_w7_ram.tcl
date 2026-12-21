@@ -1,0 +1,23 @@
+# W7 mass and selector memories must retain their state between commands.
+# Check both ports after optimization. A constant WE is safe if the port
+# enable is gated. A constant WE and a constant enable are not.
+set w7_masses [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && NAME =~ *u_b/masses*}]
+set w7_nodes [get_cells -quiet -hier -filter {REF_NAME =~ RAMB* && NAME =~ *u_b/sel/*}]
+if {![llength $w7_masses]} { error "No W7 mass RAMs found for port checks" }
+set w7_bad 0
+foreach cell [concat $w7_masses $w7_nodes] {
+    foreach {en we} {ENARDEN WEA ENBWREN WEBWE} {
+        set enable [get_nets -quiet -of_objects [get_pins $cell/$en]]
+        if {[get_property TYPE $enable] ne "POWER"} continue
+        foreach pin [get_pins -quiet $cell/$we*] {
+            set bitnet [get_nets -quiet -of_objects $pin]
+            if {[get_property -quiet TYPE $bitnet] eq "POWER"} {
+                puts "W7_RAM_ALWAYS_WRITING $pin"
+                incr w7_bad
+                break
+            }
+        }
+    }
+}
+puts "W7_RAM_CHECK masses=[llength $w7_masses] selector=[llength $w7_nodes] bad=$w7_bad"
+if {$w7_bad} { error "W7 RAM writes on every clock. Check write port inference." }

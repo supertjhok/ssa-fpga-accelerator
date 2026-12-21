@@ -12,6 +12,7 @@ and returns merge-ready moments (ssafpga/moments.py).
 | split_gpu   | gpu    | operator-split RDME, CUDA (IR lattices)  | no    |
 | tauleap_gpu | gpu    | tau-leaping, CUDA (model IR)             | no    |
 | board       | board  | Design A lanes on the ZC706              | yes   |
+| board_b     | board  | Design B shared-bound RSSA over 10G       | yes   |
 | board_vx    | board  | operator-split RDME, voxel-slot lanes    | no    |
 | ir_ref      | cpu    | direct method + exact thinning, model IR | yes   |
 
@@ -41,7 +42,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config
+from . import config, images
 from .moments import Moments
 
 STUDY = config.ROOT / "study"
@@ -53,6 +54,7 @@ if str(STAGE0) not in sys.path:
 
 GPU_EXE = config.ROOT / "stage0" / "cuda" / "ssa_dm_f32.exe"
 GPU_IR_EXE = config.ROOT / "stage0" / "cuda" / "ssa_ir.exe"      # the model IR v2 (W4)
+GPU_ODE_EXE = config.ROOT / "stage0" / "cuda" / "ssa_ode.exe"
 BOARD_IMAGES = {(16, 16): 9, (24, 16): 7, (32, 16): 5}         # lane size -> lanes in the image (W5: 16 x 16 went 10 -> 9)
 
 
@@ -117,7 +119,7 @@ class Problem:
 
     @property
     def ir(self):
-        """The model IR v2 (compiler/ir.py), or None (lattice problems)."""
+        """The model IR (compiler/ir.py), or None for legacy lattice problems."""
         return getattr(self.model, "ir", None)
 
     @property
@@ -290,6 +292,7 @@ def tl_parts(d: dict, grid, x0) -> list[Moments]:
 def tl_parts_from(parts: list[Moments], grid, x0) -> list[Moments]:
     if not grid.zero:
         return parts
+    x0 = [*x0, *grid.initial_obs]
     z = np.zeros(len(x0))
     out = []
     for q in parts:
@@ -343,6 +346,7 @@ class _IrStudyEngine(_StudyEngine):
     time (unchanged, so earlier results reproduce), the IR text with the grid otherwise."""
     supports = HYBRID_SUPPORTS
     grid = True
+    rate_rules = False
 
     def capable(self, p):
         why = super().capable(p)
@@ -366,7 +370,7 @@ class _IrStudyEngine(_StudyEngine):
             return super()._text(p)
         sys.path.insert(0, str(config.ROOT / "compiler")) if str(config.ROOT / "compiler") not in sys.path else None
         import ir as _ir
-        return _ir.to_text(p.ir, p.times)
+        return _ir.to_text(p.ir, p.times, rate_rules=self.rate_rules)
 
 
 class RssaCpu(_IrStudyEngine):
@@ -379,6 +383,83 @@ class RssaCpu(_IrStudyEngine):
 
     def _work(self, d, n):
         return float(d.get("slow_events_per_traj", 0)) * n
+
+
+class OdeCpu(_IrStudyEngine):
+    """Compiled W3b solver for coupled ODEs and stochastic jumps, ssair 2 only."""
+    name, device, exact, exe = "ode_cpu", "cpu", False, "hybrid.exe"
+    rate_rules = True
+    method = "Dormand-Prince 5(4) with integrated stochastic hazard (IR v3)"
+    supports = frozenset({"rate_rule", "mass_action", "order3", "parameter_scales", "rational",
+                          "general_law", "time_dependent", "observables"})
+
+    def capable(self, p):
+        if p.lattice is not None or "rate_rule" not in p.features:
+            return "requires a model with rate rules"
+        from .ir_engine import why_not
+        return super().capable(p) or why_not(p.ir)
+
+    def eligible(self, p):
+        # Older builds also implement RSSA and tau-leaping. Probe before
+        # scheduling any ssair 2 job so stale binaries leave ir_ref available.
+        try:
+            r = subprocess.run([str(STUDY / self._exe(p)), "--rate-rules"], capture_output=True,
+                               text=True, env=_env(), timeout=5)
+            if r.returncode == 0 and r.stdout.strip() == "ssair 2":
+                return None
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return f"rebuild {self.exe} with rate-rule support"
+
+    def _args(self, p, n, seed, threads):
+        return [repr(float(p.T)), str(n), str(seed), "0", "100", "100", "0", "0.1", "0.005", "0.01", str(threads)]
+
+    def _work(self, d, n):
+        if d.get("mode") != "rate_rules" or not {"ode_rtol", "ode_atol", "ode_events"} <= d.keys():
+            raise RuntimeError(f"{self.exe} did not report rate-rule integration")
+        return float(d["ode_events"])
+
+
+class OdeGpu(OdeCpu):
+    """One double-precision integrated-hazard trajectory per CUDA thread."""
+    name, device, exe = "ode_gpu", "gpu", "ssa_ode.exe"
+    method = OdeCpu.method + ", CUDA float64"
+    fixed_s = 0.13  # process and CUDA startup, measured on the RTX 4060 Ti
+
+    def _exe(self, p):
+        return str(GPU_ODE_EXE)
+
+    def _args(self, p, n, seed, threads):
+        return [repr(float(p.T)), str(n), str(seed)]
+
+    def capable(self, p):
+        why = super().capable(p)
+        if why:
+            return why
+        if len(p.ir.rate_rules) > 16:
+            return "CUDA supports at most 16 rate rules"
+        if len(p.ir.compartments) > 8:
+            return "CUDA supports at most 8 compartments"
+        from .ir_engine import _ir
+        programs = [r.code for r in p.ir.rate_rules] + [o.code for o in p.ir.observables]
+        programs.extend(r.prop.code for r in p.ir.reactions if isinstance(r.prop, _ir.Program))
+        for code in programs:
+            depth = 0
+            for op in code:
+                k = op[0]
+                if k in ("n", "c", "V", "p", "t"):
+                    depth += 1
+                elif k in _ir._BIN:
+                    depth -= 1
+                elif k in ("and", "or", "pw"):
+                    depth -= 2 * op[1] if k == "pw" else op[1] - 1
+                elif k not in _ir._UN:
+                    return f"unsupported CUDA expression operation {k}"
+                if not 1 <= depth <= 64:
+                    return "CUDA expression stack exceeds 64 entries or has missing operands"
+            if depth != 1:
+                return "invalid CUDA expression stack"
+        return None
 
 
 class JumpCpu(Engine):
@@ -881,12 +962,18 @@ class Board(Engine):
             return p.lane_size
         from .model import IMAGES
         M, N = len(p.ir.reactions), len(p.ir.species)
+        if "time_dependent" in p.features:
+            from .lane_w5 import Refused, lane_reactions
+            try:
+                M = len(lane_reactions(p.ir, p.T)[0])
+            except Refused:
+                return None
         return next(((m, n) for (m, n) in IMAGES if M <= m and N <= n), None)
 
     def tl_batches(self, p) -> int:
         """Jackknife groups of a timeline job: as many as the moment area holds, at most BATCHES."""
         G = len([t for t in p.times if 0 < t < p.times[-1]]) + 1
-        return min(BATCHES, self.MOM_W // (10 * G * p.N))
+        return min(BATCHES, self.MOM_W // (10 * G * len(p.values)))
 
     def capable(self, p):
         why = super().capable(p)
@@ -897,21 +984,58 @@ class Board(Engine):
         if why:
             return why
         if self.tl_batches(p) < 8:
-            return "grid times x species too many for the job server's moment memory"
+            return "grid times x outputs too many for the job server's moment memory"
         return None
 
+    @staticmethod
+    def _needs_rev3(p):
+        return bool({"time_dependent", "state_event"} & p.features)
+
+    def _direct_image(self, p):
+        """Find the largest compatible build, keeping previous images intact.
+
+        Return its directory, expected live identity and lane count. A missing
+        marker is allowed only for the original revision 1 directory.
+        """
+        m, n = size = self.size(p)
+        root = config.ROOT / "stage3" / "build"
+        full = BOARD_IMAGES[size]
+        rev3 = self._needs_rev3(p)
+        legacy = root / f"img_{full}x{m}x{n}_net"
+        current = root / f"img_{full}x{m}x{n}_w5b_net"
+        smaller = root / f"img_{full-1}x{m}x{n}_w5b_net"
+        candidates = [(legacy, full), (current, full), (smaller, full-1)]
+        for img, lanes in candidates:
+            original = img == legacy
+            try:
+                img = images.installed(img)
+            except (ValueError, OSError):
+                continue
+            if not (img / "ssa_zc706.bit").is_file() or not (img / "ssa_zc706_ps7_init.tcl").is_file():
+                continue
+            geom = lanes << 8 | m
+            try:
+                found = int((img / "image_id.txt").read_text().strip(), 16)
+            except FileNotFoundError:
+                if rev3 or not original:
+                    continue
+                found = 0x55A10000 | geom
+            except (ValueError, OSError):
+                continue
+            if found == (0x55A30000 | geom) or (original and not rev3 and found == (0x55A10000 | geom)):
+                return img, found, lanes
+        return None, 0, full
+
     def net_image(self, p) -> Path | None:
-        size = self.size(p)
-        if size is None:
+        if self.size(p) is None:
             return None
-        img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}_net".format(BOARD_IMAGES[size], *size)
-        elf = config.arm_work() / "ws" / "ssajob" / "build" / "ssajob.elf"
-        return img if (img / "ssa_zc706.bit").exists() and elf.exists() else None
+        img = self._direct_image(p)[0]
+        return img if img and images.server(img).is_file() else None
 
     _compiled = (None, None)            # (model path and mtime, CompiledModel) of the last job
 
     def image_id(self, p) -> int:
-        return int("55A1{:02X}{:02X}".format(self.lanes(p), self.size(p)[0]), 16)
+        return self._direct_image(p)[1]
 
     def probe(self, p) -> bool:
         """Is the board already serving this lane size's 10G image? (one quick UDP request; a
@@ -921,7 +1045,8 @@ class Board(Engine):
         from . import net
         link = Board.link or net.Link(timeout=0.2, tries=2)
         try:
-            ok = link.info()["image_id"] == self.image_id(p) and net.serving(link)
+            ok = (link.info()["image_id"] == self.image_id(p) and net.serving(link)
+                  and ("observables" not in p.features or link.words(net.A_VERSION, 1)[0] >= 5))
         except net.NetError:
             ok = False
         if ok:
@@ -934,7 +1059,7 @@ class Board(Engine):
     def drain_rate(self, p) -> float:
         """Records per second the ARM can take from the record DMA."""
         if self.size(p) is not None and self.net_image(p):
-            return 1.0 / (0.27e-6 + 0.086e-6 * p.N)
+            return 1.0 / (0.27e-6 + 0.086e-6 * len(p.values))
         return 2.8e6
 
     def costs(self, p) -> tuple[float, float, float]:
@@ -947,7 +1072,7 @@ class Board(Engine):
         self.allow = allow
 
     def lanes(self, p) -> int:
-        return BOARD_IMAGES[self.size(p)]
+        return self._direct_image(p)[2]
 
     def eligible(self, p):
         if not self.allow:
@@ -960,9 +1085,19 @@ class Board(Engine):
         size = self.size(p)
         img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}".format(BOARD_IMAGES[size], *size)
         if not self._old(p) and not self.net_image(p):
+            if self._needs_rev3(p):
+                return f"ramps and thresholds require a revision 3 direct image ({img.name}_net) and ssajob.elf"
             return f"timeline mode runs over the 10G path: no image {img.name}_net (or no ssajob.elf)"
         if not (img / "ssa_zc706.bit").exists() and not self.net_image(p):
             return f"no image {img.name}"
+        if "observables" in p.features:
+            marker = images.server(self.net_image(p)).with_suffix(".version")
+            try:
+                installed = int(marker.read_text())
+            except (OSError, ValueError):
+                installed = 0
+            if installed < 5 and not self.probe(p):
+                return "timeline observables require ssajob version 5 or later (rebuild with mk_ssarun.py)"
         busy = foreign_board_tools()
         if busy and not self.probe(p):
             # JTAG is needed only to load an image. With this lane size's 10G image already serving,
@@ -974,6 +1109,8 @@ class Board(Engine):
     def run(self, p, n, seed, first=0, threads=20, timeout=None):
         if self.net_image(p):
             return self._run_net(p, n, seed, first or 0, timeout)
+        if not self._old(p):
+            raise RuntimeError("timeline mode requires a compatible 10G image and job server")
         from . import hw
         L = self.lanes(p)
         per_lane = -(-n // L)
@@ -1011,25 +1148,28 @@ class Board(Engine):
         import host
         import sim_top
         from ssa_model.lane_a import CompiledModel, LaneConfig
-        L = self.lanes(p)
-        img = self.net_image(p)
+        img, want, L = self._direct_image(p)
+        if img is None:
+            raise RuntimeError("no compatible direct-lane image")
         t0 = time.perf_counter()
         if Board.link is None:
             Board.link = net.Link()
-        want = self.image_id(p)
         programmed = False
         try:
             ok = net.serving(Board.link) and Board.link.info()["image_id"] == want
+            restart = ok and "observables" in p.features and Board.link.words(net.A_VERSION, 1)[0] < 5
         except net.NetError:
-            ok = False
-        if not ok or Board.loaded != self.size(p):
-            if not ok:
-                busy = foreign_board_tools()
-                if busy:
-                    raise RuntimeError("JTAG tools already running (" + ", ".join(busy) + ")")
-                net.bring_up(img, Board.link, program=True)
-                programmed = True
-            Board.loaded = self.size(p)
+            ok = restart = False
+        if not ok or restart:
+            busy = foreign_board_tools()
+            if busy:
+                raise RuntimeError("JTAG tools already running (" + ", ".join(busy) + ")")
+            net.bring_up(img, Board.link, program=not ok)
+            programmed = not ok
+        if not want or Board.link.info()["image_id"] != want:
+            kind = "revision 3 timeline" if self._needs_rev3(p) else "direct-lane"
+            raise RuntimeError(f"running FPGA image does not match the {kind} image")
+        Board.loaded = self.size(p)
         per_lane = -(-n // L)
         refill = max(1, per_lane - 64)        # refill mode: records go through the DMA to the moment drain
         g = host.Geometry(*self.size(p))
@@ -1056,11 +1196,13 @@ class Board(Engine):
     def _run_tl(self, p, seed, first, timeout, L, g, refill, programmed, t0):
         """Timeline mode (docs/board_tier1.md): the model compiled to windows (lane_w5, as LaneC),
         loaded once to every lane; the ARM answers pauses with the window's actions and folds grid
-        and final records into moments per grid time (job values = grid points x species)."""
+        and final records into moments per grid time (species followed by observables)."""
         from . import net
         import host
         from .lane_w5 import compile_tl
-        from ssa_model.lane_a import LaneConfig, action_blob
+        from ssa_model.lane_a import LaneConfig, action_blob, observable_blob
+        if p.ir.observables and Board.link.words(net.A_VERSION, 1)[0] < 5:
+            raise RuntimeError("timeline observables require ssajob version 5 or later")
         cfg = LaneConfig(count_bits=g.CB)
         cm, tl, grid = compile_tl(p.ir, p.T, p.times, eps=self.eps, cfg=cfg, dseed=seed)
         prog = host.Program()
@@ -1076,19 +1218,22 @@ class Board(Engine):
         host.dma_setup(prog, 0x10000000, 20)
         prog.w(host.A_RUN, used)
         aoff, blob = action_blob(tl)
-        prog.arm_tl_drain(used, g.rec_words, 2, tl.GN, tl.dseed, [first + 64 * l for l in range(L)], aoff, blob)
+        prog.arm_tl_drain(used, g.rec_words, 2, tl.GN, tl.dseed, [first + 64 * l for l in range(L)], aoff, blob,
+                          observable_blob(tl))
         prog.w(host.A_RUN, 0)
         prog.poll(host.A_IDLE, used, used)
         prog.w(host.A_DMA_CTL, 0)
         B = self.tl_batches(p)
-        nval = (tl.GN + 1) * p.N
+        nval = (tl.GN + 1) * len(p.values)
         r = net.run_job(Board.link, net.encode(prog.ops), nsp=p.N, cb=g.CB, batches=B, nval=nval,
                         timeout=timeout or 3600.0)
         if r.status != net.ST_DONE:
             raise RuntimeError(f"board job failed: error {r.err[0]} at program word {r.err[1]}")
-        fin = r.mom[:, -p.N, 0].sum() if r.mom is not None else 0     # records at T
+        fin = r.mom[:, -len(p.values), 0].sum() if r.mom is not None else 0     # records at T
         if fin != L * (64 + refill):
             raise RuntimeError(f"board job finished {fin:.0f} trajectories, expected {L * (64 + refill)}")
+        if not np.all(r.mom[:, :, 0] == r.mom[:, :1, 0]) or not np.isfinite(r.mom).all():
+            raise RuntimeError("incomplete or nonfinite timeline moments")
         parts = [Moments(float(b[0, 0]), b[:, 1].copy(), b[:, 2].copy(), b[:, 3].copy(), b[:, 4].copy())
                  for b in r.mom if b[0, 0] > 0]
         parts = tl_parts_from(parts, grid, p.ir.x0)
@@ -1099,6 +1244,103 @@ class Board(Engine):
 
     def streams(self, p) -> int:
         return 64 * self.lanes(p)
+
+
+class BoardB(Engine):
+    """One group of 64 static mass-action trajectories per W7 Ethernet job."""
+    name, device, method = "board_b", "board", "shared-bound RSSA, Design B over 10G"
+    uses_streams = True
+    supports = frozenset({"mass_action", "order3"})
+    fixed_s = 0.0   # Each group pays its own transfer cost, included in throughput.
+
+    def __init__(self, allow=True):
+        self.allow = allow
+        self.problem = self.lane = None
+
+    def streams(self, p):
+        return 64
+
+    def capable(self, p):
+        why = super().capable(p)
+        if why:
+            return why
+        if p.lattice is not None or not p.plain:
+            return "requires a static non-lattice mass-action network"
+        if not (0 < p.M <= 4096 and 0 < p.N <= 512):
+            return "W7 supports up to 4096 reactions and 512 species"
+        if p.max_order > 4:
+            return "W7 supports at most fourth-order reactions"
+        return None
+
+    def compile(self, p):
+        from ssa_model.lane_b import LaneB, MAX_COUNT, MAX_RATE
+        if self.problem is not p:
+            lane = LaneB.compile(p.network, p.T)
+            high = [min(MAX_COUNT, v+(v+9)//10) for v in lane.initial]
+            if sum(r.propensity(high) for r in lane.channels) > MAX_RATE:
+                raise OverflowError("W7 initial upper rate sum overflows")
+            self.lane, self.problem = lane, p
+        return self.lane
+
+    def probe(self, p):
+        from . import net, w7
+        link = Board.link or net.Link(timeout=.2, tries=2)
+        try:
+            if w7.serving(link) and w7.idle(link):
+                Board.link = link
+                link.tries = 8
+                return True
+        except net.NetError:
+            pass
+        if link is not Board.link:
+            link.close()
+        return False
+
+    def eligible(self, p):
+        from . import w7
+        if not self.allow:
+            return "board not allowed for this job"
+        if p.lane_size is not None:
+            return "fits the direct-lane images"
+        try:
+            self.compile(p)
+            w7.image()
+        except (ValueError, OverflowError, OSError) as exc:
+            return str(exc)
+        if foreign_board_tools() and not self.probe(p):
+            return "board tools in use"
+        return None
+
+    def prepare(self, p, threads=20):
+        from . import net, w7
+        if not self.allow:
+            raise RuntimeError("board not allowed for this job")
+        self.compile(p)
+        if Board.link is None:
+            Board.link = net.Link()
+        return w7.activate(Board.link)
+
+    def run(self, p, n, seed, first=0, threads=20, timeout=None):
+        from . import w7
+        t0 = time.perf_counter()
+        programmed = self.prepare(p)
+        first = first or 0
+        groups, work = [], 0
+        totals = dict.fromkeys(("run_s", "service_s", "scan_s", "repair_s", "flush_s",
+                                "barriers", "species_scans", "recomputed", "mass_and_node_writes"), 0)
+        for offset in range(0, n, w7.SLOTS):
+            if timeout and offset and time.perf_counter()-t0 >= timeout:
+                raise subprocess.TimeoutExpired("board_b", timeout)
+            row, counts = w7.run(Board.link, self.lane, seed, first+offset)
+            groups.append(np.asarray(counts).reshape(w7.SLOTS, p.N))
+            work += row["events"]
+            for key in totals:
+                totals[key] += row[key]
+        samples = np.concatenate(groups)
+        parts = [Moments.from_samples(samples[i::BATCHES]) for i in range(BATCHES)]
+        return Chunk(self.name, len(samples), seed, first, parts, float(work), time.perf_counter()-t0,
+                     dict(path="10G", programmed=programmed, streams=len(samples),
+                          image_id=w7.IMAGE_ID, reduction="fpga", repair="fpga", **totals))
 
 
 class BoardVx(_SplitSchedule, Engine):
@@ -1127,6 +1369,10 @@ class BoardVx(_SplitSchedule, Engine):
     def local_image(self):
         """Prefer the separate banked build for refinement, retaining the original level-zero path."""
         for path in ((self.refined_image, self.image) if self.levels else (self.image, self.refined_image)):
+            try:
+                path = images.installed(path)
+            except (ValueError, OSError):
+                continue
             if not (path / "ssa_zc706.bit").is_file() or not (path / "ssa_zc706_ps7_init.tcl").is_file():
                 continue
             marker = path / "image_id.txt"
@@ -1134,7 +1380,9 @@ class BoardVx(_SplitSchedule, Engine):
                 if not self.levels and path == self.image:
                     return path  # original image predates the marker
                 continue
-            if marker.read_text().strip() == f"{self.image_id:08X}":
+            if marker.read_text().strip() == f"{self.image_id:08X}" or (
+                    not self.levels and path.name == self.image.name and
+                    marker.read_text().strip() == f"{self.legacy_id:08X}"):
                 return path
         return None
 
@@ -1179,8 +1427,8 @@ class BoardVx(_SplitSchedule, Engine):
     def eligible(self, p):
         if not self.allow:
             return "board not allowed for this job"
-        elf = config.arm_work() / "ws" / "ssajob" / "build" / "ssajob.elf"
-        if self.local_image() is None or not elf.exists():
+        image = self.local_image()
+        if image is None or not images.server(image).is_file():
             if self.levels:
                 return None if self.probe(p) else "startup refinement requires a 55A20410 voxel image and job server"
             return f"no image {self.image.name} (or no ssajob.elf)"
@@ -1195,7 +1443,7 @@ class BoardVx(_SplitSchedule, Engine):
         link = Board.link or net.Link(timeout=0.2, tries=2)
         try:
             ok = (self.accepts_image(link.info()["image_id"]) and net.serving(link)
-                  and link.words(0x18, 1)[0] >= 4)
+                  and link.words(net.A_VERSION, 1)[0] >= 4)
         except net.NetError:
             ok = False
         if ok:
@@ -1291,8 +1539,8 @@ class BoardVx(_SplitSchedule, Engine):
 
 
 class IrRef(Engine):
-    """The model IR v2 reference engine (ssafpga/ir_engine.py) in a pool of worker processes, one
-    per thread, kept for the session. Exact; about 1e5 events/s per process."""
+    """The IR reference engine. Rate rules use numerical ODE and hazard integration."""
+    ode_method = "DOP853 with integrated stochastic hazard (IR v3)"
     name, device, method, exact, uses_streams = "ir_ref", "cpu", "direct method + exact thinning (IR v2)", True, False
     fixed_s = 0.15
     grid = True
@@ -1355,8 +1603,14 @@ def _ir_warm(_):
 
 def _ir_batch(js, times, n, seed, first):
     from .ir_engine import simulate
+    if js.get("rate_rules") and not js["reactions"]:
+        # All trajectories have the same deterministic solution. Avoid
+        # repeated solves and floating-point noise in their central moments.
+        X, _ = simulate(js, list(times), 1, seed, first)
+        return Moments(n, X[0], *(np.zeros_like(X[0]) for _ in range(3))).to_dict(), 0
     X, ev = simulate(js, list(times), n, seed, first)
     return Moments.from_samples(X).to_dict(), ev
 
 
-ALL = [LaneC, RssaCpu, JumpCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, SplitGpu, TauLeapGpu, Board, BoardVx, IrRef]
+ALL = [LaneC, RssaCpu, OdeCpu, JumpCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, OdeGpu, SplitGpu, TauLeapGpu,
+       Board, BoardB, BoardVx, IrRef]

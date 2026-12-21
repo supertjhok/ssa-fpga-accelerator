@@ -106,12 +106,18 @@ class Program:
         self.ops.append(f"E {lanes:x} {nwords:x}")
 
     def arm_tl_drain(self, lanes: int, nwords: int, mode: int, GN: int, dseed: int, firsts: list[int],
-                     aoff: list[int], blob: list[int]) -> None:
-        """The ARM job server's timeline drain (stage3/arm/ssajob.c op 10; mode 0 copy, 2 moments):
-        the pause actions run on the ARM. Not for tb_top (op E there)."""
+                     aoff: list[int], blob: list[int], observables: list[int] | None = None) -> None:
+        """Op 10. Mode 0 copies records, 2 folds moments. A nonempty observable
+        program upgrades mode 2 to wire mode 4 on job server v5 or newer."""
+        if observables:
+            if mode != 2:
+                raise ValueError("timeline observables require moments mode")
+            mode = 4
         firsts = (list(firsts) + [0] * 16)[:16]
         words = [lanes, nwords, mode, GN, dseed & 0xFFFFFFFF, dseed >> 32 & 0xFFFFFFFF, *firsts,
                  len(aoff), *aoff, len(blob), *blob]
+        if observables:
+            words += [len(observables), *observables]
         self.ops.append("T " + " ".join(f"{w:x}" for w in words))
 
     def arm_vx_ensemble(self, lanes: int, nwords: int, mode: int, GN: int, NV: int, nbar: int, ntraj: int,
@@ -196,8 +202,19 @@ def load_timeline(p: Program, g: Geometry, m: CompiledModel, tl, cfg: LaneConfig
     p.w(A_STG_GH, G0 >> 32)
     p.w(A_STG_DGL, tl.DG & 0xFFFFFFFF)
     p.w(A_STG_DGH, tl.DG >> 32)
-    p.w(A_STG_GN, tl.GN)
-    p.w(A_STG_WRAP, tl.WRAP0)
+    gn, wrap = tl.GN, tl.WRAP0
+    if tl.ramp:
+        j, falling = tl.ramp
+        if not 0 <= j < min(32, len(m.C)) or cfg.Wsel != 48:
+            raise ValueError("invalid ramp reaction or selection precision")
+        gn |= (1 << 22) | (int(falling) << 21) | (j << 16)
+    if tl.trigger:
+        i, cut, below = tl.trigger
+        if not 0 <= i < min(16, len(m.x0)) or not 1 <= cut < (1 << 17):
+            raise ValueError("invalid threshold species or cut")
+        wrap |= (1 << 31) | (int(below) << 30) | (i << 26) | (cut << 9)
+    p.w(A_STG_GN, gn)
+    p.w(A_STG_WRAP, wrap)
     p.cmd(OP_SET_GRID)
 
 

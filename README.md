@@ -56,6 +56,19 @@ Lane sizes are reactions × species. The current design targets small networks o
   - ARM core 1 logs power;
   - the PC only loads the program and checks the results.
 
+The supervisor also handles [smooth SBML rate rules](docs/w3b_rate_rules.md)
+with CPU and CUDA solvers. [Revision 3 direct lanes](docs/board_tier1.md#9-revision-3-direct-lanes)
+add affine source rates and count thresholds. The ARM job server can
+evaluate observables before it reduces records to moments.
+The [saved image store](stage3/README.md#saved-10g-images) keeps the runtime
+bundles outside the build tree. [Design B](docs/w7_design_b.md) covers the
+large-network C model and W7 10G image. The supervisor's `board_b` engine
+runs static mass-action groups of 64 trajectories. On `egfr_net` a single
+200 MHz lane reached 122.21 million accepted events/s including ARM service
+and 119.89 million/s including the 10G request and result transfers.
+[FPGA tree repair](docs/w7_design_b.md#tree-repair-measurements) cut mean
+service per pause from 32.88 to 2.88 microseconds on this workload.
+
 ## Verification
 
 1. **Bit-exact software model** ([stage1/ssa_model](stage1/ssa_model), C copy in

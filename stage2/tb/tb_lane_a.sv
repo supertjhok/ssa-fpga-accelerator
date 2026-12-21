@@ -29,6 +29,7 @@ module tb_lane_a;
                 .rf_n(32'd0), .rf_left(), .rec_valid(), .rec_slot(), .rec_absorbed(), .rec_x(), .rec_t(), .rec_stats(), .rd_x, .rd_t, .rd_stats, .rd_done, .rd_absorbed,
                 .all_done,
                 .tl_mode(1'b0), .cfg_g0(64'd0), .cfg_dg(64'd0), .cfg_gn(16'd0), .cfg_wrap0(9'd0),
+                .cfg_trigger('0), .cfg_ramp('0),
                 .ct_we, .ct_wa(9'd0), .ct_j, .ct_d, .dt_we(1'b0), .dt_wa(9'd0), .dt_d(66'd0),
                 .rs_req(1'b0), .rs_slot(6'd0), .rs_ld(1'b0), .rs_x('0), .rs_busy(), .ra_set(1'b0), .ra_x('0), .ra_slot(), .ra_busy(), .rec_kind(), .rec_k(), .rd_paused());
 

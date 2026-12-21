@@ -31,7 +31,8 @@
  *                                                 0x43 lane count[0..63] (records per slot)
  *  10 mask nw mode GN dseed_lo dseed_hi first[16] NW aoff[NW] nblob blob[nblob]
  *              timeline drain (docs/board_tier1.md): as op 7 (mode 0: copy) or op 9 (mode 2:
- *              moments, batch = the grid index, GN for the final record at T); every PAUSE record
+ *              moments, GN for the final record at T). Mode 4 adds nwords obs[nwords] after blob,
+ *              reporting species then observables per grid time (version 5). Every PAUSE record
  *              (window w = its k field) is answered here: the window's actions (blob from aoff[w],
  *              none if aoff[w] is all ones; include/ssa_w5.h) on its counts, with the slot's
  *              division stream (w5_dstream(dseed, first[lane] + slot), continued across the slot's
@@ -64,8 +65,11 @@
 #define OUT_ADDR    0x08000000u
 #define JOB_MAGIC   0x4A4F4231u          /* "JOB1" */
 #define BOOT_MAGIC  0x55A0B007u
-#define VERSION     4u              /* 2: timeline drain (op 10), moments offset in the result; 3: voxel
-                                      * ensembles (op 11) */
+#ifdef SSA_W7
+#define VERSION     7u              /* W7 FPGA dependency repair and profiling */
+#else
+#define VERSION     5u              /* 5: timeline observables (op 10 mode 4) */
+#endif
 #define ST_IDLE     0u
 #define ST_RUNNING  1u
 #define ST_DONE     0x600Du
@@ -115,7 +119,7 @@
 #define RING_ATTR   0x14DE6u             /* inner write-back, outer non-cacheable (see ssarun.c) */
 #define PF          32u
 #define TIMEOUT_S   1200.0
-#define MAX_SP      16
+#define MAX_SP      W5_MAX_SP
 #define MAX_B       64
 #define MOM_CAP     (MOM_BIG_W / 2)       /* doubles */
 
@@ -124,6 +128,7 @@ static uint32_t *out, nout, out_cap, records, flagged, err_code, err_pc;
 static uint64_t events, drain_ticks;
 static uint32_t nsp, cb, nbatch, nval;
 static double mom[MOM_CAP];               /* [batch][value][5] */
+static double mean_low[MOM_CAP / 5];      /* low part of each timeline mean, local to this job */
 
 static uint64_t ticks(void)
 {
@@ -138,6 +143,9 @@ static void fail(uint32_t code, uint32_t pc)
     longjmp(job_env, 1);
 }
 
+#ifdef SSA_W7
+#include "ssab.h"
+#else
 static void put(uint32_t w, uint32_t pc)
 {
     if (nout >= out_cap) fail(2, pc);
@@ -162,25 +170,10 @@ static void l1_invalidate(uintptr_t a, uintptr_t e)
     __asm__ volatile("dsb" ::: "memory");
 }
 
-/* one record's counts (nsp fields of cb bits from word 1, stage2/host.py pack) into batch b at
- * values v0 .. v0 + nsp - 1 */
+/* Plain and voxel jobs report counts only. */
 static void fold(const uint32_t *w, uint32_t b, uint32_t v0)
 {
-    double *m0 = &mom[(b * nval + v0) * 5];
-    const double n = m0[0] + 1.0, inv = 1.0 / n;
-    const uint32_t mask = cb >= 32 ? 0xFFFFFFFFu : (1u << cb) - 1u;
-    for (uint32_t i = 0; i < nsp; ++i) {
-        const uint32_t bit = i * cb, k = 1 + bit / 32, s = bit % 32;
-        uint64_t win = w[k] | ((uint64_t)w[k + 1] << 32);
-        const double x = (double)((uint32_t)(win >> s) & mask);
-        double *m = m0 + 5 * i;
-        const double d = x - m[1], dn = d * inv, dn2 = dn * dn, t1 = d * dn * (n - 1.0);
-        m[4] += t1 * dn2 * (n * n - 3.0 * n + 3.0) + 6.0 * dn2 * m[2] - 4.0 * dn * m[3];
-        m[3] += t1 * dn * (n - 2.0) - 3.0 * dn * m[2];
-        m[2] += t1;
-        m[1] += dn;
-        m[0] = n;
-    }
+    w5_fold_record(&mom[(b * nval + v0) * 5], w, nsp, cb, NULL);
 }
 
 /* a finished trajectory's statistics: events in bits 0..39, neg/overflow in 104..135 of the status
@@ -197,8 +190,8 @@ static void add_moments(const uint32_t *w, uint32_t nw) { fold(w, records % nbat
 /* Timeline mode: the state of the drain (op 10) */
 static W5Rng tl_ds[16][64];
 static uint32_t tl_pauses[16][64];
-static const uint32_t *tl_aoff, *tl_blob;
-static uint32_t tl_nw, tl_nblob, tl_gn;
+static const uint32_t *tl_aoff, *tl_blob, *tl_obs;
+static uint32_t tl_nw, tl_nblob, tl_gn, tl_width;
 
 /* A PAUSE record of lane l: the window's actions on its counts, then RESUME with them */
 static void tl_resume(const uint32_t *w, uint32_t lane, uint32_t pc)
@@ -293,7 +286,10 @@ static void dma_drain(uint32_t mask, uint32_t nw, int mode, uint32_t pc)
                     } else if (kind != 2) {   /* a trajectory's records share a batch */
                         const uint32_t slot = w[0] & 63u, g = kind == 0 ? tl_gn : w[0] >> 16;
                         if (g > tl_gn) fail(11, pc);
-                        fold(w, (lane * 64 + slot + cnt[lane][slot]) % nbatch, g * nsp);
+                        const uint32_t batch = (lane * 64 + slot + cnt[lane][slot]) % nbatch;
+                        const uint32_t base = batch * nval + g * tl_width;
+                        if (!w5_fold_record_compensated(&mom[base * 5], w, nsp, cb, tl_obs, &mean_low[base]))
+                            fail(14, pc);
                         if (kind == 0) { tally(w, nw); cnt[lane][slot]++; }
                     }
                 } else if (mode == 2) {
@@ -396,23 +392,36 @@ static void run_program(const uint32_t *prog, uint32_t prog_words)
             dma_drain(prog[pc + 1], prog[pc + 2], op - 7, pc);
             pc += 3;
         } else if (op == 10) {
+            if (prog_words - pc < 25) fail(9, pc);
             const uint32_t mask = prog[pc + 1], nw = prog[pc + 2], mode = prog[pc + 3];
             const uint64_t dseed = prog[pc + 5] | ((uint64_t)prog[pc + 6] << 32);
             const uint32_t *first = &prog[pc + 7];
             uint32_t q = pc + 23;
             tl_gn = prog[pc + 4];
             tl_nw = prog[q++];
+            if (tl_nw >= prog_words - q) fail(9, pc);
             tl_aoff = &prog[q]; q += tl_nw;
             tl_nblob = prog[q++];
+            if (tl_nblob > prog_words - q) fail(9, pc);
             tl_blob = &prog[q]; q += tl_nblob;
-            if (q > prog_words || (mode != 0 && mode != 2) || nsp == 0 || nsp * cb > 32 * MAX_SP - 32) fail(9, pc);
-            if (mode == 2 && (tl_gn + 1) * nsp != nval) fail(11, pc);
+            if ((mode != 0 && mode != 2 && mode != 4) || nsp == 0 || nsp * cb > 32 * MAX_SP - 32) fail(9, pc);
+            tl_obs = NULL;
+            tl_width = nsp;
+            if (mode == 4) {
+                if (q >= prog_words) fail(13, pc);
+                uint32_t words = prog[q++];
+                if (words > prog_words - q || !w5_obs_valid(prog + q, words, nsp)) fail(13, pc);
+                tl_obs = prog + q;
+                tl_width += tl_obs[0];
+                q += words;
+            }
+            if (mode && ((uint64_t)tl_gn + 1) * tl_width != nval) fail(11, pc);
             for (uint32_t l = 0; l < 16; ++l)
                 for (uint32_t k = 0; k < 64; ++k) {
                     tl_ds[l][k] = w5_dstream(dseed, (uint64_t)first[l] + k);
                     tl_pauses[l][k] = 0;
                 }
-            dma_drain(mask, nw, 3 + mode / 2, pc);
+            dma_drain(mask, nw, mode ? 4 : 3, pc);
             pc = q;
         } else if (op == 11) {
             const uint32_t mask = prog[pc + 1], nw = prog[pc + 2], mode = prog[pc + 3], nbar = prog[pc + 6];
@@ -485,6 +494,8 @@ static void run_program(const uint32_t *prog, uint32_t prog_words)
     }
 }
 
+#endif
+
 static void mb_put64(uint32_t w, uint64_t v) { MB[w] = (uint32_t)v; MB[w + 1] = (uint32_t)(v >> 32); }
 
 int main(void)
@@ -513,13 +524,14 @@ int main(void)
         MB[W_PROGRESS] = 0;
         volatile uint32_t status = ST_DONE;
         if (pw > PROG_MAX_W || nsp > MAX_SP || nbatch == 0 || nbatch > MAX_B || cb == 0 || cb > 32
-            || nval < nsp || mom_w > MOM_BIG_W) {
+            || nval < nsp || nval > MOM_BIG_W / 10 / nbatch) {
             status = ST_ERROR; err_code = 8;
         } else {
             const uint32_t out_max = mom_at == W_MOM ? OUT_BIG_W : OUT_MAX_W;
             if (out_cap == 0 || out_cap > out_max) out_cap = out_max;
             for (uint32_t i = 0; i < pw; ++i) prog[i] = MB[W_PROG + i];
             for (uint32_t i = 0; i < 5 * nval * nbatch; ++i) mom[i] = 0.0;
+            for (uint32_t i = 0; i < nval * nbatch; ++i) mean_low[i] = 0.0;
             if (setjmp(job_env) == 0) run_program(prog, pw);
             else status = ST_ERROR;
         }

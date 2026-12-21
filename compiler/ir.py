@@ -1,4 +1,4 @@
-"""Model IR v2 (docs/work_plan.md W1): what every engine is given.
+"""Model IR (docs/work_plan.md W1, W3b): what every engine is given.
 
 A model is species with initial counts, compartments whose volume may change with time (growth,
 division), reactions, events and observables. Nothing the importer reads is dropped: what no engine
@@ -41,7 +41,7 @@ import json
 import math
 from dataclasses import asdict, dataclass, field
 
-IR_VERSION = 2
+IR_VERSION = 3
 
 
 # ---- propensities -----------------------------------------------------------------------------
@@ -109,6 +109,13 @@ class Assignment:
 
 
 @dataclass
+class RateRule:
+    target: str                                 # "species" | "parameter"
+    id: str                                     # species index (as str) or parameter id
+    code: list                                  # derivative in molecule counts/time or parameter units/time
+
+
+@dataclass
 class Event:
     id: str
     trigger: dict                               # {"time": t0} or {"state": code}
@@ -152,7 +159,7 @@ class Lattice:
 class ModelIR:
     name: str
     species: list[str]
-    x0: list[int]
+    x0: list[int | float]                      # continuous species keep fractional initial amounts
     reactions: list[Reaction]
     species_compartment: list[str] = field(default_factory=list)
     compartments: list[Compartment] = field(default_factory=list)
@@ -162,13 +169,20 @@ class ModelIR:
     unsupported: list[Unsupported] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     substance_factor: float = 1.0
-    version: int = IR_VERSION
     lattice: Lattice | None = None              # set by on_lattice (the species and reactions are per voxel)
+    rate_rules: list[RateRule] = field(default_factory=list)
+
+    @property
+    def version(self) -> int:
+        # Older readers ignore unknown fields. Make them reject an ODE instead of freezing its state.
+        return IR_VERSION if self.rate_rules else 2
 
     # ---- what the model needs from an engine (work_plan.md R1-R9) ----
     @property
     def features(self) -> set[str]:
         f = set()
+        if self.rate_rules:
+            f.add("rate_rule")
         for r in self.reactions:
             if isinstance(r.prop, MassAction):
                 f.add("mass_action")
@@ -248,6 +262,9 @@ class ModelIR:
     # ---- serialisation ----
     def to_json(self) -> dict:
         d = asdict(self)
+        d["version"] = self.version
+        if not self.rate_rules:
+            del d["rate_rules"]
         for r, rd in zip(self.reactions, d["reactions"]):
             rd["prop"]["form"] = r.prop.form
         return d
@@ -257,8 +274,9 @@ class ModelIR:
 
     @classmethod
     def from_json(cls, d: dict) -> "ModelIR":
-        if d.get("version") != IR_VERSION:
-            raise ValueError(f"IR version {d.get('version')}, expected {IR_VERSION}")
+        expected = IR_VERSION if d.get("rate_rules") else 2
+        if d.get("version") != expected:
+            raise ValueError(f"IR version {d.get('version')}, expected {expected}")
         ikey = lambda m: {int(k): v for k, v in m.items()}
         rx = []
         for r in d["reactions"]:
@@ -274,7 +292,8 @@ class ModelIR:
         return cls(d["name"], d["species"], d["x0"], rx, d["species_compartment"], comps, d["parameters"], evs,
                    [Observable(**o) for o in d["observables"]], [Unsupported(**u) for u in d["unsupported"]],
                    d["warnings"], d["substance_factor"],
-                   lattice=Lattice(**d["lattice"]) if d.get("lattice") else None)
+                   lattice=Lattice(**d["lattice"]) if d.get("lattice") else None,
+                   rate_rules=[RateRule(**r) for r in d.get("rate_rules", [])])
 
     def summary(self) -> str:
         L = [f"IR v{self.version} {self.name}: {len(self.species)} species, {len(self.reactions)} reactions, "
@@ -295,6 +314,9 @@ class ModelIR:
             trig = f"t >= {e.trigger['time']:g}" if "time" in e.trigger else "state condition"
             L.append(f"  event {e.id}: {trig}, sets " + ", ".join(
                 (self.species[int(a.id)] if a.target == "species" else a.id) for a in e.assignments))
+        for rule in self.rate_rules:
+            target = self.species[int(rule.id)] if rule.target == "species" else rule.id
+            L.append(f"  rate rule for {rule.target} {target} (program of {len(rule.code)} ops)")
         L += [f"  observable {o.id}" for o in self.observables]
         if self.lattice:
             la = self.lattice
@@ -717,7 +739,52 @@ OPS = ["n", "c", "p", "V", "t", "+", "-", "*", "/", "^", "neg", "exp", "log", "s
 LAWS = {"constant": 0, "exponential": 1, "linear": 2}
 
 
-def to_text(m: ModelIR, times) -> str:
+def rate_rule_reason(m: "ModelIR") -> str | None:
+    """Common admission checks for the integrated hazard engines and ssair 2 writer."""
+    if m.unsupported:
+        return "unsupported model features in a rate rule model"
+    if m.events or m.lattice or "lattice" in m.features or any(c.varies or c.division for c in m.compartments):
+        return "rate rules require fixed volumes without events, division or a lattice"
+    if any(not math.isfinite(c.size) or c.size <= 0 for c in m.compartments):
+        return "rate rules require finite positive volumes"
+    species, targets = set(), set()
+    ids = {str(i) for i in range(len(m.species))}
+    programs = []
+    for rule in m.rate_rules:
+        key = (rule.target, rule.id)
+        if key in targets:
+            return f"duplicate rate rule for {rule.target} {rule.id}"
+        targets.add(key)
+        if rule.target == "species" and rule.id in ids:
+            species.add(int(rule.id))
+        elif rule.target != "parameter" or rule.id not in m.parameters:
+            return f"unknown rate rule target {rule.target} {rule.id}"
+        programs.append(rule.code)
+    if (len(m.x0) != len(m.species) or any(not math.isfinite(v) for v in m.parameters.values())
+            or any(not math.isfinite(x) or x < 0 or (i not in species and not float(x).is_integer())
+                   for i, x in enumerate(m.x0))):
+        return "invalid initial state for rate rules"
+    for r in m.reactions:
+        if any(r.net.get(i, 0) for i in species):
+            return f"reaction {r.id} changes a rate rule species"
+        if isinstance(r.prop, MassAction):
+            if species.intersection(r.prop.pattern):
+                return f"reaction {r.id} uses a rate rule species as an integer reactant"
+        else:
+            programs.append(r.prop.code)
+    # The solver cannot reliably detect discontinuities between adaptive steps.
+    smooth = {"n", "c", "p", "V", "t", "+", "-", "*", "/", "^", "neg", "exp", "log", "sin", "cos", "tan", "tanh"}
+    for code in programs:
+        if not code or any(op[0] not in smooth or (op[0] == "c" and not math.isfinite(op[1])) for op in code):
+            return "rate rules require smooth deterministic derivatives and propensities"
+        rd = reads(code)
+        if not (rd["n"] <= set(range(len(m.species))) and rd["p"] <= m.parameters.keys()
+                and rd["V"] <= {c.id for c in m.compartments}):
+            return "unknown symbol in a rate rule or propensity"
+    return None
+
+
+def to_text(m: ModelIR, times, *, rate_rules: bool = False) -> str:
     """The model and an output grid in the `ssair 1` text format read by study/hybrid.c:
 
         ssair 1
@@ -730,15 +797,24 @@ def to_text(m: ModelIR, times) -> str:
                      form 1 = program: nops (opcode arg)*;  then nnet (species change)*
         E events: kind 0 time t | kind 1 state program; initial_value; nasg (target(0 species, 1 parameter) index program)*
         O observables: program
+        ssair 2 only (opt in with rate_rules=True): real x0, then after observables:
+            rules D
+            D lines: target(0 species, 1 parameter) index derivative_program
         optional: hops H j*      (W6: the diffusion hops of a lattice, reaction indices)
         optional: voxels NV v*   (W6: the voxel of each species, -1 if well mixed)
     Programs: nops, then opcode (index in OPS) and one argument (index, constant or k; 0 if none; for draw
     8 * family (index in DISTS) + number of arguments)."""
+    if m.rate_rules:
+        if not rate_rules:
+            raise ValueError("rate rules require the dedicated ODE engine")
+        reason = rate_rule_reason(m)
+        if reason:
+            raise ValueError(reason)
     if any(c.law.kind not in LAWS for c in m.compartments):
         raise ValueError("volume laws given as programs have no C engine yet")
     cid = {c.id: i for i, c in enumerate(m.compartments)}
     pid = {k: i for i, k in enumerate(m.parameters)}
-    sc = [cid.get(s, 0) for s in (m.species_compartment or [m.compartments[0].id] * len(m.species))]
+    sc = [cid.get(s, 0) for s in m.species_compartment] if m.species_compartment else [0] * len(m.species)
     keep = set()
     for c in m.compartments:
         if c.division:
@@ -764,7 +840,8 @@ def to_text(m: ModelIR, times) -> str:
             out += [str(OPS.index(o)), str(arg)]
         return " ".join(out)
 
-    L = ["ssair 1", " ".join(map(str, [len(m.species), len(m.reactions), len(m.compartments), len(m.parameters),
+    L = ["ssair 2" if m.rate_rules else "ssair 1",
+         " ".join(map(str, [len(m.species), len(m.reactions), len(m.compartments), len(m.parameters),
                                        len(m.events), len(m.observables), len(times)])),
          " ".join(map(str, m.x0)), " ".join(map(str, sc)),
          " ".join("1" if i in keep else "0" for i in range(len(m.species))),
@@ -798,6 +875,11 @@ def to_text(m: ModelIR, times) -> str:
         L.append(f"{trig} {int(bool(e.initial_value))} {len(asg)} " + " ".join(asg))
     for o in m.observables:
         L.append(prog(o.code))
+    if m.rate_rules:
+        L.append(f"rules {len(m.rate_rules)}")
+        for r in m.rate_rules:
+            target = f"0 {int(r.id)}" if r.target == "species" else f"1 {pid[r.id]}"
+            L.append(f"{target} {prog(r.code)}")
     hops = [j for j, r in enumerate(m.reactions) if r.note == "hop"]
     if hops:                                   # W6: reactions an operator-splitting engine treats as diffusion
         L.append("hops " + " ".join(map(str, [len(hops), *hops])))

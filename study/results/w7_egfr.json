@@ -1,0 +1,68 @@
+{
+  "model": "egfr_net",
+  "species": 356,
+  "reactions": 3749,
+  "horizon": 10.0,
+  "slots": 64,
+  "seed": 73,
+  "rate_fraction": 40,
+  "schedules": [
+    {
+      "banks": 1,
+      "issue_cycles": 493143661,
+      "bank_stalls": 282354681,
+      "ideal_events_s_at_200MHz": 66588523.78516126,
+      "host_s": 17.00274010002613,
+      "events_s_by_service_us": {
+        "1": 66259349.71502385,
+        "5": 65281432.7775951,
+        "10": 64098894.11521543
+      }
+    },
+    {
+      "banks": 2,
+      "issue_cycles": 262913965,
+      "bank_stalls": 52090089,
+      "ideal_events_s_at_200MHz": 124899064.98500374,
+      "host_s": 17.162307900143787,
+      "events_s_by_service_us": {
+        "1": 123745958.87454693,
+        "5": 120378177.35197441,
+        "10": 116417749.57826199
+      }
+    },
+    {
+      "banks": 4,
+      "issue_cycles": 210847699,
+      "bank_stalls": 0,
+      "ideal_events_s_at_200MHz": 155741364.76585406,
+      "host_s": 16.646662400104105,
+      "events_s_by_service_us": {
+        "1": 153952531.46262264,
+        "5": 148774318.29638764,
+        "10": 142771640.22919333
+      }
+    }
+  ],
+  "rssa_cpu": {
+    "seed": 74,
+    "paths": 64,
+    "varying_species": 356,
+    "max_mean_gap_se": 3.5387426278980882,
+    "rms_mean_gap_se": 0.9740231560469018
+  },
+  "events": 164188542,
+  "candidates": 210630361,
+  "quick": 130703202,
+  "exits": 9281,
+  "updates": 143530,
+  "zero_ticks": 0,
+  "slow_reads": 593944,
+  "count_reads": 493033455,
+  "writes": 381399303,
+  "latency": 64,
+  "update_barriers": 9280,
+  "acceptance": 0.7795103289976321,
+  "updates_per_event": 0.0008741779313686822,
+  "exits_per_event": 5.6526477956056156e-05
+}

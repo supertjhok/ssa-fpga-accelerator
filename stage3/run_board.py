@@ -173,6 +173,12 @@ after 10
 """ if pl_reset else ""
     tcl = f"""
 connect
+# A fresh hw_server can expose the fabric before it discovers the APU.
+# Wait here, before either core is touched, so no job is ever replayed.
+for {{set i 0}} {{$i < 40}} {{incr i}} {{
+    if {{![catch {{targets -set -nocase -filter {{name =~ "*A9*#1"}}}}]}} break
+    after 250
+}}
 targets -set -nocase -filter {{name =~ "*A9*#1"}}
 catch {{stop}}
 targets -set -nocase -filter {{name =~ "*A9*#0"}}
@@ -213,6 +219,8 @@ disconnect
     p = subprocess.run([XSDB, str(WORK / "run.tcl")], capture_output=True, text=True)
     log = p.stdout + p.stderr
     (WORK / "xsdb.log").write_text(log)
+    if not (WORK / "ctrl_out.bin").exists():
+        raise RuntimeError("XSDB did not return a control block:\n" + log[-2000:])
     v = struct.unpack(CTRL_FMT, (WORK / "ctrl_out.bin").read_bytes())
     names = "magic prog_addr prog_words out_addr out_cap status out_words err_code err_pc records".split()
     ctl = dict(zip(names, v))

@@ -298,6 +298,7 @@ def export_text(model: CompiledModel, cfg: LaneConfig, T_end: float) -> str:
 # ---- timeline mode (docs/board_tier1.md) -------------------------------------------------------
 NEVER = (1 << 64) - 1           # a stop that never comes (saturated time)
 FINAL, GRID, PAUSE = 0, 1, 2    # record kinds
+STATE_PAUSE = 512              # action index outside the 9-bit window table
 K_WIN, K_GRID, K_END = 0, 1, 2  # stop kinds
 
 
@@ -318,6 +319,9 @@ class Timeline:
     WRAP0: int = 0
     actions: dict = field(default_factory=dict)
     dseed: int = 0
+    observables: list = field(default_factory=list)  # ARM codes in output order
+    trigger: tuple[int, int, bool] | None = None    # species, cut, below (else >=)
+    ramp: tuple[int, bool] | None = None             # reaction, falling (else rising)
 
     @classmethod
     def single(cls, model: CompiledModel, G0: int = NEVER, DG: int = 0, GN: int = 0) -> "Timeline":
@@ -385,6 +389,11 @@ def tl_slot(model: CompiledModel, cfg: LaneConfig, tl: Timeline, stream: Stream,
     M = len(model.C)
     cmax = (1 << cfg.count_bits) - 1
     x = list(x)
+    if tl.ramp and cfg.Wsel != 48:
+        raise ValueError("linear thinning needs the low 16 bits of r2")
+    def active():
+        i, cut, below = tl.trigger
+        return (x[i] < cut) == below
     t = 0
     st = TrajStats()
     g, k = (tl.G0 if tl.GN > 0 else NEVER), 0
@@ -456,6 +465,12 @@ def tl_slot(model: CompiledModel, cfg: LaneConfig, tl: Timeline, stream: Stream,
             if acc > target:
                 mu = j
                 break
+        t += tau
+        if tl.ramp and mu == tl.ramp[0]:
+            rising = (t << 17) >= T_int * (2 * (r2 & 65535) + 1)
+            if rising == tl.ramp[1]:
+                continue  # rejected candidate still consumes time and both draws
+        before = tl.trigger and active()
         for s, d in model.net[mu]:
             v = x[s] + d
             if v < 0:
@@ -463,8 +478,9 @@ def tl_slot(model: CompiledModel, cfg: LaneConfig, tl: Timeline, stream: Stream,
             if v > cmax:
                 st.count_overflow += 1
             x[s] = v
-        t += tau
         st.events += 1
+        if tl.trigger and not before and active():
+            x = list((yield Record(PAUSE, STATE_PAUSE, tuple(x), t, _stats_tuple(st), False)))
 
 
 def run_sequence_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: float, n: int, seed: int = 1,
@@ -491,9 +507,16 @@ def export_text_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: f
       NACT (pause windows with actions), then per window: w nactions, and per action
         D n s...                         (divide)
         A n (s len (op arg)*len)*n       (assign; arg as a C99 hex float)
+    LANE_A 5 adds a word count and the ARM observable program after the actions.
+    LANE_A 6 also appends the trigger and ramp fields to the TL header.
     """
-    base = export_text(model, cfg, T_end).replace("LANE_A 3", "LANE_A 4", 1)
+    version = 6 if tl.trigger or tl.ramp else 5 if tl.observables else 4
+    base = export_text(model, cfg, T_end).replace("LANE_A 3", f"LANE_A {version}", 1)
     out = [base.rstrip("\n"), f"TL {tl.G0} {tl.DG} {tl.GN} {tl.WRAP0} {len(tl.D)} {tl.dseed}"]
+    if version == 6:
+        i, cut, below = tl.trigger or (-1, 0, False)
+        j, falling = tl.ramp or (-1, False)
+        out[-1] += f" {i} {cut} {int(below)} {j} {int(falling)}"
     for w in range(len(tl.D)):
         r = [tl.D[w], int(tl.pause[w]), int(tl.wrap[w])]
         for j in range(len(model.C)):
@@ -512,15 +535,30 @@ def export_text_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: f
                 for s, c in zip(a.targets, a.codes):
                     parts.append(f"{s} {len(c)} {_code_text(c)}")
                 out.append(" ".join(parts))
+    if version >= 5:
+        words = observable_blob(tl)
+        out.append(" ".join(map(str, [len(words), *words])))
     return "\n".join(out) + "\n"
+
+
+def _code_words(codes):
+    import struct
+    for code in codes:
+        yield len(code)
+        for op, arg in code:
+            yield op
+            yield from struct.unpack("<II", struct.pack("<d", float(arg)))
+
+
+def observable_blob(tl: Timeline) -> list[int]:
+    return [len(tl.observables), *_code_words(tl.observables)] if tl.observables else []
 
 
 def action_blob(tl: Timeline) -> tuple[list[int], list[int]]:
     """The ARM's form of the pause actions (include/ssa_w5.h; the C copy's loader builds the same):
     (aoff per window, all ones for none; the flat blob of 32-bit words)."""
-    import struct
     from .arm_w5 import Divide
-    aoff, blob = [0xFFFFFFFF] * len(tl.D), []
+    aoff, blob = [0xFFFFFFFF] * (STATE_PAUSE + 1 if tl.trigger else len(tl.D)), []
     for w in sorted(w for w, a in tl.actions.items() if a):
         aoff[w] = len(blob)
         acts = tl.actions[w]
@@ -530,9 +568,5 @@ def action_blob(tl: Timeline) -> tuple[list[int], list[int]]:
                 blob += [0, len(a.species), *a.species]
             else:
                 blob += [1, len(a.targets), *a.targets]
-                for c in a.codes:
-                    blob.append(len(c))
-                    for op, arg in c:
-                        lo, hi = struct.unpack("<II", struct.pack("<d", float(arg)))
-                        blob += [op, lo, hi]
+                blob.extend(_code_words(a.codes))
     return aoff, blob

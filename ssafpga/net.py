@@ -31,6 +31,7 @@ OP_WRITE, OP_READ, OP_INFO = 1, 2, 3
 MBOX = 1 << 18
 JOB_MAGIC, BOOT_MAGIC = 0x4A4F4231, 0x55A0B007
 ST_IDLE, ST_RUNNING, ST_DONE, ST_ERROR = 0, 1, 0x600D, 0xE0
+A_VERSION = 0x18
 A_CMD, A_STATE, A_BOOT, A_JOB, A_RES, A_MOM, A_OUT, A_PROG = 0x0, 0x8, 0x10, 0x20, 0x100, 0x1000, 0x6000, 0x10000
 PROG_MAX_W = (MBOX - A_PROG) // 4
 GT_HZ = 400e6
@@ -145,7 +146,7 @@ class JobResult:
     job_s: float                      # the ARM's whole job, program copy included
     wall_s: float                     # the PC's, request to results
     out: list[int]
-    mom: np.ndarray | None            # [batch, species, 5]: n, mean, M2, M3, M4
+    mom: np.ndarray | None            # [batch, value, 5]: n, mean, M2, M3, M4
     err: tuple[int, int] = (0, 0)
     udp: dict = field(default_factory=dict)
     start_ticks: int = 0              # the job's start on the global timer (job server version >= 3)
@@ -161,7 +162,7 @@ def serving(link: Link) -> bool:
 def run_job(link: Link, prog_words: list[int], nsp: int = 0, cb: int = 17, batches: int = 32,
             timeout: float = 1800.0, poll: float = 0.02, nval: int = 0) -> JobResult:
     """poll: the longest wait between status reads; short jobs are polled faster (from 1 ms).
-    nval: moments per batch (0: nsp; a timeline job: grid points x nsp)."""
+    nval: moments per batch (0: nsp; timeline: grid points x (species + observables))."""
     if len(prog_words) > PROG_MAX_W:
         raise NetError(f"program of {len(prog_words)} words; the mailbox holds {PROG_MAX_W}")
     t0 = time.perf_counter()
@@ -200,7 +201,10 @@ def bring_up(image: Path, link: Link | None = None, program: bool = True, wait_s
     from . import hw
     vitis = config.vitis_bin()
     xsdb = str(vitis / "xsdb.bat")
-    elf = config.arm_work() / "ws" / "ssajob" / "build" / "ssajob.elf"
+    from . import images
+    if image.parent == images.store():
+        images.verify(image)
+    elf = images.server(image)
     if not elf.exists():
         raise NetError(f"no job server {elf}: build it with vitis -s stage3/arm/mk_ssarun.py")
     work = config.arm_work() / "run"
@@ -210,6 +214,11 @@ def bring_up(image: Path, link: Link | None = None, program: bool = True, wait_s
         hw.program_image(image / "ssa_zc706.bit")
     ps7 = (image / "ssa_zc706_ps7_init.tcl").as_posix()
     tcl = f"""connect
+# The fabric can appear several seconds before the APU on a fresh hw_server.
+for {{set i 0}} {{$i < 40}} {{incr i}} {{
+    if {{![catch {{targets -set -nocase -filter {{name =~ "*A9*#1"}}}}]}} break
+    after 250
+}}
 targets -set -nocase -filter {{name =~ "*A9*#1"}}
 catch {{stop}}
 targets -set -nocase -filter {{name =~ "*A9*#0"}}

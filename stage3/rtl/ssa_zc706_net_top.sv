@@ -7,6 +7,7 @@
 // The record DMA (ssa_top's AXI4 write master) writes records into PS DDR through S_AXI_HP0.
 // Register map: stage2/rtl/ssa_regs.sv, at 0x4000_0000 (byte address = 4 x word address).
 module ssa_zc706_net_top #(
+    parameter int DESIGN_B = 0,
     parameter int L = 10,
     parameter int BP = 2,
     parameter logic [31:0] IMAGE_ID = 32'h55A00000,
@@ -101,7 +102,12 @@ module ssa_zc706_net_top #(
         .s_rdata(rdata), .s_rresp(rresp), .s_rvalid(rvalid), .s_rready(rready),
         .bus_we, .bus_re, .bus_addr, .bus_wdata, .bus_rdata, .bus_rvalid);
 
-    ssa_top #(.L(L), .BP(BP), .VXMASK(16'(VXMASK))) u_top (
+    if (DESIGN_B) begin : g_b
+        lane_b u_b (.clk, .rst, .bus_we(bus_we && !mb_sel), .bus_re(bus_re && !mb_sel),
+            .bus_addr(bus_addr[11:0]), .bus_wdata, .bus_rdata(t_rdata), .bus_rvalid(t_rvalid));
+        assign {d_awaddr,d_awlen,d_awsize,d_awburst,d_awcache,d_awprot,d_awvalid,
+                d_wdata,d_wstrb,d_wlast,d_wvalid,d_bready} = '0;
+    end else ssa_top #(.L(L), .BP(BP), .VXMASK(16'(VXMASK))) u_top (
         .clk, .rst, .bus_we(bus_we && !mb_sel), .bus_re(bus_re && !mb_sel), .bus_addr(bus_addr[11:0]),
         .bus_wdata, .bus_rdata(t_rdata), .bus_rvalid(t_rvalid),
         .m_awaddr(d_awaddr), .m_awlen(d_awlen), .m_awsize(d_awsize), .m_awburst(d_awburst),

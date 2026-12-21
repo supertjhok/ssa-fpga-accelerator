@@ -1,7 +1,7 @@
 """Reaction-network models: load a BioNetGen .net or SBML file, inspect it, export it.
 
-Every model carries the model IR v2 (compiler/ir.py): compartments with volume laws and division,
-mass-action and program propensities, events, observables, and what is not supported yet. The
+Every model carries the model IR (compiler/ir.py), v2 for discrete models and v3 for explicit
+rate rules. It includes compartments, reactions, events, observables and unsupported features. The
 mass-action network of stage 0 (`.network`), which today's engines take, exists only for *plain*
 models: constant volumes, mass action, no events. For any other model `.network` raises, so an
 engine that does not understand growth, rate laws or events can never run it silently wrong
@@ -134,7 +134,7 @@ class Model:
         return list(self.ir.species)
 
     @property
-    def x0(self) -> dict[str, int]:
+    def x0(self) -> dict[str, int | float]:
         return dict(zip(self.ir.species, self.ir.x0))
 
     @property

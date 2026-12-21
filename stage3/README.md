@@ -256,6 +256,76 @@ cases of stage1/tests/test_tl_bitexact.py): **4/4 on each image**.
   per case): 6/6 statistically equal to hybrid.c's exact mode (max|Z| ≤ 2.31), e.g. Vilar with growth,
   division and kept genes in 1.3 s.
 
+## Saved 10G images
+
+The supervisor looks for complete bundles in a sibling directory named
+`SSA_ZC706_images` for a checkout named `SSA_ZC706`. Set `SSA_IMAGE_STORE`
+to use another location. On this machine the store is
+`C:\dev\SSA_ZC706_images`, outside both Git and the Vivado build tree.
+Run `python -m ssafpga.images` to verify the saved bundles.
+Each contains the bitstream, PS7 startup Tcl, image ID, matching job server
+and version, and a SHA-256 manifest. Copy the store separately when moving
+to a new computer. A Git clone contains the source and build instructions.
+
+| Workload | IDs | Server |
+|---|---|---|
+| Direct lanes, including timeline observables | 55A10910, 55A10718, 55A10520 | v5 |
+| Affine source or count threshold | 55A30810, 55A30618, 55A30520 | v5 |
+| Original voxel ensemble | 55A10410 | v4 |
+| Refined voxel ensemble | 55A20410 | v4 |
+| W7 live-slot scan | 55B20100 | v6 |
+| [W7 scan and tree repair](../docs/w7_design_b.md) | 55B30101 | v7 |
+
+W7 uses the same 10G mailbox and a separate v7 job handler. Build
+`ssajob.elf` with `stage3/arm/build_ssab.ps1` alongside the W7 bitstream.
+After loading and testing the new build, `stage3/run_w7.py --load --archive`
+saves its complete bundle. A resident server is reused without overwriting
+an archive. The supervisor uses `board_b` for compatible static networks
+outside the direct-lane geometry. All W7 transfers and polling use UDP.
+
+The runtime checks the model features, geometry and live image ID. If a
+compatible image is already serving it can reuse the board. Otherwise it
+loads the selected bundle over JTAG and confirms the live ID before use.
+The release list excludes failed builds and experimental images. The
+supervisor skips a corrupted bundle. A missing bundle permits discovery
+in `stage3/build` using the configured ARM workspace.
+
+To create a store from known-good local builds, supply the board-tested
+v5 and v4 executables explicitly. Add `--w7-server` with the tested v7 ELF
+to include W7 when rebuilding the store. The command verifies the build IDs,
+copies the files and refuses to overwrite a different release.
+
+```powershell
+python -m ssafpga.images --save --direct-server stage2/build/w5b/ws/ssajob/build/ssajob.elf --voxel-server stage2/build/w5b/previous/ws/ssajob/build/ssajob.elf
+```
+
+On 2026-12-21 the supervisor selected the archived 8×16×16 image for
+the reset model, loaded it with v5 and completed 8,192 trajectories
+using a separate ARM workspace with no installed server. At T = 2 the
+means of X and X² were 2.00049 and 6.02563. The archived refined voxel
+image and v4 server were restored and confirmed over 10G afterward.
+
+## Direct-lane ramps, count thresholds and observables (W5b)
+
+The revision 3 direct images support one affine source and one state
+threshold per lane. Job server v5 also evaluates count observables on
+revision 1 hardware. See the [timeline implementation and checks](../docs/board_tier1.md#9-revision-3-direct-lanes)
+for the supported expressions, resource reports and validation protocol.
+Use the 10G build environment above and put each new image in a separate
+`img_LxMx16_w5b_net` directory. Keep `image_id.txt` beside the bitstream.
+
+```powershell
+python stage2/gen_model.py stage0/models/vilar_oscillator.net 50 stage3/build/img_5x32x16_w5b_net --configurable 32 16
+Push-Location stage3/build/img_5x32x16_w5b_net
+vivado -mode batch -source ../../synth/build_image.tcl -tclargs 5 2 1 32
+Pop-Location
+python stage3/net_tl_check.py --image stage3/build/img_5x32x16_w5b_net --program --w5b --observables
+```
+
+The last command reprograms the board. It requires a v5 `ssajob.elf`
+in the configured ARM workspace. It checks raw records on two lanes,
+moments on all lanes and the supervisor against reset births.
+
 ## Voxel-slot lanes on the board (W6, 2026-12-19)
 
 `img_vx4x16x16`: 4 voxel-slot lanes (lane_a at 16 × 16 × 64 slots, each with a diffusion unit:

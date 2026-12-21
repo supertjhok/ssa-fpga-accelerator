@@ -9,8 +9,8 @@
  *   lane_a MODEL.txt SEED FIRST NTRAJ MODE [THREADS]
  *     MODE traj    : one line per trajectory: index events t_final stalls trunc0 neg ovf absorbed gapx x...
  *     MODE moments : JSON with per-species mean, variance, 4th central moment and totals
- *   Timeline mode (a LANE_A 4 file, export_text_tl; docs/board_tier1.md):
- *     MODE moments : one trajectory per stream; JSON with moments at every grid time ("grid", "mom_b"
+ *   Timeline mode (LANE_A 4 through 6, export_text_tl; docs/board_tier1.md):
+ *     MODE moments : one trajectory per stream; moments of counts then observables ("grid", "mom_b"
  *                    grid-major, as study/hybrid.c) and the ARM's actions at pauses (include/ssa_w5.h)
  *     lane_a MODEL.txt SEED FIRST NSTREAMS recs COUNTS.txt [THREADS] : stream i runs counts[i]
  *                    trajectories back to back (a refilled slot); every record, one per line:
@@ -20,6 +20,7 @@
  * Build: gcc -O2 -fopenmp -o lane_a.exe lane_a.c
  */
 #include <stdint.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,13 +32,9 @@
 #include "../../include/ssa_moments.h"
 #endif
 
-typedef unsigned __int128 u128;
-typedef __int128 i128;
+#include "lane_math.h"
 
-typedef struct {
-    int xin, k, degree, D, F, G;
-    i128 *c;              /* (2^k) x (degree+1) */
-} SegPoly;
+enum { TRIGGER_ACTION = 512 };     /* action index after the last hardware window */
 
 typedef struct {
     int W, Mc, count_bits, Ft, Hm, Wsel, Wtau;
@@ -49,34 +46,16 @@ typedef struct {
     int64_t *C; int *ce;
     int *nr, *rs, *rn;    /* up to 2 reactants per reaction: rs[2j+i], rn[2j+i] */
     int *net_off, *net_s, *net_d;
-    /* timeline mode (LANE_A 4; docs/board_tier1.md) */
+    /* timeline mode (LANE_A 4 through 6; docs/board_tier1.md) */
     int tl, NW, WRAP0, GN;
     uint64_t G0, DG, dseed;
     uint64_t *wD; char *wpause, *wwrap;
     int64_t *wC; int *wce;          /* [w * M + j] */
     uint32_t *ablob; int *aoff;     /* actions of window w at ablob + aoff[w] (-1: none) */
+    uint32_t *obs;                 /* LANE_A 5+: observable count, then length-prefixed codes */
+    int trigger, below, ramp, falling; /* LANE_A 6: trigger species and ramp reaction, -1 if off */
+    int64_t cut;
 } Model;
-
-static void die(const char *m) { fprintf(stderr, "%s\n", m); exit(1); }
-
-static i128 read_i128(FILE *f) {
-    char buf[64];
-    if (fscanf(f, "%63s", buf) != 1) die("read error");
-    int neg = buf[0] == '-';
-    i128 v = 0;
-    for (char *p = buf + neg; *p; ++p) v = v * 10 + (*p - '0');
-    return neg ? -v : v;
-}
-static int64_t read_i64(FILE *f) { return (int64_t)read_i128(f); }
-
-static void read_segpoly(FILE *f, SegPoly *s, int64_t *ln2) {
-    s->xin = (int)read_i64(f); s->k = (int)read_i64(f); s->degree = (int)read_i64(f);
-    s->D = (int)read_i64(f); s->F = (int)read_i64(f); s->G = (int)read_i64(f);
-    if (ln2) *ln2 = read_i64(f);
-    size_t n = ((size_t)1 << s->k) * (s->degree + 1);
-    s->c = malloc(n * sizeof(i128));
-    for (size_t i = 0; i < n; ++i) s->c[i] = read_i128(f);
-}
 
 
 static double read_f64(FILE *f) {
@@ -85,17 +64,31 @@ static double read_f64(FILE *f) {
     return strtod(buf, NULL);
 }
 
-/* the timeline section of a LANE_A 4 file (ssa_model.lane_a.export_text_tl) */
-static void load_tl(FILE *f, Model *m) {
+/* the common timeline section (ssa_model.lane_a.export_text_tl) */
+static void load_tl(FILE *f, Model *m, int ver) {
     char tag[8];
-    if (fscanf(f, "%7s", tag) != 1 || strcmp(tag, "TL")) die("LANE_A 4: no TL section");
+    if (fscanf(f, "%7s", tag) != 1 || strcmp(tag, "TL")) die("no TL section");
     m->tl = 1;
     m->G0 = (uint64_t)read_i128(f); m->DG = (uint64_t)read_i128(f); m->GN = (int)read_i64(f);
     m->WRAP0 = (int)read_i64(f); m->NW = (int)read_i64(f); m->dseed = (uint64_t)read_i128(f);
     int NW = m->NW, M = m->M;
+    m->trigger = m->ramp = -1;
+    if (ver == 6) {
+        i128 trigger = read_i128(f), cut = read_i128(f), below = read_i128(f);
+        i128 ramp = read_i128(f), falling = read_i128(f);
+        if (NW < 1 || NW > TRIGGER_ACTION) die("invalid timeline window count");
+        if (trigger < -1 || trigger >= m->N || below < 0 || below > 1 || m->count_bits < 1 ||
+            cut < 0 || cut > INT64_MAX || (m->count_bits < 63 && cut >= ((i128)1 << m->count_bits)))
+            die("invalid timeline trigger");
+        if (ramp < -1 || ramp >= M || falling < 0 || falling > 1) die("invalid timeline ramp");
+        if (ramp >= 0 && m->Wsel != 48) die("timeline ramp requires Wsel = 48");
+        m->trigger = (int)trigger; m->cut = (int64_t)cut; m->below = (int)below;
+        m->ramp = (int)ramp; m->falling = (int)falling;
+    }
     m->wD = malloc(sizeof(uint64_t) * NW); m->wpause = malloc(NW); m->wwrap = malloc(NW);
     m->wC = malloc(sizeof(int64_t) * NW * M); m->wce = malloc(sizeof(int) * NW * M);
-    m->aoff = malloc(sizeof(int) * NW);
+    m->aoff = malloc(sizeof(int) * (m->trigger >= 0 ? TRIGGER_ACTION + 1 : NW));
+    if (m->trigger >= 0) m->aoff[TRIGGER_ACTION] = -1;
     for (int w = 0; w < NW; ++w) {
         m->wD[w] = (uint64_t)read_i128(f); m->wpause[w] = (char)read_i64(f); m->wwrap[w] = (char)read_i64(f);
         for (int j = 0; j < M; ++j) { m->wC[w * M + j] = read_i64(f); m->wce[w * M + j] = (int)read_i64(f); }
@@ -105,8 +98,10 @@ static void load_tl(FILE *f, Model *m) {
     m->ablob = malloc(sizeof(uint32_t) * cap);
 #define PUT(v) do { if (nb == cap) { cap *= 2; m->ablob = realloc(m->ablob, sizeof(uint32_t) * cap); } m->ablob[nb++] = (uint32_t)(v); } while (0)
     for (int q = 0; q < nact; ++q) {
-        int w = (int)read_i64(f), na = (int)read_i64(f);
-        if (w < 0 || w >= NW) die("action for a window that does not exist");
+        i128 index = read_i128(f);
+        if ((index < 0 || index >= NW) && !(m->trigger >= 0 && index == TRIGGER_ACTION))
+            die("action for a window or trigger that does not exist");
+        int w = (int)index, na = (int)read_i64(f);
         m->aoff[w] = nb;
         PUT(na);
         for (int a = 0; a < na; ++a) {
@@ -141,12 +136,27 @@ static void load_tl(FILE *f, Model *m) {
 #undef PUT
 }
 
+static void load_observables(FILE *f, Model *m, int ver) {
+    int64_t words = read_i64(f);
+    if (ver == 6 && words == 0) return;
+    if (words < 1 || words > UINT32_MAX || (uint64_t)words > SIZE_MAX / sizeof(uint32_t))
+        die("invalid observable program size");
+    m->obs = malloc((size_t)words * sizeof(uint32_t));
+    if (!m->obs) die("cannot allocate observable program");
+    for (int64_t i = 0; i < words; ++i) {
+        int64_t word = read_i64(f);
+        if (word < 0 || word > UINT32_MAX) die("invalid observable program word");
+        m->obs[i] = (uint32_t)word;
+    }
+    if (!w5_obs_valid(m->obs, (uint32_t)words, m->N)) die("invalid observable program");
+}
+
 static Model load(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) die("cannot open model");
     char tag[32]; int ver;
-    if (fscanf(f, "%31s %d", tag, &ver) != 2 || strcmp(tag, "LANE_A") || (ver != 3 && ver != 4))
-        die("not a LANE_A 3 or 4 file");
+    if (fscanf(f, "%31s %d", tag, &ver) != 2 || strcmp(tag, "LANE_A") || ver < 3 || ver > 6)
+        die("not a LANE_A 3, 4, 5 or 6 file");
     Model m;
     memset(&m, 0, sizeof m);
     m.W = (int)read_i64(f); m.Mc = (int)read_i64(f); m.count_bits = (int)read_i64(f); m.Ft = (int)read_i64(f);
@@ -174,80 +184,11 @@ static Model load(const char *path) {
         for (int i = 0; i < k; ++i) { m.net_s[nn] = (int)read_i64(f); m.net_d[nn] = (int)read_i64(f); ++nn; }
         m.net_off[j + 1] = nn;
     }
-    if (ver == 4) load_tl(f, &m);
+    if (ver >= 4) load_tl(f, &m, ver);
+    if (ver >= 5) load_observables(f, &m, ver);
     fclose(f);
     if (m.W + (64 - __builtin_clzll((uint64_t)m.M)) > 64) die("A0 could overflow 64 bits (M * 2^W)");
     return m;
-}
-
-/* ---- xoroshiro128** ---------------------------------------------------------------------- */
-static inline uint64_t rotl(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
-typedef struct { uint64_t s0, s1; } Rng;
-static inline uint64_t next64(Rng *r) {
-    uint64_t s0 = r->s0, s1 = r->s1, out = rotl(s0 * 5, 7) * 9;
-    s1 ^= s0;
-    r->s0 = rotl(s0, 24) ^ s1 ^ (s1 << 16);
-    r->s1 = rotl(s1, 37);
-    return out;
-}
-static void jump(Rng *r) {
-    static const uint64_t J[2] = {0xDF900294D8F554A5ULL, 0x170865DF4B3201FCULL};
-    uint64_t a0 = 0, a1 = 0;
-    for (int w = 0; w < 2; ++w)
-        for (int b = 0; b < 64; ++b) {
-            if ((J[w] >> b) & 1) { a0 ^= r->s0; a1 ^= r->s1; }
-            next64(r);
-        }
-    r->s0 = a0; r->s1 = a1;
-}
-static uint64_t splitmix(uint64_t *x) {
-    *x += 0x9E3779B97F4A7C15ULL;
-    uint64_t z = *x;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-    return z ^ (z >> 31);
-}
-static Rng seed_state(uint64_t seed) {
-    Rng r; uint64_t x = seed;
-    r.s0 = splitmix(&x); r.s1 = splitmix(&x);
-    if (!r.s0 && !r.s1) r.s1 = 1;
-    return r;
-}
-
-/* ---- arithmetic helpers (Python semantics) -------------------------------------------------- */
-static inline int bitlen128(u128 v) {
-    uint64_t hi = (uint64_t)(v >> 64), lo = (uint64_t)v;
-    if (hi) return 128 - __builtin_clzll(hi);
-    return lo ? 64 - __builtin_clzll(lo) : 0;
-}
-static inline u128 round_sig(u128 h, int bits) {    /* round half up to `bits` significant bits */
-    if (bits <= 0) return h;
-    int s = bitlen128(h) - bits;
-    return s > 0 ? ((h + ((u128)1 << (s - 1))) >> s) << s : h;
-}
-static inline i128 rshift_round(i128 v, int s) {   /* s >= 1 */
-    return (v + ((i128)1 << (s - 1))) >> s;
-}
-static inline i128 segpoly(const SegPoly *p, uint64_t X) {
-    int s = (int)(X >> (p->xin - p->k));
-    uint64_t t = (X >> (p->xin - p->k - p->D)) & (((uint64_t)1 << p->D) - 1);
-    const i128 *c = p->c + (size_t)s * (p->degree + 1);
-    i128 acc = c[p->degree];
-    for (int i = p->degree - 1; i >= 0; --i) acc = c[i] + rshift_round(acc * (i128)t, p->D);
-    return p->G > 0 ? rshift_round(acc, p->G) : acc;
-}
-static inline i128 neglog(const Model *m, uint64_t U) {
-    if (U >= ((uint64_t)1 << 53)) return 0;
-    int n = 64 - __builtin_clzll(U);
-    int z1 = 53 - n + 1;
-    uint64_t X = (U << z1) - ((uint64_t)1 << 53);
-    return (i128)z1 * m->ln2 - segpoly(&m->ln1p, X);
-}
-static inline i128 recip(const Model *m, uint64_t A, int *n) {
-    *n = 64 - __builtin_clzll(A);
-    uint64_t Xn = A << (64 - *n);
-    uint64_t X = Xn - ((uint64_t)1 << 63);
-    return segpoly(&m->inv1p, X);
 }
 
 typedef struct {
@@ -300,9 +241,9 @@ static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uin
             A0 += A[j];
         }
         uint64_t U = (next64(r) >> 11) + 1;
-        i128 L = neglog(m, U);
+        i128 L = neglog(&m->ln1p, m->ln2, U);
         int n;
-        i128 R = recip(m, A0, &n);
+        i128 R = recip(&m->inv1p, A0, &n);
         int sh = m->Ft - FL - FR - (n - 1) + W - E;
         i128 prod = (i128)(round_sig((u128)L, m->Wtau) * round_sig((u128)R, m->Wtau));   /* L >= 0, R > 0 */
         i128 tau;
@@ -379,6 +320,17 @@ static inline int stop_of(uint64_t g, uint64_t nb, uint64_t T, uint64_t *stop) {
     *stop = T; return K_END;
 }
 
+static inline void pause_tl(const Model *m, W5Rng *ds, int64_t *x, Recs *out, int action,
+                            uint64_t t, const Stats *st, int absorbed, int64_t cmax) {
+    recs_push(out, R_PAUSE, action, t, st, absorbed, x);
+    if (m->aoff[action] >= 0) w5_apply(m->ablob + m->aoff[action], x, ds, cmax);
+    if (out->resumes) recs_push(out, R_RESUME, action, t, st, absorbed, x);
+}
+
+static inline int trigger_true(const Model *m, const int64_t *x) {
+    return m->trigger >= 0 && ((x[m->trigger] >= m->cut) ^ m->below);
+}
+
 static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out, u128 *P, uint64_t *A) {
     const int M = m->M, W = m->W, FL = m->ln1p.F, FR = m->inv1p.F;
     const int64_t cmax = (m->count_bits >= 63) ? INT64_MAX : (((int64_t)1 << m->count_bits) - 1);
@@ -428,9 +380,9 @@ static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out
                 A0 += A[j];
             }
             uint64_t U = (next64(r) >> 11) + 1;
-            i128 L = neglog(m, U);
+            i128 L = neglog(&m->ln1p, m->ln2, U);
             int n;
-            i128 R = recip(m, A0, &n);
+            i128 R = recip(&m->inv1p, A0, &n);
             int sh = m->Ft - FL - FR - (n - 1) + W - E;
             i128 prod = (i128)(round_sig((u128)L, m->Wtau) * round_sig((u128)R, m->Wtau));
             if (sh >= 0) {
@@ -450,11 +402,7 @@ static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out
                 ++k;
                 g = k >= m->GN ? NEVER : sat_add(g, m->DG);
             } else if (kind == K_WIN) {
-                if (m->wpause[w]) {
-                    recs_push(out, R_PAUSE, w, t, &st, !haveE, x);
-                    if (m->aoff[w] >= 0) w5_apply(m->ablob + m->aoff[w], x, ds, cmax);
-                    if (out->resumes) recs_push(out, R_RESUME, w, t, &st, !haveE, x);
-                }
+                if (m->wpause[w]) pause_tl(m, ds, x, out, w, t, &st, !haveE, cmax);
                 w = m->wwrap[w] ? m->WRAP0 : w + 1;
                 if (w >= m->NW) die("timeline: ran past the last window");
                 nb = sat_add(nb, m->wD[w]);
@@ -476,14 +424,23 @@ static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out
         uint64_t acc = 0;
         int mu = M - 1;
         for (int j = 0; j < M; ++j) { acc += A[j]; if (acc > target) { mu = j; break; } }
+        t += (uint64_t)tau;
+        if (mu == m->ramp) {
+            /* Selector uses the high 48 bits. Thin at candidate time with the low 16
+               bits mapped to bin midpoints. A null event still consumes time and RNG. */
+            int rising = ((u128)t << 17) >= (u128)T * (2 * (r2 & 65535) + 1);
+            if (!(rising ^ m->falling)) continue;
+        }
+        int before = trigger_true(m, x);
         for (int q = m->net_off[mu]; q < m->net_off[mu + 1]; ++q) {
             int64_t v = x[m->net_s[q]] + m->net_d[q];
             if (v < 0) st.neg++;
             if (v > cmax) st.ovf++;
             x[m->net_s[q]] = v;
         }
-        t += (uint64_t)tau;
         st.events++;
+        if (!before && trigger_true(m, x))
+            pause_tl(m, ds, x, out, TRIGGER_ACTION, t, &st, 0, cmax);
     }
 }
 
@@ -513,7 +470,7 @@ static void print_traj(long index, const Stats *s, const int64_t *x, int N) {
 int main(int argc, char **argv) {
     if (argc < 6) die("usage: lane_a MODEL.txt SEED FIRST NTRAJ traj|moments [THREADS]\n"
                       "       lane_a MODEL.txt SEED FIRST NSTREAMS seq COUNTS.txt [THREADS]\n"
-                      "       (LANE_A 4, timeline mode: MODE moments, or recs COUNTS.txt for every record)");
+                      "       (LANE_A 4 through 6, timeline mode: MODE moments, or recs COUNTS.txt for every record)");
     Model m = load(argv[1]);
     uint64_t seed = strtoull(argv[2], NULL, 10);
     long first = atol(argv[3]), ntraj = atol(argv[4]);
@@ -558,10 +515,14 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (m.tl) {
-        /* one trajectory per stream; moments of the counts at every grid time (the GRID records,
-           then T), grid-major, as study/hybrid.c */
+        /* Grid-major as in study/hybrid.c. Evaluate each observable on the same trajectory's
+           counts before accumulating moments, including at the FINAL record. */
         int K = grid_points(&m), G = K + 1, MB = mom_batches();
-        Mom *mom = mom_new(MB * G * m.N);
+        int nobs = m.obs ? (int)m.obs[0] : 0;
+        if (m.N > INT_MAX / MB / G - nobs) die("timeline moments too large");
+        int values = m.N + nobs, cells = MB * G * values;
+        Mom *mom = mom_new(cells);
+        if (!mom) die("cannot allocate timeline moments");
         long long ev = 0, pauses = 0, recn = 0;
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -570,7 +531,8 @@ int main(int argc, char **argv) {
             u128 *P = malloc(sizeof(u128) * m.M);
             uint64_t *A = malloc(sizeof(uint64_t) * m.M);
             int64_t *x = malloc(sizeof(int64_t) * m.N);
-            Mom *loc = mom_new(MB * G * m.N);
+            Mom *loc = mom_new(cells);
+            if (!loc) die("cannot allocate timeline moments");
             Recs b; memset(&b, 0, sizeof b); b.N = m.N;
             #pragma omp for schedule(dynamic, 16)
             for (long i = 0; i < ntraj; ++i) {
@@ -578,26 +540,41 @@ int main(int argc, char **argv) {
                 W5Rng ds = w5_dstream(m.dseed, (uint64_t)(first + i));
                 b.n = 0;
                 simulate_tl(&m, &rr, &ds, x, &b, P, A);
-                Mom *mb = loc + (size_t)(i % MB) * G * m.N;
+                Mom *mb = loc + (size_t)(i % MB) * G * values;
                 for (long q = 0; q < b.n; ++q) {
                     if (b.kind[q] == R_PAUSE) { ++pauses; continue; }
                     int gi = b.kind[q] == R_FINAL ? K : b.k[q];
                     if (gi > K) die("grid index out of range");
-                    for (int s = 0; s < m.N; ++s) mom_add(&mb[(size_t)gi * m.N + s], (double)b.x[(size_t)m.N * q + s]);
+                    Mom *row = mb + (size_t)gi * values;
+                    const int64_t *counts = b.x + (size_t)m.N * q;
+                    for (int s = 0; s < m.N; ++s) mom_add(&row[s], (double)counts[s]);
+                    const uint32_t *code = m.obs ? m.obs + 1 : NULL;
+                    for (int j = 0; j < nobs; ++j) {
+                        int len = (int)*code++;
+                        double v = w5_eval(code, len, counts);
+                        if (!isfinite(v)) die("nonfinite timeline observable");
+                        mom_add(&row[m.N + j], v);
+                        code += 3u * len;
+                    }
                     if (b.kind[q] == R_FINAL) ev += b.st[6 * q];
                 }
                 recn += b.n;
             }
             #pragma omp critical
-            mom_merge_all(mom, loc, MB * G * m.N);
+            mom_merge_all(mom, loc, cells);
             free(P); free(A); free(x); free(loc);
+        }
+        if (nobs) {
+            for (int i = 0; i < cells; ++i)
+                if (!isfinite(mom[i].M2) || !isfinite(mom[i].M3) || !isfinite(mom[i].M4))
+                    die("nonfinite timeline moments");
         }
         clock_gettime(CLOCK_MONOTONIC, &t1);
         double wall = (t1.tv_sec - t0.tv_sec) + 1e-9 * (t1.tv_nsec - t0.tv_nsec);
         printf("{\"engine\":\"lane_a_c\",\"mode\":\"timeline\",\"trajectories\":%ld,\"events\":%lld,\"records\":%lld,"
                "\"pauses\":%lld,\"sim_wall_s\":%.4f,\"events_per_s\":%.6g,\"grid\":%d,\"values\":%d",
-               ntraj, ev, recn, pauses, wall, ev / (wall > 0 ? wall : 1e-9), G, m.N);
-        mom_print_b(stdout, mom, G * m.N, MB);
+               ntraj, ev, recn, pauses, wall, ev / (wall > 0 ? wall : 1e-9), G, values);
+        mom_print_b(stdout, mom, G * values, MB);
         printf("}\n");
         return 0;
     }

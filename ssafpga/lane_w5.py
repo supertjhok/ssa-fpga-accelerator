@@ -10,6 +10,8 @@ What it covers (anything else is refused, with the reason):
   times, so every slot shares the schedule);
 - time events assigning parameters (values that do not read species: folded into the windows)
   and species (an ARM action, whitelist codes; parameters, volumes and t folded in as constants).
+- grid observables of counts, fixed parameters and constant volumes.
+- one nonnegative affine-in-time source and one count threshold with species assignments.
 
 Windows end at every division and time event and split each growth segment into steps of at most
 `eps` relative volume change. A window's constant for reaction j is c_j times the window average
@@ -22,7 +24,7 @@ from __future__ import annotations
 
 import math
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -34,10 +36,11 @@ for _p in (config.ROOT / "stage1", config.ROOT / "compiler"):
 
 import ir as I  # noqa: E402
 from ssa_model.arm_w5 import OP, Assign, Divide, evaluate, to_count  # noqa: E402
-from ssa_model.lane_a import NEVER, CompiledModel, LaneConfig, Timeline  # noqa: E402
+from ssa_model.lane_a import NEVER, STATE_PAUSE, CompiledModel, LaneConfig, Timeline  # noqa: E402
 
 WMAX = 512                     # windows per lane (the table depth)
-OK_FEATURES = {"mass_action", "parameter_scales", "volume_exponential", "volume_linear", "division", "time_event"}
+OK_FEATURES = {"mass_action", "parameter_scales", "volume_exponential", "volume_linear", "division", "time_event",
+               "observables", "state_event", "time_dependent"}
 _GL_X, _GL_W = np.polynomial.legendre.leggauss(8)
 _WHITE = {"+": OP["+"], "-": OP["-"], "*": OP["*"], "/": OP["/"], "neg": OP["neg"], "abs": OP["abs"],
           "floor": OP["floor"], "ceil": OP["ceil"], "<": OP["<"], "<=": OP["<="], ">": OP[">"], ">=": OP[">="],
@@ -55,6 +58,7 @@ class Grid:
     then T (the FINAL record)."""
     zero: bool
     inner: int
+    initial_obs: tuple[float, ...] = ()
 
 
 def ft_of(T: float, cfg: LaneConfig) -> int:
@@ -155,6 +159,159 @@ def _ops(e) -> list:
     return [(OP["const"], e[1])] if e[0] == "k" else e[1]
 
 
+def _static_codes(ir, expressions, label):
+    """ARM programs shared across time. Fold only invariants."""
+    changing = {a.id for e in ir.events for a in e.assignments if a.target == "parameter"}
+    fixed = {c.id: c.size for c in ir.compartments if c.law.kind == "constant"}
+    codes = []
+    for o in expressions:
+        rd = I.reads(o.code)
+        if rd["t"] or rd["V"] - fixed.keys() or rd["p"] & changing or rd["draw"]:
+            raise Refused(f"{label} {o.id} requires time, draws or changing parameters or volumes")
+        try:
+            code = _fold(o.code, 0.0, fixed, ir.parameters)
+        except (ArithmeticError, ValueError, KeyError, IndexError, TypeError) as exc:
+            raise Refused(f"{label} {o.id}: {exc}") from exc
+        depth = 0
+        for op, arg in code:
+            if not math.isfinite(arg) or (op == OP["count"] and not (arg.is_integer() and 0 <= arg < len(ir.species))):
+                raise Refused(f"{label} {o.id} has an invalid argument")
+            if op in (OP["const"], OP["count"]):
+                depth += 1
+            elif op in (OP["and"], OP["or"], OP["pw"]):
+                if arg < 1 or not arg.is_integer():
+                    raise Refused(f"{label} {o.id} has an invalid arity")
+                depth -= 2 * int(arg) if op == OP["pw"] else int(arg) - 1
+            elif 2 <= op <= 5 or 10 <= op <= 15:
+                depth -= 1
+            if not 1 <= depth <= 64:
+                raise Refused(f"{label} {o.id} exceeds the ARM stack or has missing operands")
+        if depth != 1:
+            raise Refused(f"{label} {o.id} has an invalid final stack depth")
+        codes.append(code)
+    return codes
+
+
+def _affine(code):
+    """Prove an affine rate by propagating (intercept, slope) on the IR stack."""
+    st = []
+    for op in code:
+        k = op[0]
+        if k == "t":
+            st.append((0., 1.))
+        elif k == "c":
+            st.append((float(op[1]), 0.))
+        elif k == "neg":
+            a, b = st.pop()
+            st.append((-a, -b))
+        elif k in ("+", "-", "*", "/"):
+            (c, d), (a, b) = st.pop(), st.pop()
+            if k == "+":
+                st.append((a+c, b+d))
+            elif k == "-":
+                st.append((a-c, b-d))
+            elif k == "*" and not (b and d):
+                st.append((a*c, a*d+b*c))
+            elif k == "/" and not d and c:
+                st.append((a/c, b/c))
+            else:
+                raise Refused("forcing must be affine in time")
+        else:
+            raise Refused("forcing requires an affine source with literal coefficients")
+    if len(st) != 1:
+        raise Refused("invalid forcing expression")
+    return st[0]
+
+
+def lane_reactions(ir, T):
+    """Lower a + bt to a constant channel and a thinned zero-based ramp.
+    The optional extra channel counts against the physical reaction capacity."""
+    reactions, ramp = list(ir.reactions), None
+    for j, r in enumerate(ir.reactions):
+        if isinstance(r.prop, I.MassAction):
+            continue
+        if r.prop.kind != "time" or ramp is not None:
+            raise Refused("the lane accepts one affine time-dependent source")
+        if any(d < 0 for d in r.net.values()):
+            raise Refused("a time-only source cannot consume species")
+        try:
+            a, b = _affine(r.prop.code)
+        except (IndexError, TypeError, OverflowError) as exc:
+            raise Refused("invalid forcing program") from exc
+        end = a + b*T
+        if not all(map(math.isfinite, (a, end))) or min(a, end) < 0 or T <= 0:
+            raise Refused("forcing must be finite and nonnegative over a positive horizon")
+        base = min(a, end)
+        if a == end:
+            reactions[j] = replace(r, prop=I.MassAction(base, {}))
+            continue
+        ramp = (j, b < 0)
+        reactions[j] = replace(r, prop=I.MassAction(abs(end-a), {}))
+        if base > 0:
+            reactions.append(replace(r, prop=I.MassAction(base, {})))
+    return reactions, ramp
+
+
+def _count_cut(ir, code):
+    """Prove monotonicity, then find the first integer where the trigger changes.
+
+    SBML may convert counts to concentrations or substance units before
+    comparison. Evaluating the original predicate preserves floating-point
+    rounding at an integer boundary, including strict versus inclusive cuts.
+    """
+    counts = [op[1] for op in code if op[0] == "n"]
+    fixed = {c.id: c.size for c in ir.compartments if not c.varies}
+    rd = I.reads(code)
+    if (len(counts) != 1 or code[-1][0] not in ("<", "<=", ">", ">=") or rd["t"]
+            or rd["V"] - fixed.keys() or rd["p"] - ir.parameters.keys()):
+        raise Refused("a state threshold must compare one count with a constant")
+    i = counts[0]
+    if not 0 <= i < len(ir.species):
+        raise Refused("invalid state threshold")
+    # A single occurrence of the count in affine arithmetic is monotone.
+    # No other events or parameter assignments are allowed on this path.
+    expr = [["t"] if o[0] == "n" else ["c", fixed[o[1]]] if o[0] == "V" else
+            ["c", ir.parameters[o[1]]] if o[0] == "p" else o for o in code[:-1]]
+    try:
+        a, b = _affine(expr + [["-"]])
+    except (Refused, IndexError, TypeError, OverflowError) as exc:
+        raise Refused("a state threshold must be affine in one count") from exc
+    if not (math.isfinite(a) and math.isfinite(b) and b):
+        raise Refused("invalid state threshold")
+
+    def predicate(x):
+        return bool(I.run(code, {i: x}, 0., fixed, ir.parameters))
+
+    lo, hi = 0, 2**17 - 1
+    below = predicate(lo)
+    if predicate(hi) == below:
+        raise Refused("threshold cut does not fit the 17-bit lane")
+    while hi - lo > 1:
+        mid = (hi + lo) // 2
+        if predicate(mid) == below:
+            lo = mid
+        else:
+            hi = mid
+    return i, hi, below
+
+
+def _threshold(ir):
+    events = [e for e in ir.events if "state" in e.trigger]
+    if not events:
+        return None, None
+    if len(ir.events) != 1 or any(c.division for c in ir.compartments):
+        raise Refused("one state threshold without other events or division is supported")
+    e = events[0]
+    trigger = _count_cut(ir, e.trigger["state"])
+    if not e.assignments or any(a.target != "species" for a in e.assignments):
+        raise Refused("a threshold action must assign species")
+    targets = [int(a.id) for a in e.assignments]
+    if len(set(targets)) != len(targets) or any(not 0 <= s < len(ir.species) for s in targets):
+        raise Refused("invalid or repeated threshold assignment target")
+    action = Assign(targets, _static_codes(ir, e.assignments, "threshold assignment"))
+    return trigger, action
+
+
 # ---- the compiler -------------------------------------------------------------------------------
 def refuse(ir: I.ModelIR, times, max_size=(32, 16)) -> str | None:
     try:
@@ -168,10 +325,12 @@ def _check(ir: I.ModelIR, times, max_size):
     miss = set(ir.features) - OK_FEATURES
     if miss:
         raise Refused("the lane does not run " + ", ".join(sorted(miss)))
-    if len(ir.reactions) > max_size[0] or len(ir.species) > max_size[1]:
-        raise Refused(f"{len(ir.reactions)} reactions x {len(ir.species)} species: the largest lane is "
+    reactions, ramp = lane_reactions(ir, times[-1])
+    trigger, action = _threshold(ir)
+    if len(reactions) > max_size[0] or len(ir.species) > max_size[1]:
+        raise Refused(f"{len(reactions)} reactions x {len(ir.species)} species: the largest lane is "
                       f"{max_size[0]} x {max_size[1]}")
-    for r in ir.reactions:
+    for r in reactions:
         if len(r.prop.pattern) > 2 or r.prop.order() > 2:
             raise Refused(f"reaction {r.id}: the lane takes mass action of order <= 2")
         for key in r.prop.scales:
@@ -194,6 +353,11 @@ def _check(ir: I.ModelIR, times, max_size):
             raise Refused("the output grid is not uniform (the lane steps one interval)")
     if len(inner) > 65535:
         raise Refused("more than 65535 grid times")
+    codes = _static_codes(ir, ir.observables, "observable")
+    initial = tuple(evaluate(c, ir.x0) for c in codes) if times[0] == 0 else ()
+    if not all(map(math.isfinite, initial)):
+        raise Refused("nonfinite observable at time zero")
+    return codes, initial, reactions, ramp, trigger, action
 
 
 def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: LaneConfig | None = None,
@@ -202,7 +366,13 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
     no ARM action (the lane's diffusion runs there), plus a pause at 0: window 0 then has length 0."""
     cfg = cfg or LaneConfig(count_bits=17)
     times = tuple(times or (T,))
-    _check(ir, times, max_size)
+    codes, initial, reactions, ramp, trigger, action = _check(ir, times, max_size)
+    if (ramp or trigger) and barriers is not None:
+        raise Refused("forcing and state events require a direct timeline lane")
+    if ramp and cfg.Wsel != 48:
+        raise Refused("linear thinning requires Wsel=48")
+    if codes and barriers is not None:
+        raise Refused("observables on a voxel lane")
     Ft = ft_of(T, cfg)
     one = 1 << Ft
     T_int = int(round(T * one))
@@ -214,6 +384,14 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
     par = dict(ir.parameters)
     x0 = list(ir.x0)
     cmax = (1 << cfg.count_bits) - 1
+    if trigger:
+        i, cut, below = trigger
+        if cut > cmax:
+            raise Refused("threshold exceeds the count precision")
+        if not ir.events[0].initial_value and (x0[i] < cut) == below:
+            vals = [to_count(evaluate(c, x0), cmax) for c in action.codes]
+            for target, val in zip(action.targets, vals):
+                x0[target] = val
     par_steps: list[tuple[float, dict]] = [(0.0, dict(par))]
     ev_at: dict[float, list] = {}
 
@@ -341,7 +519,7 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
         a = edges[w] / one
         b = (edges[w + 1] if w + 1 < NW else T_int) / one
         C, ce = [], []
-        for r in ir.reactions:
+        for r in reactions:
             c = r.prop.c * factor(r, a, max(a, b), edges[w])
             Cj, ej = _mantissa(c, cfg.Mc)
             C.append(Cj)
@@ -357,11 +535,14 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
         if al:
             acts[w] = al
 
-    reac = [tuple(sorted(r.prop.pattern.items())) for r in ir.reactions]
-    net = [sorted((i, d) for i, d in r.net.items() if d) for r in ir.reactions]
-    cm = CompiledModel(ir.name, list(ir.species), x0, Cw[0], cew[0], reac, net, [0.0] * len(ir.reactions))
-    tl = Timeline(Cw, cew, D, pause, [False] * NW, G0=G0, DG=DG, GN=len(inner), WRAP0=0, actions=acts, dseed=dseed)
-    return cm, tl, Grid(bool(times) and times[0] <= 0, len(inner))
+    if trigger:
+        acts[STATE_PAUSE] = [action]
+    reac = [tuple(sorted(r.prop.pattern.items())) for r in reactions]
+    net = [sorted((i, d) for i, d in r.net.items() if d) for r in reactions]
+    cm = CompiledModel(ir.name, list(ir.species), x0, Cw[0], cew[0], reac, net, [0.0] * len(reactions))
+    tl = Timeline(Cw, cew, D, pause, [False] * NW, G0=G0, DG=DG, GN=len(inner), WRAP0=0, actions=acts,
+                  dseed=dseed, observables=codes, trigger=trigger, ramp=ramp)
+    return cm, tl, Grid(bool(times) and times[0] <= 0, len(inner), initial)
 
 
 def _mantissa(c: float, Mc: int) -> tuple[int, int]:

@@ -203,3 +203,205 @@ from the number: either a few rational slots per lane, or R3 stays on the CPU an
 4. Board ≡ C copy (hash or moments mode, net_check.py), on all three images; lane count and timing
    reported per image.
 5. Old mode: every existing stage-2 and stage-3 check still passes, bit-exact.
+
+## 8. Timeline observables
+
+Each GRID or FINAL record contains one trajectory's joint counts. The ARM evaluates
+expressions such as `A * B` on that record before accumulating central moments.
+This preserves correlations and allows fractional and negative outputs. A PAUSE record
+only triggers actions. As in W5, the host supplies the requested point at zero using
+the state before events at zero.
+
+The compiler uses the pause evaluator's arithmetic, comparison, Boolean and piecewise
+operations. Constant parameters and fixed volumes fold into the code. Expressions that
+read time, varying volumes, event-modified parameters or random draws require another
+engine. The voxel ensemble protocol remains separate.
+
+The C mirror uses `LANE_A 5` for models with observables. The server uses op 10 mode 4.
+Both append the same word count and program after the actions. The first program word
+counts observables. Each expression begins with its operation count, followed by triples
+of opcode and the low and high words of a double. The server validates expression lengths,
+indices and stack depth before draining. Error 13 indicates invalid observable code and
+error 14 indicates a nonfinite value or moment. Jobs without observables keep their
+previous format.
+
+For each batch, allocate ten 32-bit words per output per time. Each row starts with
+`nsp` counts followed by the observable values in IR order. The record width and the
+FPGA image stay unchanged. Only the server and the C mirror need rebuilding for this step.
+
+To check the physical path, build the C mirror with `python -m ssafpga build-c` and
+the server with `vitis -s stage3/arm/mk_ssarun.py` in the configured Vitis environment.
+On an available board the following command loads the indicated image and checks all
+four timeline cases. It compares the ARM moments with the product of the first and
+last counts and a signed fractional expression recomputed from the C mirror's records.
+
+```powershell
+python stage3/net_tl_check.py --image stage3/build/img_9x16x16_net --program --observables
+```
+
+### Physical observable checks
+
+On 2026-12-20 the physical ZC706 ran the command above with each of the existing
+9×16×16, 7×24×16 and 5×32×16 direct-lane images. The Cortex-A9 ran a separate
+cross-build of `ssajob.elf` v5 from an isolated `SSA_ARM_WORK` directory.
+Each image passed the grid, stepped-rate, division and dose cases.
+
+| Image ID | Lanes | Trajectories per moments case | Largest normalized moment gap | Supervisor trajectories | Largest mean gap in SE |
+|---|---:|---:|---:|---:|---:|
+| `0x55A10910` | 9 | 2,376 | 1.8 × 10⁻¹³ | 36,864 | 1.048 |
+| `0x55A10718` | 7 | 1,848 | 1.5 × 10⁻¹³ | 28,672 | 1.216 |
+| `0x55A10520` | 5 | 1,320 | 4.2 × 10⁻¹³ | 20,480 | 1.655 |
+
+Copy mode compared the first two lanes of each image with `lane_c`. All 7,680
+records per image matched bit for bit, including 768 pauses. Moments mode used
+every lane with 200 refills per lane. The verifier replayed the reported trajectory
+counts per slot in C, computed each observable from the individual records and
+compared the mean and central sums M2 through M4 using the scales in
+`stage3/net_tl_check.py`. All event totals matched. The moment threshold was 10⁻⁹.
+
+The separate supervisor check requested only the signed expression and the
+product, in reversed order. At zero it checked the original eight A molecules.
+An event at zero then set A to 12. Parallel A → B channels have a combined
+rate of 0.75 per A, so A at each later time follows Binomial(12, exp(−0.75 t)).
+The check enumerated the 13 possible counts for the mean and standard error
+of each expression at 0.5, 1, 1.5 and 2. All eight means per image fell within
+the six-standard-error threshold. These tests used the existing RTL.
+After the checks, the original refined voxel image (`0x55A20410`) and job
+server v4 were restored and confirmed over 10G. The v5 test build did not
+replace the default server executable.
+
+## 9. Revision 3 direct lanes
+
+The W5b compiler supports one nonnegative affine source per lane and one
+count threshold. The reaction may add molecules and cannot consume them.
+It may coexist with ordinary mass action. For a rate a + bt on [0,T], the
+compiler assigns the smaller endpoint to a constant channel when positive.
+The other channel proposes at |b|T. Both channels have the original
+stoichiometry. The extra channel counts toward the 16, 24 or 32 reaction
+limit. Constant rates need only one channel.
+
+For a proposal on the ramp channel, selection uses the upper 48 bits of
+the second random word. Its lower 16 bits u determine the acceptance test.
+An increasing ramp accepts when `t_int << 17 >= (2u + 1) * T_int`; a
+decreasing ramp uses the complementary comparison. A rejected proposal
+advances time and the random stream without changing counts, firing totals
+or the trigger. The midpoint rule rounds the acceptance probability to the
+nearest multiple of 1/65,536. It is a finite-precision implementation of
+thinning. This probability resolution alone gives no bound on moment error.
+
+The trigger compares one integer count against a 17-bit cut, either below
+or at least. The compiler handles strict comparisons and fixed SBML unit
+conversions by finding the first change in the original monotone predicate.
+It applies the initial edge at zero according to `initialValue`, after the
+initial sample. Only a false-to-true transition across an accepted reaction
+pauses the slot. The record includes the new time, counts and event total.
+The ARM evaluates simultaneous species assignments against those counts.
+The grid and current window stay in place across resume. Thresholds exclude
+other events, division, changing assignment inputs and random draws. A model
+outside this subset remains eligible for the general engines as applicable.
+
+The host loads both options with `OP_SET_GRID`. Unused upper bits are zero.
+
+| Register | Bits | Meaning |
+|---|---|---|
+| `A_STG_GN` | 22, 21, 20–16 | Ramp enable, falling, reaction index |
+| `A_STG_WRAP` | 31, 30, 29–26, 25–9 | Trigger enable, below, species index, cut |
+| PAUSE index | 512 | Threshold action after window indices 0 through 511 |
+
+The C mirror uses `LANE_A 6` for these options. The host pads the ARM action
+offsets through entry 512 for a trigger. The image ID is `0x55A3LLMM`, with
+hexadecimal lane count LL and reaction capacity MM. The supervisor checks
+`image_id.txt` and the live UDP response. Revision 1 direct images are still
+usable for earlier cases, and revision 2 voxel lanes disable both options.
+The trigger and ramp bits never go to a legacy image through the supervisor.
+
+### Simulation and implementation checks
+
+On 2026-12-20, `tests/test_w5b_dynamics.py` ran 20,000 paths per engine
+and case at seed 73. At times 0, 0.5, 1, 1.5 and 2 the reference count is
+Poisson with mean at + bt²/2. Resetting at five replaces the count by its
+remainder modulo five. The comparison uses X and X² and their analytic
+standard errors. `rssa_cpu` runs `hybrid.c` with the fast set disabled.
+
+| Source | Largest lane gap (SE) | Largest RSSA gap (SE) | Largest lane–RSSA gap (combined SE) |
+|---|---:|---:|---:|
+| 2 + 3t | 1.749 | 1.166 | 1.728 |
+| 6 − 3t | 0.924 | 0.742 | 1.039 |
+| 2 + 3t, reset at five | 1.462 | 1.690 | 1.888 |
+
+Repeat the register-bus comparison in a Vivado shell for M = 16, 24 and 32.
+
+```powershell
+python stage2/sim_tl.py --size 16 16 case:edge case:threshold case:below case:rise case:fall --refill 4
+```
+
+For each M, five lanes each completed 68 trajectories. XSIM matched all
+3,616 C records, including 1,168 pauses and 9,653 accepted reactions. The
+edge case uses the last reaction, species 15, cut 65,537 and simultaneous
+assignments. A separate 16×16 run mixing thresholds, both ramps and the
+scheduled dose case matched 23,783 accepted reactions in 52,881 cycles.
+
+Vivado 2026.1 routed one configurable 16×16 `lane_a` out of context on
+xc7z045ffg900-2 at a 5 ns constraint. Setup slack was +0.254 ns and hold
+slack +0.057 ns. The lane used 21,087 LUTs, 17,076 registers, 21.5 block RAM
+tiles and 57 DSPs. Full-image routing also includes the lane wrappers, DMA,
+PS interfaces and 10G logic.
+
+### Full revision 3 builds
+
+Vivado 2026.1 produced the following routed 10G images at 200 MHz on
+2026-12-20. Each lane has 16 species and 64 slots. Both slack columns
+are in nanoseconds. These are whole-design resource counts.
+
+| Image ID | Lanes | Reactions per lane | Setup | Hold | LUTs | Block RAM tiles | DSPs |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `0x55A30810` | 8 | 16 | +0.075 | +0.029 | 182,523 | 312 | 456 |
+| `0x55A30618` | 6 | 24 | +0.063 | +0.024 | 181,966 | 278 | 438 |
+| `0x55A30520` | 5 | 32 | +0.067 | +0.051 | 185,782 | 265 | 445 |
+
+The nine-lane 16-reaction design needed 123 more slices than were
+available during detail placement. The seven-lane 24-reaction design
+needed 1,870 more. Both failed with Vivado Place 30-487. Reducing each
+array by one lane preserved the clock target. For workloads that can use
+the earlier images the supervisor still prefers the installed 9/7/5
+arrays. For revision 3 it reads the compatible geometry and uses it for
+stream allocation and throughput estimates.
+
+The [stage 3 commands](../stage3/README.md#direct-lane-ramps-count-thresholds-and-observables-w5b)
+build and check an image. Substitute each pair of lane count and reaction
+capacity above in the directory name and Tcl arguments. The local images
+are in `stage3/build/img_LxMx16_w5b_net`. The generated bitstreams and
+tool reports are ignored by Git.
+
+### Physical revision 3 checks
+
+On 2026-12-20 the ZC706 ran `stage3/net_tl_check.py --program --w5b --observables`
+with each of the three images and an isolated build of `ssajob.elf` v5.
+All 27 cases passed. See the [case results](../stage3/results_w5b.json)
+for per-case counts, timing and normalized differences.
+
+| Lanes × reactions | Paths per moments case | Largest normalized gap | Supervisor paths | Largest supervisor mean gap (SE) |
+|---|---:|---:|---:|---:|
+| 8 × 16 | 2,112 | 8.0 × 10⁻¹² | 32,768 | 1.405 |
+| 6 × 24 | 1,584 | 5.0 × 10⁻¹¹ | 24,576 | 0.704 |
+| 5 × 32 | 1,320 | 8.4 × 10⁻¹² | 20,480 | 0.948 |
+
+Copy mode compared two lanes per image against the C mirror. All 14,533
+records per image matched bit for bit, including 3,013 pauses. The nine
+cases covered the existing grid, windows, division and dose paths plus
+both ramp directions, both threshold directions and the high-bit case.
+Moments mode used all lanes with 200 refills per lane. Every event total
+matched the replay. The supervisor separately ran the 2 + 3t source with
+reset at five, placing the ramp on the last physical channel. It checked
+the means of X and X² at four positive times against Poisson modulo five,
+and the initial sample at zero.
+
+The first 5 × 32 high-bit run matched the raw records but missed the
+10⁻⁹ check for M3 with a normalized gap of 1.175 × 10⁻⁹. A product near
+2³² had little spread. The ARM now carries the rounding residual of each
+running mean into the next update. The checker translates each column by
+a nearby integer before computing the reference central sums and merging
+the board batches. The same check then measured 8.4 × 10⁻¹². The acceptance
+threshold stayed at 10⁻⁹. The original voxel image `0x55A20410` and v4
+server were restored and verified over 10G after testing. The v5 executable
+remains separate from the default workspace.

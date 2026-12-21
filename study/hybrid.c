@@ -25,6 +25,10 @@
  * & Priami 2015). At V = 2 (t = ln 2 / g) with HYBRID_DIVIDE=1 the cell divides: every count -> Binomial(n, 1/2)
  * and one daughter is followed (a lineage).
  *
+ * Model IR v3 (W3b): `ssair 2` adds real initial amounts and species/parameter rate rules.
+ * Only THETA 0 and MODE 0/1 are accepted. The solver in hybrid_ode.h integrates the total
+ * stochastic propensity as an additional state to locate the next firing.
+ *
  * Model IR v2 (docs/work_plan.md W3): MODEL.txt may also be in the `ssair 1` format of compiler/ir.py to_text:
  * compartments with constant, exponential or linear volume laws and division (binomial, or kept for replicated
  * species), mass action of any order with volume and parameter scales, rate laws as stack programs (rational,
@@ -67,6 +71,7 @@
  *   steps, fast propensity evaluations, Gaussian draws, exits, average number of fast reactions, partitions and
  *   bound rebuilds per trajectory. HYBRID_TRACE=1 prints the fast-set size at every partition to stderr.
  */
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -93,7 +98,11 @@ typedef struct {
 typedef struct { double size, rate, at, reset; int kind; } Comp;    /* kind 0 constant, 1 exponential, 2 linear */
 typedef struct { int kind; double t; Prog trig; int init, na, *at, *ai; Prog *av; int cont; } Ev;
 
-static int M, N, NC = 1, NP = 0, NE = 0, NO = 0, G = 1, K, *x0, *dep_off, *dep, *scomp, *part, MAXOPS = 1;
+typedef struct { int param, i; Prog rhs; } RateRule;
+static int NR;
+static RateRule *RULE;
+static double *x0;
+static int M, N, NC = 1, NP = 0, NE = 0, NO = 0, G = 1, K, *dep_off, *dep, *scomp, *part, MAXOPS = 1;
 static int NVARY = 0, TDEP = 0, WIN = 0, NTE = 0, NSE = 0, *TEV, *SEV, NEWFMT = 0, NCT = 0;
 static char *FREE;   /* species no reaction reads or changes: events may set real values */
 static Rx *R;
@@ -119,12 +128,24 @@ static int inum(FILE *f) { return (int)num(f); }
 
 static void read_prog(FILE *f, Prog *p) {
     p->n = inum(f);
+    if (NEWFMT == 2 && p->n <= 0) die("empty rate rule model program");
     p->o = malloc(sizeof(Op) * (p->n + 1));
+    int depth = 0;
     for (int k = 0; k < p->n; ++k) {
         int op = inum(f); double a = num(f);
         if (op < 0 || op >= NOPS) die("bad opcode");
-        p->o[k].op = op; p->o[k].v = a; p->o[k].i = (int)a;
+        if (NEWFMT == 2) {
+            if ((op != OP_C && (!(a >= 0) || a > INT_MAX || a != floor(a))) ||
+                (op == OP_N && a >= N) || (op == OP_V && a >= NC) || (op == OP_P && a >= NP) || op == OP_DRAW)
+                die("invalid read or random draw in ssair 2 program");
+            double nargs = op <= OP_T ? 0 : op == OP_PW ? 2 * a + 1 : (op == OP_AND || op == OP_OR) ? a :
+                           (op >= OP_NEG && op <= OP_NOT) ? 1 : 2;
+            if (depth < nargs) die("stack underflow in ssair 2 program");
+            depth += 1 - (int)nargs;
+        }
+        p->o[k].op = op; p->o[k].v = a; p->o[k].i = op == OP_C ? 0 : (int)a;
     }
+    if (NEWFMT == 2 && depth != 1) die("invalid stack size in ssair 2 program");
     if (p->n > MAXOPS) MAXOPS = p->n;
 }
 
@@ -164,8 +185,8 @@ static void finish(void) {   /* dependency lists: species -> reactions whose pro
 
 static void load_old(FILE *f) {
     if (fscanf(f, "%d %d", &M, &N) != 2) die("bad header");
-    x0 = malloc(sizeof(int) * N);
-    for (int i = 0; i < N; ++i) if (fscanf(f, "%d", &x0[i]) != 1) die("bad x0");
+    x0 = malloc(sizeof(double) * N);
+    for (int i = 0; i < N; ++i) { int v; if (fscanf(f, "%d", &v) != 1) die("bad x0"); x0[i] = v; }
     R = calloc(M, sizeof(Rx));
     for (int j = 0; j < M; ++j) {
         Rx *r = &R[j];
@@ -186,21 +207,69 @@ static void load_old(FILE *f) {
     grid = malloc(sizeof(double));     /* set to T in main */
 }
 
+static void check_smooth(const Prog *p) {
+    for (int k = 0; k < p->n; ++k)
+        if (p->o[k].op > OP_TANH || !isfinite(p->o[k].v)) die("rate rules need smooth deterministic programs");
+}
+
+static void load_rules(FILE *f) {
+    char tag[16];
+    if (fscanf(f, "%15s", tag) != 1 || strcmp(tag, "rules")) die("missing ssair 2 rate rules");
+    NR = inum(f);
+    if (NR <= 0 || NR > N + NP) die("invalid number of rate rules");
+    RULE = calloc(NR, sizeof(RateRule));
+    char *driven = calloc(N + NP, 1);
+    for (int q = 0; q < NR; ++q) {
+        RateRule *r = &RULE[q];
+        r->param = inum(f); r->i = inum(f);
+        if ((r->param != 0 && r->param != 1) || r->i < 0 || r->i >= (r->param ? NP : N))
+            die("invalid rate rule target");
+        int key = (r->param ? N : 0) + r->i;
+        if (driven[key]) die("duplicate rate rule target");
+        driven[key] = 1;
+        read_prog(f, &r->rhs);
+        check_smooth(&r->rhs);
+    }
+    if (fscanf(f, "%15s", tag) == 1) die("unexpected data after rate rules");
+    for (int i = 0; i < N; ++i)
+        if (!isfinite(x0[i]) || x0[i] < 0 || (!driven[i] && x0[i] != floor(x0[i]))) die("invalid initial amount");
+    for (int i = 0; i < NP; ++i) if (!isfinite(P0[i])) die("invalid initial parameter");
+    for (int j = 0; j < M; ++j) {
+        Rx *r = &R[j];
+        for (int k = 0; k < r->nnet; ++k)
+            if (r->ns[k] < 0 || r->ns[k] >= N || (driven[r->ns[k]] && r->nd[k])) die("invalid jump target");
+        if (r->isprog) check_smooth(&r->pr);
+        else {
+            if (!isfinite(r->c) || r->c < 0) die("invalid mass-action coefficient");
+            for (int k = 0; k < r->nre; ++k)
+                if (r->rs[k] < 0 || r->rs[k] >= N || driven[r->rs[k]]) die("invalid integer reactant");
+            for (int k = 0; k < r->nsc; ++k)
+                if (r->si[k] < 0 || r->si[k] >= (r->sk[k] ? NP : NC)) die("invalid scale");
+        }
+    }
+    free(driven);
+}
+
 static void load_new(FILE *f) {
     char tag[16];
-    if (fscanf(f, "%15s", tag) != 1 || strcmp(tag, "1")) die("ssair version");
-    NEWFMT = 1;
+    if (fscanf(f, "%15s", tag) != 1 || (strcmp(tag, "1") && strcmp(tag, "2"))) die("ssair version");
+    NEWFMT = atoi(tag);
     N = inum(f); M = inum(f); NC = inum(f); NP = inum(f); NE = inum(f); NO = inum(f); G = inum(f);
-    if (G < 1 || NC < 1) die("bad ssair header");
-    x0 = malloc(sizeof(int) * N); scomp = malloc(sizeof(int) * N); part = malloc(sizeof(int) * N);
-    for (int i = 0; i < N; ++i) x0[i] = inum(f);
+    if (G < 1 || NC < (NEWFMT == 2 ? 0 : 1) || N < 0 || M < 0 || NP < 0 || NO < 0) die("bad ssair header");
+    if (NEWFMT == 2 && NE) die("rate rules with events are unsupported");
+    x0 = malloc(sizeof(double) * N); scomp = malloc(sizeof(int) * N); part = malloc(sizeof(int) * N);
+    for (int i = 0; i < N; ++i) x0[i] = NEWFMT == 2 ? num(f) : inum(f);
     for (int i = 0; i < N; ++i) scomp[i] = inum(f);
     for (int i = 0; i < N; ++i) part[i] = inum(f);
     grid = malloc(sizeof(double) * G);
     for (int g = 0; g < G; ++g) grid[g] = num(f);
+    if (NEWFMT == 2) for (int g = 0; g < G; ++g)
+        if (!isfinite(grid[g]) || grid[g] < 0 || (g && grid[g] < grid[g-1])) die("invalid rate rule output grid");
     CP = calloc(NC, sizeof(Comp));
     for (int c = 0; c < NC; ++c) {
         CP[c].size = num(f); CP[c].kind = inum(f); CP[c].rate = num(f); CP[c].at = num(f); CP[c].reset = num(f);
+        if (NEWFMT == 2 && (CP[c].kind || CP[c].at || !isfinite(CP[c].size) || CP[c].size <= 0))
+            die("rate rules require fixed positive volumes without division");
         if (CP[c].kind == 0) CP[c].at = 0;
         if (CP[c].at > 0 && CP[c].rate <= 0) die("division needs a growing compartment");
     }
@@ -244,6 +313,7 @@ static void load_new(FILE *f) {
     for (int a = 1; a < NTE; ++a) for (int b = a; b > 0 && EV[TEV[b]].t < EV[TEV[b - 1]].t; --b) { int q = TEV[b]; TEV[b] = TEV[b - 1]; TEV[b - 1] = q; }
     OB = malloc(sizeof(Prog) * (NO + 1));
     for (int o = 0; o < NO; ++o) read_prog(f, &OB[o]);
+    if (NEWFMT == 2) { load_rules(f); return; }
     ISHOP = calloc(M + 1, sizeof(int));
     char key[16];
     if (fscanf(f, "%15s", key) == 1 && !strcmp(key, "hops")) {
@@ -574,7 +644,7 @@ static inline int tree_pick(const Tree *T, double r) {
 typedef struct { long long slow_events, cand, steps, fast_evals, gauss, exits, parts, nfast_sum, negclamp, rebuilds, divisions, windows, events, hops, draws, normal; } Cnt;
 
 typedef struct {   /* per-thread work arrays */
-    double *x, *lo, *hi, *alo, *d, *a;
+    double *x, *lo, *hi, *alo, *d, *a, *ode;
     char *fast, *cont, *nfast, *ncont, *rb;
     int *flist, nf, *clist, nc;
     double *V, *vlo, *vhi, *tb, *tdiv, *P, tlo, thi;   /* volumes now and over the window; cell-cycle starts; parameters */
@@ -586,6 +656,7 @@ typedef struct {   /* per-thread work arrays */
 } Work;
 
 static void work_init(Work *w) {
+    if (NR) w->ode = malloc(sizeof(double) * 10 * (NR + 1));
     w->x = malloc(sizeof(double) * N); w->lo = malloc(sizeof(double) * N); w->hi = malloc(sizeof(double) * N);
     w->d = malloc(sizeof(double) * N);
     w->alo = malloc(sizeof(double) * M); w->a = malloc(sizeof(double) * M);
@@ -841,6 +912,8 @@ static void record(Work *w, int gi, double t) {
     double *r = w->rec + (size_t)gi * K;
     for (int i = 0; i < N; ++i) r[i] = w->x[i];
     if (NO) { set_vol(w, t); for (int o = 0; o < NO; ++o) r[N + o] = peval(&OB[o], w->x, w->V, w->P, t, w->sl); }
+    if (NR) for (int o = N; o < K; ++o)
+        if (!isfinite(r[o])) die("non-finite observable during rate rule integration");
 }
 
 /* the end of the bound window that starts at t, at most `hard` (the next grid time, time event or T) */
@@ -1167,7 +1240,10 @@ static void run_traj_tau(double T, Rng *g, Work *w, Cnt *c) {
     while (gi < G) record(w, gi++, T);
 }
 
+#include "hybrid_ode.h"
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--rate-rules")) { puts("ssair 2"); return 0; }
     if (argc < 9) die("usage: hybrid MODEL.txt T NTRAJ SEED THETA FMIN NPART MODE [DELTA] [EPSC] [STAB] [THREADS] [SPLIT_LEVELS]");
     TRACE = getenv("HYBRID_TRACE") != NULL;
     if (getenv("HYBRID_GROWTH")) GROW = atof(getenv("HYBRID_GROWTH"));
@@ -1179,6 +1255,8 @@ int main(int argc, char **argv) {
     if (!NEWFMT) grid[0] = T;
     else if (fabs(grid[G - 1] - T) > 1e-9 * fmax(1, T)) die("the output grid must end at T");
     THETA = atof(argv[5]); FMIN = atof(argv[6]); NPART = atoi(argv[7]); MODE = atoi(argv[8]);
+    if (NR && (THETA != 0 || (MODE != 0 && MODE != 1))) die("rate rules require THETA 0 and MODE 0 or 1");
+    if (NR) T = grid[G - 1];
     if (argc > 9) DELTA = atof(argv[9]);
     if (argc > 10) EPSC = atof(argv[10]);
     if (argc > 11) STAB = atof(argv[11]);
@@ -1213,7 +1291,9 @@ int main(int argc, char **argv) {
         #pragma omp for schedule(dynamic, 1)
         for (int k = 0; k < NT; ++k) {
             Rng g; seed_rng(&g, seed * 1000003ull + (uint64_t)k);
-            if (MODE == 2) run_traj_tau(T, &g, &w, &c); else run_traj(T, &g, &w, &c);
+            if (NR) run_traj_ode(T, &g, &w, &c);
+            else if (MODE == 2) run_traj_tau(T, &g, &w, &c);
+            else run_traj(T, &g, &w, &c);
             const double *last = w.rec + (size_t)(G - 1) * K;
             for (int i = 0; i < N; ++i) { ls[i] += last[i]; lq[i] += last[i] * last[i]; }
             for (int i = 0; i < GK; ++i) mom_add(&lm[(size_t)(k % MB) * GK + i], w.rec[i]);
@@ -1232,21 +1312,35 @@ int main(int argc, char **argv) {
 #ifdef _OPENMP
     wall = omp_get_wtime() - w0;
 #endif
+    /* Continuous amounts can be many orders of magnitude apart. Use the same
+       stable moments as the supervisor for the standalone ssair 2 summary. */
+    Mom *last_mom = NULL;
+    if (NR) {
+        last_mom = mom_new(N);
+        for (int b = 0; b < MB; ++b)
+            mom_merge_all(last_mom, mom + (size_t)b * GK + (size_t)(G - 1) * K, N);
+    }
     printf("{\"M\":%d,\"N\":%d,\"T\":%g,\"trajectories\":%d,\"theta\":%g,\"fmin\":%g,\"npart\":%d,\"mode\":\"%s\",\"delta\":%g,\"epsc\":%g,\"stab\":%g,\"wall_s\":%.3f,"
            "\"slow_events_per_traj\":%.6g,\"candidates_per_traj\":%.6g,\"steps_per_traj\":%.6g,\"fast_evals_per_traj\":%.6g,\"gauss_per_traj\":%.6g,"
            "\"exits_per_traj\":%.6g,\"avg_fast_reactions\":%.4g,\"negative_clamps\":%lld,\"partitions_per_traj\":%.4g,\"bound_rebuilds_per_traj\":%.6g,\"growth\":%g,\"divide\":%d,\"divisions_per_traj\":%.4g,\"windows_per_traj\":%.6g,"
            "\"model_events_per_traj\":%.6g,\"hops_per_traj\":%.6g,\"binomial_draws_per_traj\":%.6g,\"normal_approx_draws\":%lld,\"leaps\":%lld,\"ssa_steps\":%lld,\"retries\":%lld,\"grid\":%d,\"values\":%d,\"mean\":[",
-           M, N, T, NT, THETA, FMIN, NPART, MODE == 3 ? "split" : MODE == 2 ? "tau" : MODE ? "cle" : "ode", DELTA, EPSC, STAB, wall, (double)tot.slow_events / NT, (double)tot.cand / NT,
+           M, N, T, NT, THETA, FMIN, NPART, NR ? "rate_rules" : MODE == 3 ? "split" : MODE == 2 ? "tau" : MODE ? "cle" : "ode", DELTA, EPSC, STAB, wall, (double)tot.slow_events / NT, (double)tot.cand / NT,
            (double)tot.steps / NT, (double)tot.fast_evals / NT, (double)tot.gauss / NT, (double)tot.exits / NT,
            tot.parts ? (double)tot.nfast_sum / tot.parts : 0, tot.negclamp, (double)tot.parts / NT, (double)tot.rebuilds / NT,
            GROW, DIVIDE, (double)tot.divisions / NT, (double)tot.windows / NT, (double)tot.events / NT,
            (double)tot.hops / NT, (double)tot.draws / NT, tot.normal,
            MODE == 2 ? tot.steps : 0LL, MODE == 2 ? tot.slow_events : 0LL, MODE == 2 ? tot.negclamp : 0LL, G, K);
-    for (int i = 0; i < N; ++i) printf("%s%.8g", i ? "," : "", sum[i] / NT);
+    for (int i = 0; i < N; ++i)
+        printf(NR ? "%s%.17g" : "%s%.8g", i ? "," : "", NR ? last_mom[i].mean : sum[i] / NT);
     printf("],\"var\":[");
-    for (int i = 0; i < N; ++i) { double m = sum[i] / NT; printf("%s%.8g", i ? "," : "", sq[i] / NT - m * m); }
+    for (int i = 0; i < N; ++i) {
+        double m = sum[i] / NT;
+        printf(NR ? "%s%.17g" : "%s%.8g", i ? "," : "", NR ? last_mom[i].M2 / NT : sq[i] / NT - m * m);
+    }
+    free(last_mom);
     printf("]");
     if (MODE == 3) printf(",\"split_levels\":%d", SPLIT_LEVELS);
+    if (NR) printf(",\"ode_rtol\":%.17g,\"ode_atol\":%.17g,\"ode_events\":%lld", ODE_RTOL, ODE_ATOL, tot.slow_events);
     if (mom_wanted()) mom_print_b(stdout, mom, GK, MB);
     printf("}\n");
     return 0;

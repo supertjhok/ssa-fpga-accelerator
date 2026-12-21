@@ -1,4 +1,4 @@
-"""Timeline mode (docs/board_tier1.md): the C copy (stage1/c/lane_a.c, LANE_A 4) must reproduce the
+"""Timeline mode (docs/board_tier1.md): the C copy (stage1/c/lane_a.c, LANE_A 4–6) must reproduce the
 Python specification (ssa_model.lane_a.simulate_tl) record for record: kind, index, time,
 statistics, absorbed flag and counts, over several trajectories back to back on each stream (a
 refilled slot), including the ARM's actions at pauses (ssa_model.arm_w5, include/ssa_w5.h)."""
@@ -103,10 +103,45 @@ def case_dose():
 CASES = {"grid": case_grid, "windows": case_windows, "division": case_division, "dose": case_dose}
 
 
+def case_ramp(falling=False):
+    m = CompiledModel.from_net_file(TESTS / "birth_death.net")
+    T = 4.
+    tl = Timeline.single(m, _fix(.5, T), _fix(.5, T), 7)
+    tl.ramp = (0, falling)
+    return m, T, tl
+
+
+def case_trigger(below=False):
+    m, T, tl = case_ramp(below)
+    if below:
+        m.x0[0] = 6
+        tl.C[0], tl.ce[0] = _scaled(m, [.5, 18.])
+    tl.trigger = (0, 5, below)
+    tl.actions[512] = [Assign([0], [[(OP["const"], 9. if below else 1.)]])]
+    return m, T, tl
+
+
+def case_edge(M=16):
+    """Highest indices and high bit of the threshold, with simultaneous assignments."""
+    T = 2.
+    m = CompiledModel("edge", [f"X{i}" for i in range(16)], [0]*15 + [65534],
+                      [0]*(M-1) + [65536], [0]*(M-1) + [-12], [()]*M,
+                      [[] for _ in range(M-1)] + [[(15, 1)]], [0.]*M)
+    tl = Timeline.single(m, _fix(.5, T), _fix(.5, T), 3)
+    tl.ramp = (M-1, False)
+    tl.trigger = (15, 65537, False)
+    tl.actions[512] = [Assign([15, 0], [[(OP["const"], 65534.)], [(OP["count"], 15)]])]
+    return m, T, tl
+
+
+W5B_CASES = {"rise": case_ramp, "fall": lambda: case_ramp(True), "edge": case_edge,
+             "threshold": case_trigger, "below": lambda: case_trigger(True)}
+
+
 @pytest.mark.skipif(not EXE.exists(), reason="build stage1/c/lane_a.exe first")
-@pytest.mark.parametrize("name", list(CASES))
+@pytest.mark.parametrize("name", [*CASES, *W5B_CASES])
 def test_tl_c_matches_python(tmp_path, name):
-    m, T, tl = CASES[name]()
+    m, T, tl = (CASES | W5B_CASES)[name]()
     cfg = LaneConfig(count_bits=17)
     f = tmp_path / "model.txt"
     f.write_text(export_text_tl(m, cfg, tl, T))
@@ -126,5 +161,7 @@ def test_tl_c_matches_python(tmp_path, name):
         assert a == b
     kinds = {r[1] for r in want}
     assert 1 in kinds and 0 in kinds                     # grid and final records
-    if name in ("division", "dose"):
+    if name in ("division", "dose", "threshold", "below", "edge"):
         assert 2 in kinds                                # pauses happened
+    if name == "edge":
+        assert any(row[11] == 65537 for row in got)       # pre-assignment value

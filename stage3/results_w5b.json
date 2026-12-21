@@ -1,0 +1,563 @@
+{
+  "date": "2026-12-20",
+  "board": "ZC706",
+  "server": 5,
+  "clock_mhz": 200,
+  "check": "stage3/net_tl_check.py --program --w5b --observables",
+  "refills_per_lane": 200,
+  "batches": 16,
+  "copy_lanes": 2,
+  "moment_limit": 1e-9,
+  "supervisor_limit_se": 6,
+  "images": [
+    {
+      "image_id": "0x55a30810",
+      "lanes": 8,
+      "M": 16,
+      "N": 16,
+      "cases": {
+        "grid": {
+          "copy_records": 1280,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 2112,
+          "times": 10,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 21120,
+          "events": 144975,
+          "max_normalized_gap": {
+            "mean": 1.3e-16,
+            "M2": 3.4e-14,
+            "M3": 7.5e-14,
+            "M4": 1.5e-14
+          },
+          "drain_s": 0.025,
+          "wall_s": 0.035
+        },
+        "windows": {
+          "copy_records": 2048,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 2112,
+          "times": 16,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 33792,
+          "events": 303731,
+          "max_normalized_gap": {
+            "mean": 1.6e-16,
+            "M2": 6e-15,
+            "M3": 1.7e-14,
+            "M4": 1.6e-14
+          },
+          "drain_s": 0.04,
+          "wall_s": 0.067
+        },
+        "division": {
+          "copy_records": 2688,
+          "copy_pauses": 512,
+          "bit_exact": true,
+          "trajectories": 2112,
+          "times": 17,
+          "outputs": 4,
+          "pauses": 8448,
+          "records": 44352,
+          "events": 1111514,
+          "max_normalized_gap": {
+            "mean": 2.1e-16,
+            "M2": 3.1e-14,
+            "M3": 1.9e-14,
+            "M4": 2.3e-14
+          },
+          "drain_s": 0.053,
+          "wall_s": 0.069
+        },
+        "dose": {
+          "copy_records": 1664,
+          "copy_pauses": 256,
+          "bit_exact": true,
+          "trajectories": 2112,
+          "times": 11,
+          "outputs": 4,
+          "pauses": 4224,
+          "records": 27456,
+          "events": 470391,
+          "max_normalized_gap": {
+            "mean": 1.3e-16,
+            "M2": 4.4e-14,
+            "M3": 3.8e-14,
+            "M4": 2.7e-14
+          },
+          "drain_s": 0.034,
+          "wall_s": 0.045
+        },
+        "rise": {
+          "copy_records": 1024,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 2112,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 16896,
+          "events": 47742,
+          "max_normalized_gap": {
+            "mean": 0,
+            "M2": 2.8e-14,
+            "M3": 2.5e-14,
+            "M4": 1.4e-14
+          },
+          "drain_s": 0.019,
+          "wall_s": 0.029
+        },
+        "fall": {
+          "copy_records": 1024,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 2112,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 16896,
+          "events": 51411,
+          "max_normalized_gap": {
+            "mean": 0,
+            "M2": 8.1e-15,
+            "M3": 1e-14,
+            "M4": 2.2e-14
+          },
+          "drain_s": 0.019,
+          "wall_s": 0.036
+        },
+        "edge": {
+          "copy_records": 1153,
+          "copy_pauses": 641,
+          "bit_exact": true,
+          "trajectories": 2112,
+          "times": 4,
+          "outputs": 18,
+          "pauses": 10530,
+          "records": 18978,
+          "events": 33750,
+          "max_normalized_gap": {
+            "mean": 1.5e-16,
+            "M2": 3.2e-13,
+            "M3": 8e-12,
+            "M4": 6.2e-13
+          },
+          "drain_s": 0.054,
+          "wall_s": 0.067
+        },
+        "threshold": {
+          "copy_records": 1567,
+          "copy_pauses": 543,
+          "bit_exact": true,
+          "trajectories": 2112,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 8919,
+          "records": 25815,
+          "events": 44115,
+          "max_normalized_gap": {
+            "mean": 1.1e-16,
+            "M2": 1.5e-14,
+            "M3": 2.5e-14,
+            "M4": 3.2e-14
+          },
+          "drain_s": 0.03,
+          "wall_s": 0.04
+        },
+        "below": {
+          "copy_records": 2085,
+          "copy_pauses": 1061,
+          "bit_exact": true,
+          "trajectories": 2112,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 16910,
+          "records": 33806,
+          "events": 125249,
+          "max_normalized_gap": {
+            "mean": 1.3e-16,
+            "M2": 2.7e-14,
+            "M3": 4.3e-14,
+            "M4": 1.7e-14
+          },
+          "drain_s": 0.04,
+          "wall_s": 0.05
+        }
+      },
+      "supervisor": {
+        "trajectories": 32768,
+        "max_mean_gap_se": 1.405
+      }
+    },
+    {
+      "image_id": "0x55a30618",
+      "lanes": 6,
+      "M": 24,
+      "N": 16,
+      "cases": {
+        "grid": {
+          "copy_records": 1280,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 1584,
+          "times": 10,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 15840,
+          "events": 108673,
+          "max_normalized_gap": {
+            "mean": 1.3e-16,
+            "M2": 1.6e-14,
+            "M3": 7.2e-14,
+            "M4": 2.5e-14
+          },
+          "drain_s": 0.019,
+          "wall_s": 0.026
+        },
+        "windows": {
+          "copy_records": 2048,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 1584,
+          "times": 16,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 25344,
+          "events": 227595,
+          "max_normalized_gap": {
+            "mean": 1.5e-16,
+            "M2": 7e-15,
+            "M3": 1.4e-14,
+            "M4": 1.9e-14
+          },
+          "drain_s": 0.03,
+          "wall_s": 0.051
+        },
+        "division": {
+          "copy_records": 2688,
+          "copy_pauses": 512,
+          "bit_exact": true,
+          "trajectories": 1584,
+          "times": 17,
+          "outputs": 4,
+          "pauses": 6336,
+          "records": 33264,
+          "events": 832754,
+          "max_normalized_gap": {
+            "mean": 2.1e-16,
+            "M2": 1.6e-14,
+            "M3": 1.9e-14,
+            "M4": 8e-15
+          },
+          "drain_s": 0.04,
+          "wall_s": 0.05
+        },
+        "dose": {
+          "copy_records": 1664,
+          "copy_pauses": 256,
+          "bit_exact": true,
+          "trajectories": 1584,
+          "times": 11,
+          "outputs": 4,
+          "pauses": 3168,
+          "records": 20592,
+          "events": 352611,
+          "max_normalized_gap": {
+            "mean": 2e-16,
+            "M2": 2.6e-14,
+            "M3": 2.9e-14,
+            "M4": 2.9e-14
+          },
+          "drain_s": 0.025,
+          "wall_s": 0.048
+        },
+        "rise": {
+          "copy_records": 1024,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 1584,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 12672,
+          "events": 35871,
+          "max_normalized_gap": {
+            "mean": 1.7e-16,
+            "M2": 2e-14,
+            "M3": 2.4e-14,
+            "M4": 1.5e-14
+          },
+          "drain_s": 0.014,
+          "wall_s": 0.021
+        },
+        "fall": {
+          "copy_records": 1024,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 1584,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 12672,
+          "events": 38354,
+          "max_normalized_gap": {
+            "mean": 2.2e-16,
+            "M2": 7.4e-15,
+            "M3": 1.4e-14,
+            "M4": 4.5e-15
+          },
+          "drain_s": 0.014,
+          "wall_s": 0.022
+        },
+        "edge": {
+          "copy_records": 1153,
+          "copy_pauses": 641,
+          "bit_exact": true,
+          "trajectories": 1584,
+          "times": 4,
+          "outputs": 18,
+          "pauses": 7960,
+          "records": 14296,
+          "events": 25480,
+          "max_normalized_gap": {
+            "mean": 0,
+            "M2": 2e-13,
+            "M3": 5e-11,
+            "M4": 3.8e-13
+          },
+          "drain_s": 0.041,
+          "wall_s": 0.05
+        },
+        "threshold": {
+          "copy_records": 1567,
+          "copy_pauses": 543,
+          "bit_exact": true,
+          "trajectories": 1584,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 6677,
+          "records": 19349,
+          "events": 33094,
+          "max_normalized_gap": {
+            "mean": 1.9e-16,
+            "M2": 2.1e-14,
+            "M3": 1.3e-13,
+            "M4": 2.9e-14
+          },
+          "drain_s": 0.023,
+          "wall_s": 0.03
+        },
+        "below": {
+          "copy_records": 2085,
+          "copy_pauses": 1061,
+          "bit_exact": true,
+          "trajectories": 1584,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 12640,
+          "records": 25312,
+          "events": 93767,
+          "max_normalized_gap": {
+            "mean": 0,
+            "M2": 2.3e-14,
+            "M3": 2.3e-14,
+            "M4": 1.9e-14
+          },
+          "drain_s": 0.03,
+          "wall_s": 0.036
+        }
+      },
+      "supervisor": {
+        "trajectories": 24576,
+        "max_mean_gap_se": 0.704
+      }
+    },
+    {
+      "image_id": "0x55a30520",
+      "lanes": 5,
+      "M": 32,
+      "N": 16,
+      "cases": {
+        "grid": {
+          "copy_records": 1280,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 1320,
+          "times": 10,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 13200,
+          "events": 90691,
+          "max_normalized_gap": {
+            "mean": 1.5e-16,
+            "M2": 1.6e-14,
+            "M3": 4e-13,
+            "M4": 1.3e-14
+          },
+          "drain_s": 0.016,
+          "wall_s": 0.025
+        },
+        "windows": {
+          "copy_records": 2048,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 1320,
+          "times": 16,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 21120,
+          "events": 189510,
+          "max_normalized_gap": {
+            "mean": 1.7e-16,
+            "M2": 2.2e-14,
+            "M3": 1e-14,
+            "M4": 5.6e-15
+          },
+          "drain_s": 0.025,
+          "wall_s": 0.047
+        },
+        "division": {
+          "copy_records": 2688,
+          "copy_pauses": 512,
+          "bit_exact": true,
+          "trajectories": 1320,
+          "times": 17,
+          "outputs": 4,
+          "pauses": 5280,
+          "records": 27720,
+          "events": 693587,
+          "max_normalized_gap": {
+            "mean": 1.8e-16,
+            "M2": 1.7e-14,
+            "M3": 2.2e-14,
+            "M4": 9.9e-15
+          },
+          "drain_s": 0.033,
+          "wall_s": 0.044
+        },
+        "dose": {
+          "copy_records": 1664,
+          "copy_pauses": 256,
+          "bit_exact": true,
+          "trajectories": 1320,
+          "times": 11,
+          "outputs": 4,
+          "pauses": 2640,
+          "records": 17160,
+          "events": 293546,
+          "max_normalized_gap": {
+            "mean": 1.7e-16,
+            "M2": 2.2e-14,
+            "M3": 2.4e-14,
+            "M4": 1.9e-14
+          },
+          "drain_s": 0.021,
+          "wall_s": 0.031
+        },
+        "rise": {
+          "copy_records": 1024,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 1320,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 10560,
+          "events": 29844,
+          "max_normalized_gap": {
+            "mean": 5.6e-17,
+            "M2": 1.5e-14,
+            "M3": 1.6e-14,
+            "M4": 1.4e-14
+          },
+          "drain_s": 0.012,
+          "wall_s": 0.019
+        },
+        "fall": {
+          "copy_records": 1024,
+          "copy_pauses": 0,
+          "bit_exact": true,
+          "trajectories": 1320,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 0,
+          "records": 10560,
+          "events": 32022,
+          "max_normalized_gap": {
+            "mean": 0,
+            "M2": 4.7e-15,
+            "M3": 1.4e-14,
+            "M4": 1.1e-14
+          },
+          "drain_s": 0.012,
+          "wall_s": 0.019
+        },
+        "edge": {
+          "copy_records": 1153,
+          "copy_pauses": 641,
+          "bit_exact": true,
+          "trajectories": 1320,
+          "times": 4,
+          "outputs": 18,
+          "pauses": 6637,
+          "records": 11917,
+          "events": 21244,
+          "max_normalized_gap": {
+            "mean": 0,
+            "M2": 4.5e-13,
+            "M3": 8.4e-12,
+            "M4": 8.9e-13
+          },
+          "drain_s": 0.034,
+          "wall_s": 0.046
+        },
+        "threshold": {
+          "copy_records": 1567,
+          "copy_pauses": 543,
+          "bit_exact": true,
+          "trajectories": 1320,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 5548,
+          "records": 16108,
+          "events": 27590,
+          "max_normalized_gap": {
+            "mean": 5.6e-17,
+            "M2": 1.6e-14,
+            "M3": 1.9e-13,
+            "M4": 1.4e-14
+          },
+          "drain_s": 0.019,
+          "wall_s": 0.295
+        },
+        "below": {
+          "copy_records": 2085,
+          "copy_pauses": 1061,
+          "bit_exact": true,
+          "trajectories": 1320,
+          "times": 8,
+          "outputs": 4,
+          "pauses": 10534,
+          "records": 21094,
+          "events": 78122,
+          "max_normalized_gap": {
+            "mean": 1.3e-16,
+            "M2": 7.8e-15,
+            "M3": 2.3e-14,
+            "M4": 1.4e-14
+          },
+          "drain_s": 0.025,
+          "wall_s": 0.034
+        }
+      },
+      "supervisor": {
+        "trajectories": 20480,
+        "max_mean_gap_se": 0.948
+      }
+    }
+  ]
+}

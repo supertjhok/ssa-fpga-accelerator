@@ -81,6 +81,8 @@ module lane_a
     input  wire  [63:0]      cfg_dg,           // grid step
     input  wire  [15:0]      cfg_gn,           // grid times (0: none)
     input  wire  [8:0]       cfg_wrap0,        // the window after one flagged wrap
+    input  wire  [22:0]      cfg_trigger,      // enable, below, species[3:0], cut[16:0]
+    input  wire  [6:0]       cfg_ramp,         // enable, falling, reaction[4:0]
     input  wire              ct_we,            // window constants (only while the pipeline is empty):
     input  wire  [8:0]       ct_wa,            //   reaction ct_j of window ct_wa <- {ce, C}; in CONFIG
     input  wire  [7:0]       ct_j,             //   lanes these replace cfg_c and cfg_ce
@@ -636,6 +638,17 @@ module lane_a
     end
     logic [7:0] mu_d;
     dly #(.W(8), .N(T_SUM - T_MU)) d_mu (.clk(clk), .d(mu), .q(mu_d));
+    // W5b linear thinning. Selection consumes r2[63:16]. Compare candidate
+    // time with a uniform midpoint in (0,T), using the other 16 bits.
+    wire signed [82:0] ramp_product;
+    wire [80:0] ramp_cut;
+    mulp #(.A(65), .B(18), .STAGES(LMS)) u_ramp (
+        .clk(clk), .a($signed({1'b0, cfg_tint})), .b($signed({1'b0, r2_d[15:0], 1'b1})), .p(ramp_product));
+    dly #(.W(81), .N(T_SUM - T_SP)) d_ramp (.clk(clk), .d(ramp_product[80:0]), .q(ramp_cut));
+    logic null_wb;
+    always_ff @(posedge clk)
+        null_wb <= tl_mode && cfg_ramp[6] && mu_d == {3'b0, cfg_ramp[4:0]}
+                   && (({tsum, 17'b0} < ramp_cut) ^ cfg_ramp[5]);
     // stoichiometry of the selected reaction, valid at T_SUM: a constant table, or (CONFIG) a
     // loaded table read two cycles earlier
     logic signed [7:0] dlt [N];
@@ -658,6 +671,13 @@ module lane_a
     logic brk, stall_b;
     logic [63:0] t_new, stop_b;
     logic [N*CB-1:0] x_new;
+    // A false-to-true crossing is tested on the two sides of a committed
+    // reaction. A RESUME that remains above threshold cannot fire again.
+    wire [CB-1:0] trig_before = x_fin[cfg_trigger[20:17]*CB +: CB];
+    wire [CB-1:0] trig_after  = x_new[cfg_trigger[20:17]*CB +: CB];
+    wire trigger_edge = cfg_trigger[22] &&
+        (((trig_before < cfg_trigger[16:0]) ^ cfg_trigger[21]) &&
+         ((trig_after >= cfg_trigger[16:0]) ^ cfg_trigger[21]));
     logic [7:0] negc, ovfc;
     logic [127:0] rng_new;
     always_ff @(posedge clk) begin
@@ -743,10 +763,12 @@ module lane_a
                 tr0 = tr0 + 32'(tc_wb);
                 gx = gx + 32'(gap_wb);
                 if (!brk) begin
-                    ev = ev + 1;
                     stl = stl + 32'(stall_b);
-                    ng = ng + 16'(negc);
-                    ov = ov + 16'(ovfc);
+                    if (!null_wb) begin
+                        ev = ev + 1;
+                        ng = ng + 16'(negc);
+                        ov = ov + 16'(ovfc);
+                    end
                 end
             end
             st_fin = {gx, ov, ng, tr0, stl, ev};
@@ -782,7 +804,17 @@ module lane_a
                     s_we <= 1'b1; s_wa <= slot_wb; s_wd <= st_fin;
                 end
             end else if (!fin) begin                         // timeline mode: an event
-                x_mem[slot_wb] <= x_new;
+                if (!null_wb) begin
+                    x_mem[slot_wb] <= x_new;
+                    if (trigger_edge) begin
+                        // 512 is outside the nine-bit window table. The
+                        // window, grid clock and next stop remain unchanged.
+                        rec_valid <= 1'b1; rec_kind <= 2'd2; rec_k <= 16'd512;
+                        rec_slot <= slot_wb; rec_absorbed <= 1'b0;
+                        rec_x <= x_new; rec_t <= t_new; rec_stats <= st_fin;
+                        paused[slot_wb] <= 1'b1;
+                    end
+                end
                 t_we <= 1'b1; t_wa <= slot_wb; t_wd <= t_new;
                 rng_mem[slot_wb] <= rng_new;
                 s_we <= 1'b1; s_wa <= slot_wb; s_wd <= st_fin;

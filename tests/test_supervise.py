@@ -245,3 +245,9 @@ def test_a_power_from_a_mixed_run_is_learned_but_yields_to_one_measured_alone(tm
     assert S._learned("k")["hybrid_cpu"]["busy_W"] == 125.0          # mixed run: better than the default
     log.write_text(log.read_text() + rec(100.0, False) + "\n" + rec(130.0, True) + "\n")
     assert S._learned("k")["hybrid_cpu"]["busy_W"] == 100.0          # the device alone wins
+    # A noisy idle baseline must not poison the logarithmic energy score.
+    log.write_text(log.read_text() + rec(-2.49, False) + "\n")
+    assert S._learned("k")["hybrid_cpu"]["busy_W"] == 100.0
+    log.write_text(rec(-2.49, False) + "\n")
+    learned = S._learned("k")["hybrid_cpu"]
+    assert "busy_W" not in learned and learned["rate"]["traj_per_s"] == 50.0

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SBML -> model IR v2 (compiler/ir.py; docs/work_plan.md W1).
+"""SBML -> model IR (compiler/ir.py; docs/work_plan.md W1, W3b).
 
 Same semantics as sbml_import.py (a law is a rate in substance units, species stand for amounts or
 concentrations, the propensity is the law at the molecule counts times F molecules per substance
@@ -14,9 +14,11 @@ unit), extended to what sbml_import.py could only classify:
 - rational laws (Michaelis-Menten, Hill), explicit time dependence and general expressions become
   stack programs;
 - time-triggered and state-triggered events, with their assignments converted to molecule counts;
-- assignment rules on species become observables.
+- assignment rules on species become observables;
+- rate rules on species or parameters become continuous derivatives, with constant-rate
+  parameters kept on the existing clock path.
 
-Whatever no engine can run yet (rate rules on species, algebraic rules, delays, non-integer or
+Whatever no engine can run yet (algebraic rules, delays, non-integer or
 variable stoichiometry) is listed in ModelIR.unsupported with the reason, never dropped silently.
 
 Usage: python compiler/sbml_ir.py MODEL.xml [--substance-units item|mole|declared]
@@ -36,7 +38,7 @@ import sympy as sp
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ir import (Assignment, Compartment, Division, Event, MassAction, ModelIR, Observable, Program,  # noqa: E402
-                Reaction, Unsupported, VolumeLaw, compile_expr)
+                RateRule, Reaction, Unsupported, VolumeLaw, compile_expr)
 from sbml_import import CONVENTIONS, T, _stirling2, _substance_factor, ast_to_sympy  # noqa: E402
 
 
@@ -120,10 +122,14 @@ def import_ir(path: str | Path, substance_units: str = "declared", convention: s
     F = _substance_factor(doc, substance_units, warnings)
     Ff = sp.Float(F, 17)
 
-    rule_of = {r.getVariable(): r for r in m.getListOfRules() if r.getVariable()}
+    rule_of = {}
     for r in m.getListOfRules():
         if r.isAlgebraic():
             unsupported.append(Unsupported("algebraic rule", "a DAE; no engine solves algebraic constraints"))
+        elif r.getVariable():
+            if r.getVariable() in rule_of:
+                unsupported.append(Unsupported(f"rule for {r.getVariable()}", "multiple rules for one target"))
+            rule_of[r.getVariable()] = r
     ev_targets = {a.getVariable() for e in m.getListOfEvents() for a in e.getListOfEventAssignments()}
 
     # compartments: varying ones get a volume symbol
@@ -156,27 +162,30 @@ def import_ir(path: str | Path, substance_units: str = "declared", convention: s
         else:
             names[pid] = sp.Float(val, 17)
     # clocks: a parameter whose rate rule is a constant r is p = q + r t, q changed only by events
-    # (p := e becomes q := e - r t); any other rate rule on a parameter is an ODE no engine runs
+    # (p := e becomes q := e - r t). Never fold an assignment rule's initial value as a constant.
     clock: dict[str, sp.Expr] = {}
+    clock_names = {k: v for k, v in names.items() if k not in rule_of or not rule_of[k].isAssignment()}
     for pid in list(psym):
         r = rule_of.get(pid)
         if r is None or not r.isRate():
             continue
+        if m.getParameter(pid).getConstant() or not math.isfinite(params[pid]):
+            unsupported.append(Unsupported(f"rate rule for parameter {pid}", "needs a mutable, initialized parameter"))
         try:
-            rate = ast_to_sympy(r.getMath(), names)
+            rate = ast_to_sympy(r.getMath(), clock_names)
         except (KeyError, NotImplementedError):
             rate = None
         if rate is not None and rate.is_Number and rate.is_finite:
             clock[pid] = rate
             names[pid] = psym[pid] + rate * T
             warnings.append(f"parameter {pid}: rate rule d{pid}/dt = {rate} read as a clock")
-        else:
-            unsupported.append(Unsupported(f"rate rule for parameter {pid}", "ODE-defined parameter"))
     par_of = {s: pid for pid, s in psym.items()}
+    ode_targets = {var for var, r in rule_of.items() if r.isRate() and var not in clock and var not in comps}
 
     # species
     species, x0, scomp, index, count_sym, sinfo = [], [], [], {}, {}, {}
     observable_rules = []
+    continuous = set()
     for s in m.getListOfSpecies():
         sid, cid = s.getId(), s.getCompartment()
         V = names[cid]
@@ -189,25 +198,26 @@ def import_ir(path: str | Path, substance_units: str = "declared", convention: s
             amount = 0.0
             warnings.append(f"species {sid} has no initial value; using 0")
         count = amount * F
-        n0 = int(round(count))
+        r = rule_of.get(sid)
+        driven = sid in ode_targets
+        fixed = s.getConstant() or (s.getBoundaryCondition() and sid not in ev_targets and r is None)
+        n0 = count if driven or (ode_targets and fixed) else int(round(count))
         if abs(count - n0) > 1e-6 * max(1.0, abs(count)):
             warnings.append(f"species {sid}: initial {count:.6g} molecules, rounded to {n0}")
         only = s.getHasOnlySubstanceUnits()
         scale = 1 / Ff if only else 1 / (Ff * V)
         sinfo[sid] = (only, cid)
-        r = rule_of.get(sid)
         if r is not None and r.isAssignment():
             observable_rules.append((sid, r))
             continue
-        if r is not None and r.isRate():
-            unsupported.append(Unsupported(f"rate rule for species {sid}",
-                                           "an ODE-defined species (hybrid ODE part); held at its initial value"))
-        fixed = s.getConstant() or (s.getBoundaryCondition() and sid not in ev_targets and r is None) \
-            or (r is not None and r.isRate())
-        if fixed:
+        if driven:
+            continuous.add(sid)
+            if s.getConstant() or not (s.isSetInitialAmount() or s.isSetInitialConcentration()):
+                unsupported.append(Unsupported(f"rate rule for species {sid}", "needs a mutable, initialized species"))
+        elif fixed:
             names[sid] = sp.Float(n0, 17) * scale
             continue
-        sym = sp.Symbol(f"n_{sid}", nonnegative=True, integer=True)
+        sym = sp.Symbol(f"n_{sid}", nonnegative=True, integer=None if driven else True)
         index[sid] = len(species)
         count_sym[sym] = len(species)
         species.append(sid)
@@ -216,12 +226,15 @@ def import_ir(path: str | Path, substance_units: str = "declared", convention: s
         names[sid] = sym * scale
 
     # assignment rules on parameters (substituted), then on species (observables, substituted too)
-    for var, r in rule_of.items():
-        if r.isAssignment() and var in names and var not in index and var not in vsym and var not in sinfo:
-            try:
-                names[var] = ast_to_sympy(r.getMath(), names)
-            except (KeyError, NotImplementedError) as e:
-                unsupported.append(Unsupported(f"assignment rule for {var}", str(e)))
+    assigned = {var: r for var, r in rule_of.items() if r.isAssignment() and m.getParameter(var) is not None}
+    # A forward reference must never substitute a parameter's initial value for its live expression.
+    for var in assigned:
+        del names[var]
+    for var, r in assigned.items():
+        try:
+            names[var] = ast_to_sympy(r.getMath(), names)
+        except (KeyError, NotImplementedError) as e:
+            unsupported.append(Unsupported(f"assignment rule for {var}", str(e)))
     observables = []
     for sid, r in observable_rules:
         only, cid = sinfo[sid]
@@ -253,7 +266,32 @@ def import_ir(path: str | Path, substance_units: str = "declared", convention: s
             warnings.append(f"compartment {cid}: size {comps[cid].size:g} replaced by the rule's V(0) = {v0:g}")
             comps[cid].size = v0
 
+    # Simultaneous derivatives read the same state. At fixed V a rule in concentration units
+    # gives dN/dt = F V dC/dt. Changing volumes need a dilution term, so refuse that combination.
+    rate_rules: list[RateRule] = []
+    for var, r in rule_of.items():
+        if var not in ode_targets:
+            continue
+        if var in continuous:
+            only, cid = sinfo[var]
+            if not only and comps[cid].varies:
+                unsupported.append(Unsupported(f"rate rule for species {var}", "concentration in a varying volume"))
+            target, key, factor = "species", str(index[var]), Ff if only else Ff * names[cid]
+        elif var in psym:
+            target, key, factor = "parameter", var, 1
+        else:
+            unsupported.append(Unsupported(f"rate rule for {var}", "unknown or unsupported target"))
+            continue
+        try:
+            expr = factor * ast_to_sympy(r.getMath(), names)
+            code = compile_expr(expr, count_sym, par_of, vol_of, T)
+        except (KeyError, NotImplementedError) as e:
+            unsupported.append(Unsupported(f"rate rule for {target} {var}", str(e)))
+            continue
+        rate_rules.append(RateRule(target, key, code))
+
     # reactions
+    continuous_symbols = {sym for sym, i in count_sym.items() if species[i] in continuous}
     scale_syms = set(vsym.values()) | set(psym.values())
     skey = lambda s: f"V:{vol_of[s]}" if s in vol_of else f"P:{par_of[s]}"
     reactions: list[Reaction] = []
@@ -265,6 +303,10 @@ def import_ir(path: str | Path, substance_units: str = "declared", convention: s
         for sign, lst in ((-1, r.getListOfReactants()), (1, r.getListOfProducts())):
             for ref in lst:
                 sid = ref.getSpecies()
+                if sid in continuous:
+                    if not m.getSpecies(sid).getBoundaryCondition():
+                        unsupported.append(Unsupported(f"reaction {rid}", f"non-boundary rate rule species {sid}"))
+                    continue                     # boundary species are read by the law but never jump
                 st = ref.getStoichiometry() if ref.isSetStoichiometry() else 1.0
                 if (doc.getLevel() < 3 and ref.isSetStoichiometryMath()) or (ref.getId() and ref.getId() in rule_of) \
                         or not float(st).is_integer():
@@ -318,6 +360,18 @@ def import_ir(path: str | Path, substance_units: str = "declared", convention: s
                 return
             reactions.append(Reaction(rid, net, Program(kind, code), rcomp, note))
 
+        if a.free_symbols & continuous_symbols:
+            # A fractional state is never an integer argument of C(n,k).
+            # Preserve the usual falling-factorial correction on discrete reactants only.
+            discrete = [s for s in count_sym if s not in continuous_symbols and a.has(s)]
+            if not literal and discrete and a.is_polynomial(*discrete):
+                monomials = sp.Poly(a, *discrete).terms()
+                powers = tuple(react_st.get(species[count_sym[s]], 0) for s in discrete)
+                if len(monomials) == 1 and monomials[0][0] == powers and max(powers) >= 2:
+                    a = monomials[0][1] * sp.Mul(*(sp.ff(s, k) for s, k in zip(discrete, powers)))
+                    warnings.append(f"reaction {rid}: deterministic form read as mass action (falling factorial)")
+            program("time" if a.has(T) else "general", "reads a continuous rate rule species")
+            continue
         if a.has(T):
             program("time")
             continue
@@ -442,7 +496,7 @@ def import_ir(path: str | Path, substance_units: str = "declared", convention: s
         events.append(Event(eid, trigger, assigns, persistent, initial))
 
     ir = ModelIR(name, species, x0, reactions, scomp, list(comps.values()), params, events, observables,
-                 unsupported, warnings, F)
+                 unsupported, warnings, F, rate_rules=rate_rules)
     # for checks only (not serialised): each reaction's propensity as sympy, and its symbols
     ir.laws, ir.symbols = laws, (count_sym, par_of, vol_of)
     return ir

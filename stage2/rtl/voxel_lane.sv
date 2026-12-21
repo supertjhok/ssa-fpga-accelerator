@@ -115,7 +115,7 @@ module voxel_lane
     logic             ra_set = 1'b0, ra_busy;
     logic [5:0]       ra_slot;
     logic [N*CB-1:0]  d_x_rd;
-    lane_a u_lane (.*, .rec_valid(l_rec_valid), .ra_set(ra_set), .ra_x(d_x_rd), .ra_slot(ra_slot), .ra_busy(ra_busy));
+    lane_a u_lane (.*, .cfg_trigger('0), .cfg_ramp('0), .rec_valid(l_rec_valid), .ra_set(ra_set), .ra_x(d_x_rd), .ra_slot(ra_slot), .ra_busy(ra_busy));
     wire pause_rec = l_rec_valid && vx_mode && rec_kind == 2'd2;
     assign rec_valid = l_rec_valid && !pause_rec;
 

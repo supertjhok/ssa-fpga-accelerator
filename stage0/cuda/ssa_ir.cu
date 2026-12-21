@@ -28,11 +28,14 @@
 //
 // Build: stage0/cuda/build.bat (nvcc -O3 -arch=sm_89 -o ssa_ir.exe ssa_ir.cu)
 // Run:   ssa_ir.exe MODEL.txt T_END N_TRAJ [SEED] [BATCH]
+// W3b: -DSSA_IR_ODE builds ssa_ode.exe with the same CLI, accepting only ssair 2.
+// It shares the IR loader and evaluator and uses the integrated hazard solver in ssa_ode.cuh.
 //
 // RNG: cuRAND Philox4x32-10, one subsequence per trajectory (global trajectory index).
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -63,10 +66,19 @@ enum { OP_N, OP_C, OP_P, OP_V, OP_T, OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_POW, OP_
 struct Op { int op, i; double v; };
 struct Prog { int off, n; };
 
+#ifdef SSA_IR_ODE
+constexpr int MAX_RULES = 16;
+struct Rule { int param, idx; Prog rhs; };
+static void die(const char* m) { fprintf(stderr, "ssa_ode: %s\n", m); exit(2); }
+#else
 static void die(const char* m) { fprintf(stderr, "ssa_ir: %s\n", m); exit(2); }
+#endif
 
 // ---- host model ----
 struct HModel {
+#ifdef SSA_IR_ODE
+    std::vector<Rule> rules;
+#endif
     int N = 0, M = 0, NC = 0, NP = 0, NE = 0, NO = 0, G = 0;
     std::vector<double> x0, grid, P0;
     std::vector<int> scomp, part;
@@ -93,8 +105,17 @@ static Prog read_prog(HModel& m) {
     Prog p; p.off = (int)m.ops.size(); p.n = inum();
     int depth = 0, top = 0;          // the stack depth the program needs (a lattice total is long but shallow)
     for (int k = 0; k < p.n; ++k) {
-        Op o; o.op = inum(); o.v = num(); o.i = (int)o.v;
+        Op o; o.op = inum(); o.v = num();
         if (o.op < 0 || o.op >= NOPS) die("bad opcode");
+#ifdef SSA_IR_ODE
+        if ((o.op != OP_C && (!(o.v >= 0) || o.v > INT_MAX || o.v != floor(o.v))) ||
+            (o.op == OP_N && o.v >= m.N) || (o.op == OP_P && o.v >= m.NP) ||
+            (o.op == OP_V && o.v >= m.NC) || o.op == OP_DRAW) die("invalid program input");
+        double nargs = o.op <= OP_T ? 0 : o.op == OP_PW ? 2 * o.v + 1 : (o.op == OP_AND || o.op == OP_OR) ? o.v :
+                       (o.op >= OP_NEG && o.op <= OP_NOT) ? 1 : 2;
+        if (top < nargs) die("stack underflow in ssair 2 program");
+#endif
+        o.i = o.op == OP_C ? 0 : (int)o.v;
         m.ops.push_back(o);
         if (o.op <= OP_T) top++;
         else if (o.op <= OP_POW || (o.op >= OP_LT && o.op <= OP_NE)) top--;
@@ -104,18 +125,65 @@ static Prog read_prog(HModel& m) {
         depth = std::max(depth, top);
     }
     m.maxops = std::max(m.maxops, depth);
+#ifdef SSA_IR_ODE
+    if (top != 1 || depth > MAXS) die("invalid stack size or stack deeper than 64");
+#endif
     return p;
 }
+
+#ifdef SSA_IR_ODE
+static void check_smooth(const HModel& m, Prog p) {
+    for (int j = 0; j < p.n; ++j) {
+        Op op = m.ops[p.off + j];
+        if (op.op > OP_TANH || !std::isfinite(op.v)) die("rate rules require smooth deterministic programs");
+    }
+}
+
+static void load_rules(HModel& m) {
+    char tag[16];
+    if (fscanf(F, "%15s", tag) != 1 || strcmp(tag, "rules")) die("missing ssair 2 rate rules");
+    int nr = inum();
+    if (nr < 1 || nr > MAX_RULES) die("requires 1 to 16 rate rules");
+    std::vector<char> driven(m.N + m.NP, 0);
+    for (int i = 0; i < nr; ++i) {
+        Rule r;
+        r.param = inum(); r.idx = inum();
+        if ((r.param != 0 && r.param != 1) || r.idx < 0 || r.idx >= (r.param ? m.NP : m.N)) die("invalid rule target");
+        int key = (r.param ? m.N : 0) + r.idx;
+        if (driven[key]) die("duplicate rate rule target");
+        driven[key] = 1;
+        r.rhs = read_prog(m);
+        check_smooth(m, r.rhs);
+        m.rules.push_back(r);
+    }
+    if (fscanf(F, "%15s", tag) == 1) die("unexpected data after rate rules");
+    for (int i = 0; i < m.N; ++i)
+        if (!std::isfinite(m.x0[i]) || m.x0[i] < 0 || (!driven[i] && m.x0[i] != floor(m.x0[i]))) die("invalid x0");
+    for (double v : m.P0) if (!std::isfinite(v)) die("invalid initial parameter");
+    for (int i = 0; i < m.G; ++i)
+        if (!std::isfinite(m.grid[i]) || m.grid[i] < 0 || (i && m.grid[i] < m.grid[i-1])) die("invalid output grid");
+    for (int s : m.net_s) if (s < 0 || s >= m.N || driven[s]) die("invalid jump target");
+    for (int s : m.re_s) if (s < 0 || s >= m.N || driven[s]) die("invalid integer reactant");
+    for (double v : m.c) if (!std::isfinite(v) || v < 0) die("invalid rate coefficient");
+    for (Prog p : m.rprog) check_smooth(m, p);
+}
+#endif
 
 static HModel load(const char* path) {
     F = fopen(path, "r");
     if (!F) die("cannot open model");
     char tag[16];
     if (fscanf(F, "%15s", tag) != 1 || strcmp(tag, "ssair")) die("not an ssair model (plain models go to ssa_dm)");
-    if (inum() != 1) die("ssair version");
+    int version = inum();
     HModel m;
     m.N = inum(); m.M = inum(); m.NC = inum(); m.NP = inum(); m.NE = inum(); m.NO = inum(); m.G = inum();
+#ifdef SSA_IR_ODE
+    if (version != 2) die("requires ssair 2");
+    if (m.G < 1 || m.N < 0 || m.M < 0 || m.NP < 0 || m.NC < 0 || m.NO < 0 || m.NE) die("invalid header or events");
+#else
+    if (version != 1) die("ssair version");
     if (m.G < 1 || m.NC < 1) die("bad header");
+#endif
     if (m.NC > MAXC) die("more than 8 compartments");
     m.x0.resize(m.N); m.scomp.resize(m.N); m.part.resize(m.N); m.grid.resize(m.G);
     for (auto& v : m.x0) v = num();
@@ -125,6 +193,10 @@ static HModel load(const char* path) {
     for (int c = 0; c < m.NC; ++c) {
         m.csize.push_back(num()); m.ckind.push_back(inum()); m.crate.push_back(num()); m.cat.push_back(num());
         m.creset.push_back(num());
+#ifdef SSA_IR_ODE
+        if (m.ckind[c] || m.cat[c] || !std::isfinite(m.csize[c]) || m.csize[c] <= 0)
+            die("requires fixed positive volumes without division");
+#endif
         if (m.ckind[c] == 0) m.cat[c] = 0;
         if (m.cat[c] > 0 && m.crate[c] <= 0) die("division needs a growing compartment");
         m.nvary += m.ckind[c] != 0;
@@ -141,6 +213,10 @@ static HModel load(const char* path) {
             int nsc = inum();
             for (int k = 0; k < nsc; ++k) {
                 int kind = inum(), idx = inum(); double e = num();
+#ifdef SSA_IR_ODE
+                if ((kind != 0 && kind != 1) || idx < 0 || idx >= (kind ? m.NP : m.NC) || !std::isfinite(e))
+                    die("invalid scale");
+#endif
                 m.sc_k.push_back(kind); m.sc_i.push_back(idx); m.sc_e.push_back(e);
                 if (kind == 0 && m.ckind[idx]) vt = 1;
             }
@@ -179,6 +255,10 @@ static HModel load(const char* path) {
         m.a_off.push_back((int)m.a_t.size());
     }
     for (int o = 0; o < m.NO; ++o) m.obs.push_back(read_prog(m));
+#ifdef SSA_IR_ODE
+    load_rules(m);
+    fclose(F);
+#else
     m.ishop.assign(m.M + 1, 0);
     char key[16];
     if (fscanf(F, "%15s", key) == 1 && !strcmp(key, "hops")) {      // W6: the lattice's diffusion hops
@@ -222,11 +302,16 @@ static HModel load(const char* path) {
         for (int s : reads[j]) m.freesp[s] = 0;
         for (int q = m.net_off[j]; q < m.net_off[j + 1]; ++q) m.freesp[m.net_s[q]] = 0;
     }
+#endif
     return m;
 }
 
 // ---- device model ----
 struct DM {
+#ifdef SSA_IR_ODE
+    int nr;
+    const Rule* rules;
+#endif
     int N, M, NC, NP, NE, NO, G, NTE, NSE, nct, win, tdep, ndivc, grp, K;   // grp: group sums (M > 2 GS)   // K: trajectories in this batch
     double T, twin, dv;
     // W6: operator splitting of a lattice's hops (split_on, step sdt) and tau-leaping (tau_on, eps, stab)
@@ -676,11 +761,14 @@ __device__ void record(const DM& d, int k, int g, double t, Thr& h) {
     double* r = d.rec + (size_t)g * KV * d.K + k;
     for (int i = 0; i < d.N; ++i) r[(size_t)i * d.K] = X(i);
     if (d.NO) {
+#ifndef SSA_IR_ODE
         set_vol(d, k, h, t);
+#endif
         for (int o = 0; o < d.NO; ++o) r[(size_t)(d.N + o) * d.K] = peval(d, k, d.obs[o], h.V, t, h, false);
     }
 }
 
+#ifndef SSA_IR_ODE
 // recompute every stored value over the window [ws, we]; returns their sum
 __device__ double all_stored(const DM& d, int k, Thr& h, double t, double ws, double we, int* bad) {
     set_vol(d, k, h, t);
@@ -1167,6 +1255,7 @@ __global__ void k_tau(DM d, int max_iter, int* n_active, int* n_bad) {
     d.gi[k] = gi; d.ti[k] = ti; d.fired[k] = fired; d.cand[k] = cand; d.leaps[k] = leaps; d.retries[k] = retries;
 }
 
+#endif
 template <class T> static T* up(const std::vector<T>& v) {
     T* p; CK(cudaMalloc(&p, sizeof(T) * std::max<size_t>(v.size(), 1)));
     if (!v.empty()) CK(cudaMemcpy(p, v.data(), sizeof(T) * v.size(), cudaMemcpyHostToDevice));
@@ -1174,6 +1263,9 @@ template <class T> static T* up(const std::vector<T>& v) {
 }
 template <class T> static T* alloc(size_t n) { T* p; CK(cudaMalloc(&p, sizeof(T) * std::max<size_t>(n, 1))); return p; }
 
+#ifdef SSA_IR_ODE
+#include "ssa_ode.cuh"
+#else
 int main(int argc, char** argv) {
     if (argc < 4) { fprintf(stderr, "usage: %s MODEL.txt T_END N_TRAJ [SEED] [BATCH]\n", argv[0]); return 2; }
     HModel m = load(argv[1]);
@@ -1351,3 +1443,4 @@ int main(int argc, char** argv) {
     printf("}\n");
     return *n_bad ? 3 : 0;
 }
+#endif

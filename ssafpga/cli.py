@@ -78,7 +78,7 @@ def cmd_export(a) -> int:
 
 
 def cmd_build_c(a) -> int:
-    print(f"built {build_c(verbose=True)}")
+    print(f"built {build_c(verbose=True, lane_b=a.lane_b)}")
     return 0
 
 
@@ -159,6 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_export)
 
     p = sub.add_parser("build-c", help="compile the C copy of the lane (gcc -O2 -fopenmp)")
+    p.add_argument("--lane-b", action="store_true", help="build the Design B shared-bound model")
     p.set_defaults(fn=cmd_build_c)
 
     p = sub.add_parser("config", help="tool paths in effect (SSA_* environment variables)")

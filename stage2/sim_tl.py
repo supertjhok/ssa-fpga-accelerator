@@ -35,12 +35,13 @@ from ssa_model.lane_a import LaneConfig, export_text_tl  # noqa: E402
 DMA = (0x1000_0000, 16)
 
 
-def lane_case(spec: str, l: int) -> dict:
+def lane_case(spec: str, l: int, M: int = 16) -> dict:
     kind, name = spec.split(":", 1)
     if kind != "case":
         raise SystemExit(f"unknown lane spec {spec}")
-    from test_tl_bitexact import CASES
-    m, T, tl = CASES[name]()
+    from test_tl_bitexact import CASES, W5B_CASES
+    case = (CASES | W5B_CASES)[name]
+    m, T, tl = case(M) if name == "edge" else case()
     return dict(name=name, m=m, T=T, tl=tl, seed=1 + l, first=64 * l)
 
 
@@ -157,7 +158,7 @@ def main() -> int:
     a = ap.parse_args()
     cfg = LaneConfig(count_bits=17)
     g = host.Geometry(*a.size)
-    specs = [lane_case(s, l) for l, s in enumerate(a.lane)]
+    specs = [lane_case(s, l, g.M) for l, s in enumerate(a.lane)]
     L = a.lanes or len(specs)
     build = (a.build or HERE / "build" / f"tl_{L}x{g.M}x{g.N}").resolve()
     build.mkdir(parents=True, exist_ok=True)

@@ -50,5 +50,11 @@ for name, dom, src in (("ssarun", "a9_0", "ssarun.c"), ("pwrmon1", "a9_1", "pwrm
                    r"\g<1>0x1000000, LENGTH = 0xE00000", s)
         open(ld, "w").write(s)
     app.build()
+    if name == "ssajob":
+        # Allow planning a cold start without first programming the board.
+        with open(os.path.join(WS, name, "src", src)) as f:
+            version = re.search(r"^#define\s+VERSION\s+(\d+)u", f.read(), re.MULTILINE).group(1)
+        with open(os.path.join(WS, name, "build", "ssajob.version"), "w") as f:
+            f.write(version + "\n")
     print("ELF", os.path.join(WS, name, "build", name + ".elf"))
 vitis.dispose()

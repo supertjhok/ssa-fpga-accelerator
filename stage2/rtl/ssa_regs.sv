@@ -40,6 +40,9 @@
 //   STG_WF   0x036  window flags {wrap at 1, pause at 0}
 //   STG_GL/GH 0x037/0x038  first grid time G0;  STG_DGL/DGH 0x039/0x03A  grid step
 //   STG_GN   0x03B  grid times (0: none);  STG_WRAP 0x03C  the window after a wrap
+//              W5b direct lanes: GN[22:16] = {ramp enable, falling, reaction[4:0]}
+//              WRAP[31:9] = {trigger enable, below, species[3:0], cut[16:0]}
+//              Trigger PAUSE records use k=512 with post-reaction counts, time and stats.
 //   RSP      0x03F  RO  bit l: lane l holds a RESUME not yet applied
 // Commands, to the lanes in SEL
 //   CMD      0x040  WO  {op at 31:28, idx at 7:0}

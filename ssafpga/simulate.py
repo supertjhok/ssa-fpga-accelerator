@@ -106,12 +106,15 @@ def trajectories(model: Model | str | Path, T: float, n: int = 100, seed: int = 
     return res
 
 
-def build_c(verbose: bool = False) -> Path:
-    """Compile stage1/c/lane_a.c with gcc -O2 -fopenmp (gcc from SSA_MINGW_BIN, else PATH)."""
+def build_c(verbose: bool = False, *, lane_b: bool = False) -> Path:
+    """Build the Design A mirror or the Design B shared-bound model."""
     exe = config.lane_exe()
+    if lane_b:
+        exe = exe.with_name("lane_b.exe")
     gcc = config.mingw_bin() / "gcc.exe"
     gcc = str(gcc) if gcc.exists() else "gcc"
-    cmd = [gcc, "-O2", "-fopenmp", "-o", str(exe), str(exe.with_suffix(".c"))]
+    flags = ["-O3", "-Wall", "-Wextra"] if lane_b else ["-O2", "-fopenmp"]
+    cmd = [gcc, *flags, "-o", str(exe), str(exe.with_suffix(".c"))]
     if verbose:
         print(" ".join(cmd))
     subprocess.run(cmd, check=True, env=config.tool_env())

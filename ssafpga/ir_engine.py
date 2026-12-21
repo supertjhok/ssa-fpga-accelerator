@@ -1,5 +1,5 @@
-"""Reference engine for the model IR v2 (docs/work_plan.md W2, W3): exact SSA of everything the IR
-can express, in plain Python. Slow (about 1e6 events/s per process at constant volume, 2-3e5 with
+"""Reference engine for the model IR (docs/work_plan.md W2, W3, W3b).
+Exact SSA for discrete models. Slow (about 1e6 events/s per process at constant volume, 2-3e5 with
 growth); its job is to be right, so the faster engines can be checked against it, and to run
 models no other engine covers yet.
 
@@ -24,6 +24,9 @@ the new values (re-armed at once if now false), and events its assignments trigg
 Random draws (SBML distrib) in assignments use the trajectory's generator; species no reaction
 touches keep real values, the others are rounded.
 
+With rate rules the process is piecewise deterministic. A numerical ODE solver advances the
+continuous state and integrated total propensity together, stopping at each stochastic firing.
+
 Not covered (the engine is not eligible): volume laws given as programs, events that assign a
 compartment, unsupported parts.
 """
@@ -45,15 +48,18 @@ DV_MAX = 0.01
 TWIN = 0.01             # window length for laws that read t, as a fraction of T
 SUPPORTS = frozenset({"mass_action", "order3", "parameter_scales", "rational", "general_law", "time_dependent",
                       "volume_exponential", "volume_linear", "division", "time_event", "state_event",
-                      "observables", "continuous_trigger", "draws", "lattice"})
+                      "observables", "continuous_trigger", "draws", "lattice", "rate_rule"})
 TOL = 1e-13             # crossing times, relative
+ODE_RTOL, ODE_ATOL = 1e-9, 1e-11
 
 
 def why_not(m: "_ir.ModelIR") -> str | None:
-    """None if this engine can run the model exactly, else the reason."""
+    """None if this engine covers the model, else the reason."""
     extra = m.features - SUPPORTS
     if extra:
         return "not covered: " + ", ".join(sorted(extra))
+    if m.rate_rules:
+        return _ir.rate_rule_reason(m)
     for e in m.events:
         if any(a.target == "compartment" for a in e.assignments):
             return f"event {e.id} assigns a compartment"
@@ -87,7 +93,7 @@ class _Sim:
         self.cont = {k for k, e in enumerate(m.events) if "state" in e.trigger
                      and (_ir.reads(e.trigger["state"])["t"] or _ir.reads(e.trigger["state"])["V"] & vary)}
 
-    def props(self, x, t, vol, par, out):
+    def props(self, x, t, vol, par, out, strict=False):
         for j, c, pat, sc in self.ma:
             a = c
             for i, k in pat:
@@ -105,7 +111,9 @@ class _Sim:
             out[j] = a
         for j, code, _ in self.prog:
             a = _ir.run(code, x, t, vol, par)
-            out[j] = a if a > 0.0 else 0.0           # a negative or NaN propensity is 0
+            out[j] = a if strict or a > 0.0 else 0.0
+        if strict and any(not math.isfinite(a) or a < 0 for a in out):
+            raise ValueError("invalid stochastic propensity during rate rule integration")
         return out
 
     def bounds(self, a, x, t, wend, vol, vlo, vhi, par):
@@ -161,7 +169,88 @@ class _Sim:
             return b
         return None
 
+    def rate_trajectory(self, rng, times):
+        """Solve dH/dt = sum(a) until H reaches an independent Exp(1). After each jump
+        restart from the root with the new counts, so the ODE can depend on the jump history.
+        Output times sample dense interpolation and never reset the hazard or consume draws."""
+        from scipy.integrate import solve_ivp
+
+        m = self.m
+        x, par = list(m.x0), dict(m.parameters)
+        vol = {c.id: c.size for c in m.compartments}
+        targets = [(x, int(r.id)) if r.target == "species" else (par, r.id) for r in m.rate_rules]
+        y = [state[key] for state, key in targets] + [0.0]
+        a = [0.0] * self.M
+        out = np.empty((len(times), self.N + len(self.obs)))
+        ki, events = 0, 0
+        t, T = 0.0, times[-1]
+
+        def install(z):
+            for (state, key), value in zip(targets, z):
+                state[key] = float(value)
+
+        def rhs(tt, z):
+            install(z)
+            dy = [_ir.run(r.code, x, tt, vol, par) for r in m.rate_rules]
+            dy.append(sum(self.props(x, tt, vol, par, a, strict=True)))
+            if not all(map(math.isfinite, dy)):
+                raise ValueError("non-finite derivative during rate rule integration")
+            return dy
+
+        def firing(tt, z):
+            return z[-1] - threshold
+
+        firing.terminal = True
+        firing.direction = 1
+
+        def record(k):
+            if any(state is x and x[key] < -ODE_ATOL for state, key in targets):
+                raise ValueError("negative continuous species in solver output")
+            out[k, :self.N] = x
+            for q, code in enumerate(self.obs):
+                out[k, self.N + q] = _ir.run(code, x, times[k], vol, par)
+            if not np.isfinite(out[k]).all():
+                raise ValueError("non-finite output during rate rule integration")
+
+        while t < T:
+            threshold = rng.exponential()
+            sol = solve_ivp(rhs, (t, T), y, method="DOP853", rtol=ODE_RTOL, atol=ODE_ATOL,
+                            max_step=TWIN * T, dense_output=True, events=firing)
+            if not sol.success or sol.t[-1] <= t:
+                raise ValueError(f"rate rule integration failed to advance from {t}: {sol.message}")
+            t = sol.t[-1]
+            for i, (state, key) in enumerate(targets):
+                if state is x and np.any(sol.y[i] < -ODE_ATOL):
+                    raise ValueError(f"negative continuous species {m.species[key]}")
+            while ki < len(times) and times[ki] < t:
+                install(sol.sol(times[ki]))
+                record(ki)
+                ki += 1
+            y = sol.y[:, -1].copy()
+            install(y)
+            if sol.status == 1:
+                total = sum(self.props(x, t, vol, par, a, strict=True))
+                if total <= 0:
+                    raise ValueError("zero propensity at an integrated hazard crossing")
+                u = rng.random() * total
+                for j, rate in enumerate(a):
+                    u -= rate
+                    if u < 0:
+                        break
+                for i, d in self.net[j]:
+                    x[i] += d
+                    if x[i] < 0:
+                        raise ValueError(f"reaction {m.reactions[j].id} makes {m.species[i]} negative")
+                events += 1
+                y[-1] = 0.0
+        while ki < len(times):
+            record(ki)
+            ki += 1
+        return out.reshape(-1), events
+
     def trajectory(self, rng, times):
+        if self.m.rate_rules:
+            return self.rate_trajectory(rng, times)
         m = self.m
         x = list(m.x0)
         par = dict(m.parameters)
@@ -320,6 +409,12 @@ def simulate(ir_json: dict, times: list[float], n: int, seed: int, first: int = 
     """n trajectories; trajectory i uses the generator seeded (seed, first + i). Returns the samples
     (n x len(times) * values) and the total events."""
     m = _ir.ModelIR.from_json(ir_json)
+    reason = why_not(m)
+    if reason:
+        raise ValueError(reason)
+    if m.rate_rules and (not len(times) or any(not math.isfinite(t) or t < 0 for t in times)
+                         or any(a > b for a, b in zip(times, times[1:]))):
+        raise ValueError("rate rules require a finite nondecreasing grid of nonnegative times")
     sim = _Sim(m)
     X = np.empty((n, len(times) * (sim.N + len(sim.obs))))
     ev = 0

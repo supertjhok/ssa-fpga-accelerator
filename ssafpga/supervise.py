@@ -43,7 +43,7 @@ from . import engines as E
 from .moments import STATS, Moments, jackknife_se, regroup, scale
 
 LOG = config.ROOT / "logs" / "supervisor_runs.jsonl"
-EXACT = ("lane_c", "rssa_cpu", "jump_cpu", "dm_gpu", "board", "ir_ref")      # exact engines (jump_cpu counts no events)
+EXACT = ("lane_c", "rssa_cpu", "jump_cpu", "dm_gpu", "board", "board_b", "ir_ref")      # exact engines (jump_cpu counts no events)
 
 # ---- cost and bias tables (seeds; measured values replace them, see _learned) ----------------
 # Power, W: (marginal while busy, idle of the device). Estimates from stage 0 (RAPL, NVML: net
@@ -267,6 +267,10 @@ def _learned(key: str) -> dict:
         if d.get("key") != key:
             continue
         for eng, r in d.get("rates", {}).items():
+            if eng == "board_b":
+                from . import w7
+                if r.get("image_id") != w7.IMAGE_ID:
+                    continue  # rates from ARM repair do not price FPGA repair
             if "traj_per_s" in r:
                 # a short run measures latency, not rate (100 Vilar trajectories on 20 threads: 726/s
                 # against 2,600/s from long runs); it never replaces a rate from a run of >= 1 s
@@ -276,7 +280,10 @@ def _learned(key: str) -> dict:
                     out.setdefault(eng, {})["rate"] = r
             if "min_s" in r:
                 out.setdefault(eng, {})["min_s"] = r["min_s"]
-            if r.get("busy_W") and r.get("wall_s", 0.0) >= MIN_POWER_WALL_S:
+            # Subtracting an idle sample taken under load can produce
+            # negative net energy. Keep the rate, never price a plan with it.
+            power = r.get("busy_W")
+            if power and 0 < power < math.inf and r.get("wall_s", 0.0) >= MIN_POWER_WALL_S:
                 # a power measured with the device to itself is not replaced by one from a mixed run
                 if not (r.get("power_shared") and out.get(eng, {}).get("busy_W_alone")):
                     out.setdefault(eng, {})["busy_W"] = r["busy_W"]
@@ -365,9 +372,11 @@ def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | Non
             break
         n *= 2
         seed += 1
+    if not chunks:
+        return None, []
     c = chunks[-1]
     rate = c.n / max(c.wall_s - eng.fixed_s, 0.2 * c.wall_s)
-    ev = c.work / c.n if eng.exact and c.work > 0 else None
+    ev = c.work / c.n if (eng.exact or eng.name in ("ode_cpu", "ode_gpu")) and c.work > 0 else None
     return Rate(eng.name, eng.device, rate, eng.fixed_s, ev, "pilot"), chunks
 
 
@@ -477,17 +486,21 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
         V = int(np.prod(p.lattice.shape))
         prof["lattice"] = dict(shape=list(p.lattice.shape), voxels=V)
     for eng in engines:
-        why = eng.capable(p) or eng.eligible(p)      # capabilities first: eligible() may need a network
+        why = eng.capable(p)     # capabilities first: eligible() may need a network
         if eng.device not in prefs.devices:
             why = why or f"device {eng.device} not allowed"
+        why = why or eng.eligible(p)
         if eng.name in prof["windowed"] and prefs.accuracy <= 0:
             why = why or "window-averaged volume rates require a positive accuracy tolerance"
+        numerical = eng.name in ("ir_ref", "ode_cpu", "ode_gpu") and "rate_rule" in p.features
+        if numerical and prefs.accuracy <= 0:
+            why = why or "rate rules require numerical integration and a positive accuracy tolerance"
         if not eng.exact and prefs.accuracy <= 0:
             why = why or "approximate, and only exact results were asked for"
         if why:
             prof["excluded"][eng.name] = why
         else:
-            prof["eligible"][eng.name] = eng.method
+            prof["eligible"][eng.name] = E.IrRef.ode_method if numerical and eng.name == "ir_ref" else eng.method
     # the IR reference engine is the engine of last resort: slow (Python), it runs only what no
     # faster exact engine covers (growth, events, rational laws, an output grid, ...)
     if "ir_ref" in prof["eligible"] and any(x in prof["eligible"] for x in EXACT
@@ -507,22 +520,60 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
         except Exception as ex:                       # MFK is advisory
             prof["mfk_error"] = str(ex)[:200]
     rates, pilot_moms = {}, {}
-    exact_cpu = [n for n in ("lane_c", "rssa_cpu", "ir_ref") if n in elig]
+    event_sources = ("lane_c", "rssa_cpu", "ode_cpu", "ode_gpu", "ir_ref")
     # never refuse a model: the general exact CPU engine stays even when its pilot is over budget
     last_resort = next((n for n in ("rssa_cpu", "ir_ref") if n in elig), None)
     for name in list(elig):
         eng = elig[name]
+        if name == "ir_ref" and "ode_cpu" in rates:
+            # Keep the numerical reference available for explicit comparisons
+            # without launching a second pool during every compiled CPU pilot.
+            prof["excluded"][name] = "compiled ODE solver available"
+            del prof["eligible"][name]
+            del elig[name]
+            continue
         lr = learned.get(name, {}).get("rate")
+        if name == "board_b":
+            # A full 64-slot group is the smallest job. Never change the
+            # resident image for a pilot. Include cold-start cost even when
+            # a previous run supplied the throughput.
+            ready = eng.probe(p)
+            if lr:
+                tps = lr["traj_per_s"]
+                events = lr.get("events_per_traj")
+                source = "log"
+            elif ready:
+                try:
+                    c = eng.run(p, 64, 7_000_001)
+                except RuntimeError as ex:
+                    prof["excluded"][name] = str(ex)
+                    del prof["eligible"][name]
+                    del elig[name]
+                    continue
+                pilot_moms[name] = c.parts
+                tps, events, source = c.n / c.wall_s, c.work / c.n, "10G pilot"
+            else:
+                events = next((rates[k].events_per_traj for k in event_sources
+                               if k in rates and rates[k].events_per_traj), ev_hint)
+                if events is None:
+                    events = sum(r.propensity(eng.lane.initial) for r in eng.lane.channels) * p.T / (1 << eng.lane.frac)
+                # W7 v7 egfr_net on 10G: 122.21 M events/s and 26 ms per group
+                # beyond simulation. Other models can have different exit rates.
+                tps = 64 / (.026 + 64*events/122.21e6)
+                source = "W7 estimate including image load"
+            rates[name] = Rate(name, "board", tps, 0. if ready else E.Board.net_program_s,
+                               events, source, min_s=64/tps)
+            continue
         if lr and name == "board":
             # the board's per-call costs depend on the path (10G or JTAG) and on whether the image is loaded
             if lr.get("path", "jtag") != ("10G" if eng.net_image(p) else "jtag"):
                 lr = None
             else:
-                eng.probe(p)
+                ready = eng.probe(p) if eng.net_image(p) else E.Board.loaded == eng.size(p)
                 fx, prg, _ = eng.costs(p)
                 tail = eng.streams(p) / lr["traj_per_s"] if lr.get("path") == "10G" else 0.0
                 rates[name] = Rate(name, eng.device, lr["traj_per_s"],
-                                   fx + (prg if E.Board.loaded != p.lane_size else 0.0) + tail,
+                                   fx + (0.0 if ready else prg) + tail,
                                    lr.get("events_per_traj"), "log")
                 continue
         if lr:
@@ -546,17 +597,27 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             # if the plan picks the board); once it serves, a pilot as below
             rates[name] = Rate(name, eng.device, eng.estimate_tps(p), eng.fixed_s + E.Board.net_program_s, None,
                                "cycle estimate (voxel image not loaded)")
-        elif name != "dm_gpu":
-            # the GPU's approximate engines (W6): a pilot from ~1,000 trajectories (fewer leave the GPU idle and
-            # say nothing about its rate); measured runs in the log replace it
-            r, ch = _pilot(eng, p, prefs, ev_hint, n0=1024, budget=4 * prefs.pilot_s)
+        elif name != "dm_gpu" and (name != "board" or eng.probe(p)):
+            # A tiny CUDA pilot mostly measures context creation. For ODEs
+            # start with enough threads to cover several blocks per SM.
+            initial = 16384 if name == "ode_gpu" else 1024
+            try:
+                r, ch = _pilot(eng, p, prefs, ev_hint, n0=initial, budget=4 * prefs.pilot_s)
+            except RuntimeError as ex:
+                if name != "ode_gpu":
+                    raise
+                prof["excluded"][name] = f"CUDA rate-rule pilot failed: {str(ex)[:250]}"
+                del prof["eligible"][name]
+                del elig[name]
+                continue
             if r is None:
-                prof["excluded"][name] = "its pilot did not finish 1,024 trajectories within the budget"
+                prof["excluded"][name] = f"its pilot did not finish {initial:,} trajectories within the budget"
+                del prof["eligible"][name]
                 del elig[name]
                 continue
             rates[name] = r
             pilot_moms[name] = [q for c in ch for q in c.parts]
-    ev = next((rates[n].events_per_traj for n in exact_cpu if n in rates and rates[n].events_per_traj), ev_hint)
+    ev = next((rates[n].events_per_traj for n in event_sources if n in rates and rates[n].events_per_traj), ev_hint)
     prof["events_per_traj"] = ev
     if "dm_gpu" in elig and "dm_gpu" not in rates:
         if ev:
@@ -572,16 +633,21 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
         prof["gpu_min_s"] = rates["dm_gpu"].min_s
     if "board" in elig and "board" not in rates:
         if ev:
-            E.Board().probe(p)
-            fx, prg, per = E.Board().costs(p)
-            tps = 1.0 / (1.0 / min(BOARD_RATE[p.lane_size] / ev, E.Board().drain_rate(p)) + per)
-            fixed = fx + (prg if E.Board.loaded != p.lane_size else 0.0) + (E.Board().streams(p) / tps if per == 0 else 0)
+            board = elig["board"]
+            size = board.size(p)
+            ready = board.probe(p) if board.net_image(p) else E.Board.loaded == size
+            prof["lane_size"] = size
+            fx, prg, per = board.costs(p)
+            records = 1 + sum(0 < t < p.T for t in p.times)
+            capacity = BOARD_RATE[size] * board.lanes(p) / E.BOARD_IMAGES[size]
+            tps = 1.0 / (1.0 / min(capacity / ev, board.drain_rate(p) / records) + per)
+            fixed = fx + (0.0 if ready else prg) + (board.streams(p) / tps if per == 0 else 0)
             rates["board"] = Rate("board", "board", tps, fixed, ev,
                                   "table + 10G job costs" if per == 0 else "table + measured JTAG overheads")
         else:
             prof["excluded"]["board"] = "no events-per-trajectory estimate to cost it"
     # kurtosis, for sizing n from a precision target
-    if pilot_moms:
+    if any(pilot_moms.values()):
         allm = Moments.merge_all([q for v in pilot_moms.values() for q in v])
         if idx is not None:
             allm = allm.select(idx)
@@ -742,15 +808,22 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
     learned = _learned(prof["key"])
     st = prefs.stats
     windowed = prof.get("windowed", ())
-    exact = [r for r in rates.values() if r.engine in EXACT and r.engine not in windowed]
+    numerical = "rate_rule" in prof.get("features", ())
+    exact = [r for r in rates.values() if r.engine in EXACT and r.engine not in windowed
+             and not (numerical and r.engine == "ir_ref")]
     approx = [r for r in rates.values() if r.engine in BIAS_PRIOR or r.engine in windowed]
     best_cpu_exact = max((r for r in exact if r.device == "cpu"), key=lambda r: r.traj_per_s, default=None)
     others = [r for r in exact if r.device != "cpu"]
     plans = []
-    # exact plans: any non-empty set of devices, one exact engine per device
+    # One engine per device. Numerical ODE engines may share an ensemble,
+    # but cannot serve as exact references or claim zero bias.
     cpus = [r for r in exact if r.device == "cpu"] if prefs.cpu_alternatives else \
         ([best_cpu_exact] if best_cpu_exact else [])
     pool = cpus + others
+    if numerical:
+        pool = [rates[name] for name in ("ode_cpu", "ir_ref", "ode_gpu")
+                if name in rates and prefs.accuracy > 0]
+        approx = []
     for k in range(1, len(pool) + 1):
         for S in combinations(pool, k):
             if len({r.device for r in S}) != len(S):
@@ -760,7 +833,7 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
             if any(sh.get(r.engine, 0.0) <= 0.0 for r in S):
                 continue                    # an engine with no share: the same plan as a subset, mislabelled
             plans.append(Plan([r.engine for r in S], None, None, n, 0, T, _energy(S, sh, n, T, prefs),
-                              {s: 0.0 for s in st}, sh))
+                              {} if numerical else {s: 0.0 for s in st}, sh))
     # Standalone rates are additive only across distinct devices. Sequential checks
     # can still reuse the device after the approximate engine has finished.
     values = prof.get("values") or prof.get("N") or 64
@@ -885,7 +958,7 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                 want = r.traj_per_s * chunk_s(r)
                 if name == "dm_gpu":
                     want = max(want, E.DmGpu.full_occupancy)
-                unit = eng.streams(p) if name in ("board", "board_vx") else 1   # the board: whole slot rounds, lanes
+                unit = eng.streams(p) if name in ("board", "board_b", "board_vx") else 1   # the board: whole slot rounds, lanes
                 want = max(want, unit)
                 now = time.perf_counter()
                 act, left = state["active"], state["left"]
@@ -918,7 +991,10 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                 first = None
                 if eng.uses_streams:
                     first = streams["next"]
-                    streams["next"] += eng.streams(p) if name == "board" else k
+                    if name == "board_b":
+                        streams["next"] += -(-k // unit) * unit
+                    else:
+                        streams["next"] += eng.streams(p) if name == "board" else k
                 cid = state["chunk_id"]
                 state["chunk_id"] += 1
                 streams["chunk"] = state["chunk_id"]
@@ -1037,7 +1113,10 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     to measure what the planner turned down. times: the output grid (ending at T; default (T,))."""
     prefs = prefs or Preferences()
     p = E.Problem(model, T, lattice, times)
-    engines = {c.name: c(allow_board) if c in (E.Board, E.BoardVx) else c() for c in E.ALL}
+    engines = {c.name: c(allow_board) if c in (E.Board, E.BoardB, E.BoardVx) else c() for c in E.ALL}
+    if force == "ir_ref" and "rate_rule" in p.features:
+        engines.pop("ode_cpu", None)
+        engines.pop("ode_gpu", None)
     say = print if verbose else (lambda *a, **k: None)
     t_an = time.perf_counter()
     prof, rates, pilot = analyze(p, prefs, list(engines.values()))
@@ -1085,6 +1164,9 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     chunks = dispatch(n, best.engines)
     discarded = []
     bc, notes = None, []
+    if "rate_rule" in p.features:
+        notes.append("Rate rules use numerical integration. Solver tolerances control local ODE error. "
+                     "There is no independent check of statistical bias for this model.")
     exact_names = set(EXACT).difference(prof.get("windowed", ()))
     if best.approx and any(c.engine == best.approx for c in chunks):
         ap = [q for c in chunks if c.engine == best.approx for q in c.parts]
@@ -1144,9 +1226,9 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     energy = meter.stop()
     # Charge discarded work to the run, but never merge it into fallback statistics.
     executed = chunks + discarded
-    used_board = any(c.engine in ("board", "board_vx") for c in executed)
+    used_board = any(c.engine in ("board", "board_b", "board_vx") for c in executed)
     if used_board:
-        busy = sum(c.wall_s for c in executed if c.engine in ("board", "board_vx"))
+        busy = sum(c.wall_s for c in executed if c.engine in ("board", "board_b", "board_vx"))
         energy["board_predicted_J"] = POWER["board"][0] * busy + (POWER["board"][1] * wall
                                                                    if prefs.energy_basis == "gross" else 0)
     parts = regroup([q for c in chunks for q in c.parts])
@@ -1170,7 +1252,8 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
         notes.append("lane flags: " + json.dumps(flags))
     cl = [dict(engine=c.engine, n=c.n, seed=c.seed, first=c.first, wall_s=round(c.wall_s, 3), work=c.work,
                **({"role": c.info["role"]} if "role" in c.info else {}), **({"t": c.info["t"]} if "t" in c.info else {}),
-               **({"drain_s": round(c.info["drain_s"], 3)} if "drain_s" in c.info else {})) for c in chunks]
+               **({"drain_s": round(c.info["drain_s"], 3)} if "drain_s" in c.info else {}),
+               **({"w7": c.info.copy()} if c.engine == "board_b" else {})) for c in chunks]
     prov = _provenance(p, chunks, engines)
     res = Result(p.name, T, asdict(prefs), best, plans[1:], outputs, st, se, int(allm.n), cl, wall, energy, bc, prof,
                  notes, list(p.times), prov)
@@ -1191,6 +1274,13 @@ def _provenance(p: E.Problem, chunks: list, engines: dict) -> dict:
                                                      windowed_rates=c.engine in windowed, device=e.device,
                                                      trajectories=0, roles=[],
                                                      features=sorted(p.features & set(e.supports))))
+        if c.engine == "ir_ref" and "rate_rule" in p.features:
+            from .ir_engine import ODE_ATOL, ODE_RTOL
+            d.update(method=E.IrRef.ode_method, exact=False, rtol=ODE_RTOL, atol=ODE_ATOL)
+        elif c.engine in ("ode_cpu", "ode_gpu"):
+            d.update(rtol=c.info["ode_rtol"], atol=c.info["ode_atol"])
+            if c.engine == "ode_gpu":
+                d["gpu"] = c.info["gpu"]
         d["trajectories"] += c.n
         role = c.info.get("role", "ensemble")
         if role not in d["roles"]:
@@ -1226,7 +1316,10 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
                        max(c.wall_s - E.Board.fixed_s - (E.Board.program_s if c.info.get("programmed") else 0.0),
                            0.2 * c.wall_s) for c in cs)
             extra["path"] = "10G" if ten else "jtag"
-        ev = sum(c.work for c in cs) / sum(c.n for c in cs) if name in ("lane_c", "rssa_cpu", "dm_gpu", "board", "ir_ref") \
+        elif name == "board_b":
+            extra["image_id"] = cs[0].info["image_id"]
+            extra["service_s"] = sum(c.info["service_s"] for c in cs)
+        ev = sum(c.work for c in cs) / sum(c.n for c in cs) if name in ("lane_c", "rssa_cpu", "ode_cpu", "ode_gpu", "dm_gpu", "board", "board_b", "ir_ref") \
             else None
         tps = tot_n / busy
         if name != "board" and len({c.n for c in cs}) > 1:
@@ -1248,14 +1341,15 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
         dev = next(c for c in E.ALL if c.name == name).device
         ran = {c.engine for c in chunks}
         on_dev = [x for x in ran if next(c for c in E.ALL if c.name == x).device == dev]
-        if (on_dev == [name] and dev in ("cpu", "gpu") and energy.get(f"{dev}_net_J")
+        net_j = energy.get(f"{dev}_net_J")
+        if (on_dev == [name] and dev in ("cpu", "gpu") and net_j and 0 < net_j < math.inf
                 and tot_w >= MIN_POWER_WALL_S):
             # the device's measured energy over the engine's busy time: its marginal power on this model.
             # Learned whenever the engine is the only one on its device (E11: the hybrid never ran alone,
             # so the plan priced it at the 60 W default and predicted half its energy). With other
             # devices running, the CPU figure includes their host processes: marked, and a figure from
             # a run on the device alone wins over it
-            extra["busy_W"] = float(energy[f"{dev}_net_J"]) / max(tot_w, 1e-9)
+            extra["busy_W"] = float(net_j) / max(tot_w, 1e-9)
             if len(ran) > 1:
                 extra["power_shared"] = True
         rates[name] = dict(traj_per_s=tps, trajectories=tot_n, wall_s=tot_w, chunks=len(cs),

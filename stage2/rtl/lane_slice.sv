@@ -59,10 +59,11 @@ module lane_slice
     logic [6:0]        stg_ft;
     logic [63:0]       stg_t;
     logic [31:0]       stg_n;
-    logic [8:0]        stg_w, stg_wrap;
+    logic [8:0]        stg_w;
+    logic [31:0]       stg_wrap;
     logic [63:0]       stg_dw, stg_g0, stg_dg;
     logic [1:0]        stg_wf;
-    logic [15:0]       stg_gn;
+    logic [22:0]       stg_gn;
     logic [127:0]      stg_v;                      // voxel lanes: one diffusion table entry
 
     // ---- the lane's model and control ----------------------------------------------------------
@@ -84,6 +85,8 @@ module lane_slice
     logic [63:0] g0_r, dg_r;
     logic [15:0] gn_r;
     logic [8:0]  wrap_r;
+    logic [22:0] trigger_r;
+    logic [6:0]  ramp_r;
     logic [7:0]  ct_j;
     logic [5:0]  rs_slot;
     // voxel lanes: the unit's configuration writes (one per VX_CFG), mode, hop mask, barriers, readback
@@ -136,8 +139,8 @@ module lane_slice
                 A_STG_GH: stg_g0[63:32] <= b_wdata;
                 A_STG_DGL: stg_dg[31:0] <= b_wdata;
                 A_STG_DGH: stg_dg[63:32] <= b_wdata;
-                A_STG_GN: stg_gn <= b_wdata[15:0];
-                A_STG_WRAP: stg_wrap <= b_wdata[8:0];
+                A_STG_GN: stg_gn <= b_wdata[22:0];
+                A_STG_WRAP: stg_wrap <= b_wdata;
                 A_REC_POP: pop_me <= b_wdata[7:0] == 8'(LANE);
                 A_SEL:    sel_me <= b_wdata[LANE];
                 A_RUN:    run_me <= b_wdata[LANE];
@@ -170,7 +173,11 @@ module lane_slice
                 OP_SET_REFILL:  rf_set <= 1'b1;
                 OP_SET_MODE:    begin rf_mode <= idx[0]; tl_r <= idx[1]; end
                 OP_SET_WIN:     dt_we <= 1'b1;
-                OP_SET_GRID:    begin g0_r <= stg_g0; dg_r <= stg_dg; gn_r <= stg_gn; wrap_r <= stg_wrap; end
+                OP_SET_GRID:    begin
+                    g0_r <= stg_g0; dg_r <= stg_dg;
+                    {ramp_r, gn_r} <= stg_gn;
+                    {trigger_r, wrap_r} <= stg_wrap;
+                end
                 OP_VX_CFG:      begin vw_we <= 1'b1; vw_tgt <= b_wdata[26:24]; vw_wa <= b_wdata[13:0]; end
                 OP_VX_SET:      begin
                     vx_r <= idx[0]; hop_r <= stg_v[N-1:0]; nbar_r <= stg_v[47:32];
@@ -238,6 +245,7 @@ module lane_slice
             .r_ra(vra_r), .r_rd(vr_rd), .vx_bar, .vx_dcycles, .vx_draws, .vx_err);
     end else begin : g_lane
         lane_a u_lane (
+            .cfg_trigger(trigger_r), .cfg_ramp(ramp_r),
             .clk, .run(run_me), .gate, .rf_mode, .rf_x0, .rf_set, .rf_n(stg_n), .rf_left,
             .rec_valid, .rec_slot, .rec_absorbed, .rec_x, .rec_t, .rec_stats,
             .cfg_c(c_r), .cfg_ce(ce_r), .cfg_rt(rt_r), .cfg_ra(ra_r), .cfg_rb(rb_r),

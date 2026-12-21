@@ -113,9 +113,15 @@ def test_capabilities():
     grid = E.Problem(m, 4.0, times=[1, 2, 4])
     for cls in E.ALL:
         e = cls() if cls is not E.Board else cls(False)
+        if e.name in ("ode_cpu", "ode_gpu"):
+            assert all("rate rules" in e.capable(q) for q in (plain, grown, grid))
+            continue
         if e.name in ("ir_ref", "rssa_cpu", "hybrid_cpu", "jump_cpu", "tauleap_cpu", "dm_gpu",    # W3/W4: they read the IR
                       "lane_c", "board", "tauleap_gpu"):                                         # W5: timeline; W6
             assert e.capable(plain) is None and e.capable(grown) is None and e.capable(grid) is None
+            continue
+        if e.name == "board_b":
+            assert e.capable(plain) is None and e.capable(grown) and e.capable(grid)
             continue
         assert e.name in ("split_cpu", "split_gpu", "board_vx")         # lattices only (W6)
         assert all("lattice" in e.capable(q) for q in (plain, grown, grid))
@@ -132,7 +138,9 @@ def test_lattice_routing():
     for cls in E.ALL:
         e = cls() if cls is not E.Board else cls(False)
         why = e.capable(p)
-        if e.name in ("lane_c", "board"):
+        if e.name in ("ode_cpu", "ode_gpu"):
+            assert "rate rules" in why
+        elif e.name in ("lane_c", "board", "board_b"):
             assert "lattice" in why
         else:
             assert why is None, (e.name, why)

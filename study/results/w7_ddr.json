@@ -1,0 +1,51 @@
+{
+  "model": "egfr_net",
+  "proposals_s": 159379472.92062792,
+  "pilot_T": 0.1,
+  "pilot_seed": 74,
+  "pilot_candidates": 2675027,
+  "descriptors": [
+    {
+      "pinned_KiB": 0,
+      "best_hit_fraction": 0.0,
+      "pilot_hit_fraction": 0.0,
+      "reads": 209861269,
+      "GB_s_per_lane": 10.200286266920187
+    },
+    {
+      "pinned_KiB": 1,
+      "best_hit_fraction": 0.5838380639926465,
+      "pilot_hit_fraction": 0.5409355501419368,
+      "reads": 96339848,
+      "GB_s_per_lane": 4.682588803518473
+    },
+    {
+      "pinned_KiB": 4,
+      "best_hit_fraction": 0.8516506873881526,
+      "pilot_hit_fraction": 0.6203784320011902,
+      "reads": 79667864,
+      "GB_s_per_lane": 3.8722486666849667
+    },
+    {
+      "pinned_KiB": 8,
+      "best_hit_fraction": 0.9346151433021211,
+      "pilot_hit_fraction": 0.7644293907324081,
+      "reads": 49437147,
+      "GB_s_per_lane": 2.402887650602239
+    },
+    {
+      "pinned_KiB": 16,
+      "best_hit_fraction": 0.9825059906599536,
+      "pilot_hit_fraction": 0.866568027852724,
+      "reads": 28002203,
+      "GB_s_per_lane": 1.3610443130619363
+    },
+    {
+      "pinned_KiB": 32,
+      "best_hit_fraction": 0.9977909787632133,
+      "pilot_hit_fraction": 0.9665996444536891,
+      "reads": 7009441,
+      "GB_s_per_lane": 0.3406931879892869
+    }
+  ]
+}

@@ -56,6 +56,8 @@ def on_lattice(ir: ModelIR, shape, hop: dict, compartment: str | None = None, in
                programs: str = "volume") -> ModelIR:
     """The IR with `compartment` (default: the first) on a grid `shape`; hop: species name -> rate to
     each neighbour. See the module docstring."""
+    if ir.rate_rules:
+        raise ValueError("rate rules on a lattice are not supported")
     if ir.lattice is not None:
         raise ValueError("the IR is already on a lattice")
     if programs not in ("volume", "per_voxel"):

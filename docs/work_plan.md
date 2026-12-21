@@ -25,7 +25,7 @@ Fixed by the user. Nothing in this list is optional, and every status review lis
 | R8 | Approximate methods chosen automatically under an accuracy limit, checked against exact runs | 2026-12-15 |
 | R9 | Mass action of order 3 and up | model_interface §4 |
 
-## 2. Status by layer (updated 2026-12-20, W6 complete, CPU, GPU and FPGA startup refinement and supervisor checks)
+## 2. Status by layer (updated 2026-12-21, W7 in progress)
 
 ✔ built; ◐ prototype or partial; ✘ not built; – not applicable.
 
@@ -38,12 +38,12 @@ model IR since W3; **jump** = jump_cpu (JumpProcesses, ssafpga/jump_ir.jl on the
 | R1 | ✔ | ✔ | ✔ all | ✔ | ✔ |
 | R2 growth, division | ✔ IR v2: volume laws, division events (binomial or kept species), V scales | ✔ routed by capability | rssa/hybrid ✔ exponential and linear volume, division with kept (replicated) species; lane_c ✔ (W5, the board's bit-exact copy); tau ✔ (leaps lag a target that grows with V: ~0.7 SD at eps 0.03, 0.25 at 0.01, measured by the bias check); jump ✔ (not: volume laws given as programs, events that assign a compartment); ref ✔ | ✔ exponential and linear volume, division with kept species (W4: ssa_ir.cu, exact thinning) | ✔ exponential and linear volume as windows of ≤ 1 % volume change (window-average constants per reaction order, error ~10⁻⁴), division with kept species (binomial on the ARM); bit-exact with lane_c; not: volume laws given as programs (W5). Lattices (W6, 2026-12-19): growth and division on voxel-slot lanes, bit-exact on the board (lane_vx: τ barriers + the unit's thin pass; voxel_lane.md §5) |
 | R3 rational laws | ✔ stack programs | ✔ routed | rssa/hybrid ✔ (exact bounds by interval arithmetic, also for laws that read a growing volume); jump ✔ (bounded variable-rate jumps from the same intervals); tau ✔ (finite-difference elasticities for Cao's step); ref ✔ | ✔ (exact bounds by interval arithmetic) | ✘ — cost measured (W5): one Hill/Michaelis–Menten unit (n ≤ 4) is 951 LUT, 14 DSP, 2 BRAM at 272 MHz, about one reaction slot's LUTs; not in the lane: R3 stays on the CPU and GPU (user, 2026-12-18) |
-| R4 time events, forcing | ✔ time events, parameter scales, time-dependent programs | ✔ routed | rssa/hybrid ✔ time events and continuous forcing (time windows ≤ T/100); jump ✔; tau ✔ (exact steps thinned over the step, leaps at the midpoint); ref ✔ | ✔ | ◐ time events (species assignments run on the ARM: arithmetic, comparisons, piecewise; parameter changes as windows), parameter steps (W5); continuous forcing ✘ |
-| R5 state events, rules | ◐ state events (incl. triggers on t or a varying V, found by exact crossing search), cascades, assignment rules (observables), parameters with a constant rate rule (clocks), random draws in event assignments (SBML distrib, 12 families, truncation); rate rules on species or with non-constant rates ✘ | ✔ routed | rssa/hybrid ✔; jump ✔; tau ✔; ref ✔ (SBML suite 1–100: 100/100 on rssa_cpu and jump_cpu) | ✔ (SBML suite 1–100: 100/100) | ✘ |
+| R4 time events, forcing | ✔ time events, parameter scales, time-dependent programs | ✔ routed | rssa/hybrid ✔ time events and continuous forcing (time windows ≤ T/100); jump ✔; tau ✔ (exact steps thinned over the step, leaps at the midpoint); ref ✔ | ✔ | ◐ time events (species assignments run on the ARM: arithmetic, comparisons, piecewise; parameter changes as windows), parameter steps (W5); one affine source by thinning on revision 3 direct lanes |
+| R5 state events, rules | ◐ state events (incl. triggers on t or a varying V, found by exact crossing search), cascades, assignment rules (observables), parameters with a constant rate rule (clocks), random draws in event assignments (SBML distrib, 12 families, truncation); IR v3 for species and nonconstant parameter rate rules | ✔ routes supported rate rules to ode_cpu, ode_gpu or ir_ref with positive accuracy | ◐ W3b ODEs on ode_cpu and ir_ref, fixed volumes and smooth dynamics. Existing event and clock support on rssa/hybrid, jump, tau and ref | ◐ existing events and clocks, ode_gpu for smooth fixed-volume systems | ◐ one count threshold and simultaneous species assignments on revision 3 direct lanes |
 | R6 space | ✔ lattices in the IR (W6, compiler/lattice.py): one compartment as 1–3-D voxels that keep growth and division, rational and time-dependent laws, events, observables; hops as first-order reactions (V^(−2/D) when the volume grows), extra directed moves; ◐ several compartments still without transport between them except as `moves` on a lattice | ✔ routed by capability (`lattice`); analysis 35 s on an 832-reaction lattice (was 339 s: jump_cpu now builds mass action as one MassActionJump) | split_cpu ✔ hybrid.c mode 3 (Strang splitting, RSSA per voxel, every IR feature; spatial_os.c kept for plain Lattice problems); rssa/hybrid, jump, tau, ref ✔ exact or approximate on the expanded network | ✔ split_gpu (voxel-parallel kernel from 32 voxels, else a thread per trajectory, incl. state events; 2.7–6× split_cpu on the 4³ harness); dm_gpu ✔ exact on the expanded network | ◐ voxel-slot lanes on the board (stage2/rtl/voxel_lane.sv = lane_a + diffusion unit + barriers; image img_vx4x16x16, 4 lanes, 200 MHz, 39 k LUTs + 79 BRAM tiles per lane): bit-exact against stage1/ssa_model/voxel.py on all 4 lanes through the register bus and the record DMA (stage3/run_vboard.py, 2026-12-19); 1.46 / 3.11 ms per trajectory per lane at the GPU harness's 320 steps (10³ / 10⁵), so 4 lanes tie split_gpu; growth and division on the lattice bit-exact on the board too (2026-12-19; voxel_lane.md §5); ensembles on the board (10G image img_vx4x16x16_net, the ARM loops trajectories, ssajob.c op 11; bit-exact) and the W6 exit test done (voxel_lane.md §6): split_cpu's accuracy, 3.0–6.4× its speed, level with split_gpu's (after the kept-RNG reload), 8.1–8.5× less energy than the GPU (PL rails); the supervisor routes lattices to it (engines.BoardVx); not: rational laws (CPU and GPU only, by decision) |
-| R7 output grid | ✔ observables | ✔ moments per grid time, bias check per grid time | rssa/hybrid ✔, jump ✔, tau ✔, ref ✔; lane_c ✔ (W5) | ✔ | ✔ moments per grid time on the ARM (uniform inner grid, ≤ 65,535 times; W5); observables ✘ |
+| R7 output grid | ✔ observables | ✔ moments per grid time, bias check per grid time | rssa/hybrid ✔, jump ✔, tau ✔, ref ✔; lane_c ◐ count observables (W5b) | ✔ | ✔ moments per grid time on the ARM (uniform inner grid, ≤ 65,535 times). ◐ W5b count observables verified on all three direct-lane images with ssajob v5 |
 | R8 approximations | – | ✔ one engine per concurrent device, independent reference, per-output pass/fail/unresolved decisions | ✔ hybrid, tau-leap and splitting, optional geometric startup cuts for IR splitting | ✔ tauleap_gpu (hybrid.c mode 2 in CUDA, every IR feature; 1.3–2.2× tauleap_cpu at the same accuracy), split_gpu (W6); hybrid ✘ | ✔ board_vx splitting (W6), direct lanes with window-averaged growth rates classified as approximate |
-| R9 order ≥ 3 | ✔ | ✔ routed | rssa/hybrid ✔ any order; jump ✔; tau ✔ (mode 2; tauleap.c still refuses k > 2); ref ✔ | ✔ (ssa_dm: ≤ 2 distinct reactants; ssa_ir: any order) | ✘ |
+| R9 order ≥ 3 | ✔ | ✔ routed | rssa/hybrid ✔ any order; jump ✔; tau ✔ (mode 2; tauleap.c still refuses k > 2); ref ✔ | ✔ (ssa_dm: ≤ 2 distinct reactants; ssa_ir: any order) | ◐ W7 supports static mass action through order four on one 10G lane. Multi-lane scaling remains open. |
 
 Also built: one ensemble across devices with merged moments; learned rates and power; 10G board
 path; MFK pre-run; bias check; three board images (lanes ≤ 32 reactions × 16 species; since W5:
@@ -61,10 +61,10 @@ Each phase ends with a check. Effort figures are estimates.
 | **W3. CPU engines** | hybrid.c (rssa_cpu, hybrid_cpu): wire growth and division, add the output grid, rational propensities, time events. jump_cpu: the same through JumpProcesses (variable-rate jumps, callbacks). tauleap_cpu: grid and rational laws. lane_c stays the board's bit-exact copy (moves with W5). Found in W2: C(x, k) for k ≥ 3 in hybrid.c, tauleap.c, spatial_os.c; per-species partition rules at division (replicated genes); continuous forcing (time-dependent laws) and programs that read a varying volume, in ir_ref first (bounds over a window), then here. Each fast engine is checked against ir_ref. **Done 2026-12-18 (see log).** | R2–R5, R7 on CPU | W1, W2 | Growth: Poisson birth–death and the thinning reference (as in study/hybrid.md); division: binomial partition theory; rational laws: SBML Test Suite and closed-form telegraph/Hill cases; grid: time courses match exact references. | 4–5 days |
 | **W4. GPU engine** | dm_gpu: output grid, rational propensities, growth (exact thinning or windowed), division, time events. **Done 2026-12-18 (see log).** | R2–R4, R7 on GPU | W3 (its checks are the reference) | Same checks as W3 against rssa_cpu; rate within 2× of today's on mass-action models. | 4–6 days |
 | **W5. Board tier 1** (supervisor_scope §5 tier 1) | Output-grid records; per-slot pause/resume for breakpoints; per-(compartment, order) volume scale registers; division and events on the ARM; propensity programs for rational laws (cost measured first, model_interface §8). lane_c and XSIM kept bit-exact. Rebuild the three images. | R2–R4, R7 on the board | W3 | Time courses and growth-with-division match hybrid.c's exact mode; bit-exact against lane_c; lane count per image reported. **Done 2026-12-18 (see log).** | 2–3 weeks |
-| **W3b. Rate rules on species** | Species driven by a rate rule (an ODE, or a rate that is not constant) integrated beside the stochastic part, on the CPU engines first (the hybrid's continuous machinery), then the GPU; importer stops refusing them. | R5 | W3, W4 | SBML Test Suite cases with species rate rules; closed-form ODE-driven cases against ir_ref. | 1 week, alongside |
-| **W5b. Board tier 1b** (supervisor_scope §5 tier 1 item 4, tier 2 item 9) | Continuous forcing by thinning (a null channel per lane, bound per window); state events by a threshold comparator per lane that pauses the slot for the ARM (W5's pause/resume); observables evaluated on the ARM at grid records. lane_c and XSIM kept bit-exact. Rebuild the three images. | R4 forcing, R5, R7 observables on the board | W5 | Forcing and state-event cases against hybrid.c's exact mode; bit-exact against lane_c; lane count per image reported. | 1–2 weeks |
+| **W3b. Rate rules on species** — complete for smooth fixed-volume models on CPU and CUDA | Species driven by a rate rule (an ODE, or a rate that is not constant) integrated beside the stochastic part, on the CPU engines first (the hybrid's continuous machinery), then the GPU; importer stops refusing them. | R5 | W3, W4 | SBML Test Suite cases with species rate rules; closed-form ODE-driven cases against ir_ref. | 1 week, alongside |
+| **W5b. Board tier 1b** — verified on all three revision 3 images for affine sources, count thresholds and count observables, ramps and thresholds verified in XSIM (supervisor_scope §5 tier 1 item 4, tier 2 item 9) | Continuous forcing by thinning (a null channel per lane, bound per window); state events by a threshold comparator per lane that pauses the slot for the ARM (W5's pause/resume); observables evaluated on the ARM at grid records. lane_c and XSIM kept bit-exact. Rebuild the three images. | R4 forcing, R5, R7 observables on the board | W5 | Forcing and state-event cases against hybrid.c's exact mode; bit-exact against lane_c; lane count per image reported. | 1–2 weeks |
 | **W6. Space and approximations off the CPU** — CPU and GPU parts done 2026-12-18; voxel-slot lanes bit-exact on the board 2026-12-19 (4-lane image, 200 MHz), with growth and division, ensembles and the supervisor's route; exit test passed 2026-12-19 (voxel_lane.md §6) | Lattice and transport in the IR (so voxels keep growth, events, rational laws); CPU splitting on the IR; tau-leap and splitting on the GPU (supervisor_scope S4); binomial/Poisson sampler and voxel-slot image on the board (S3). | R6 (IR, GPU, board), R8 off the CPU | W4, W5 | IR lattices match the expanded exact network; GPU and board beat the CPU on the same harness at the same accuracy. | 3–5 weeks |
-| **W7. Larger networks on the board** | Design B (RSSA/SRSSA lanes, supervisor_scope S2); order ≥ 3 count products. | R9; networks > 32 reactions | W5 | egfr_net class at the predicted rate ± 50 %. | later |
+| **W7. Larger networks on the board** — [in progress](w7_design_b.md) | Design B (RSSA/SRSSA lanes, supervisor_scope S2), order ≥ 3 count products. Integrated one 10G lane with FPGA live-slot extrema and tree repair. Array throughput remains open. | R9, networks > 32 reactions | W5 | egfr_net class at the predicted rate ± 50 %. | in progress |
 | **W8. User interface** | CLI as in model_interface §7; CSV/HDF5 results; SED-ML/OMEX. | usability | W2 | Round trip with COPASI on the test models. | 3–4 days, any time after W2 |
 
 Order: W1 → W2 → W3 together (about two weeks), then W4 and W5 in parallel (W5 is the long pole),
@@ -90,6 +90,69 @@ into the lanes (the measured cost stays in §5 for reference). The showcase exam
 through the supervisor).
 
 ## 5. Log
+
+- 2026-12-21. [W7 FPGA tree repair](w7_design_b.md#tree-repair-measurements)
+  cut service time by 91.23% on egfr_net and 81.57% on multisite2.
+  On the ZC706, 10G throughput rose from 99.69 to 119.89 and 40.89 to
+  67.55 M accepted events/s respectively. All 16 timed jobs matched C.
+  The supervisor uses the saved v7 bundle and reports servicing times.
+  Next measure simultaneous lanes and contention for one ARM core.
+
+- 2026-12-21. The [W7 10G release](w7_design_b.md#10g-throughput-measurements)
+  adds live-slot min/max in the PL. Eight board runs on egfr_net matched
+  C. Throughput rose from 96.10 to 100.84 M accepted events/s, including
+  ARM service. The supervisor served 128 trajectories over 10G with
+  `board_b`. Multi-lane throughput and the original S2 target remain open.
+
+- 2026-12-21. [Design B](w7_design_b.md) began with the fixed-point shared-bound C model.
+  On egfr_net the four-bank schedule accepted 164,188,542 events at 77.951% acceptance
+  and incurred zero modeled count-port stalls. The selector, count banks and rate unit
+  through order four each met 200 MHz out of context. These blocks alone use 36 BRAM
+  tiles per lane. The first integrated ARM-serviced lane then reached 95.62 M events/s.
+  The [local image store](../stage3/README.md#saved-10g-images) also passed a cold load
+  of revision 3 and restoration of the refined voxel image on the physical board.
+- 2026-12-20. [W5b board verification](board_tier1.md#physical-revision-3-checks)
+  passed all 27 cases at 200 MHz. Revision 3 fits 8, 6 and 5 lanes for
+  16, 24 and 32 reactions. The 9- and 7-lane attempts exceeded slice capacity.
+  The three images matched 43,599 C records bit for bit. The largest normalized
+  moment gap was 5.0 × 10⁻¹¹ after compensating ARM mean updates and centering
+  the checker's calculations. The supervisor's largest mean gap was 1.405
+  analytic standard errors. Affine source thinning and one count threshold
+  per direct lane are covered. General time programs and event cascades
+  still require other engines. The next planned board phase is W7.
+  Regression testing passed all 314 cases with the optional large networks
+  and both SBML semantic cases enabled. The fast rerun after the precision
+  change passed 306 cases and skipped the eight optional large networks.
+- 2026-12-20. W3b CPU and CUDA execution verified. The [GPU solver](w3b_rate_rules.md)
+  passed both SBML semantic cases. On the feedback process, 65,536 paths took 156 ms
+  on the RTX 4060 Ti and 471 ms on four CPU threads (medians of three calls).
+  The supervisor also ran a 524,288-path ensemble across both devices. The largest
+  mean gap was 1.958 analytic standard errors. Numerical integration still requires
+  positive accuracy. Events, varying volumes, division and lattices combined with
+  rate rules remain outside this scope.
+- 2026-12-20. W5b [revision 3](board_tier1.md#9-revision-3-direct-lanes) adds a thinned
+  affine source and a count threshold per direct lane. The C mirror and exact RSSA
+  passed the Poisson and reset checks. At each reaction capacity (16, 24, 32), XSIM
+  matched all 3,616 C records through the register bus, refill and DMA.
+- 2026-12-20. W3b and W5b started in parallel.
+  - W3b. The importer preserves fractional initial amounts and compiles coupled species and
+    parameter derivatives into IR v3. Existing discrete models retain v2, including the 100
+    stochastic suite models. The supervisor runs smooth fixed-volume systems with
+    positive `Preferences.accuracy`. Both `ode_cpu` (compiled Dormand–Prince 5(4)) and
+    `ir_ref` (DOP853) integrate the state and cumulative hazard to each firing and restart
+    from the post-jump state. Their local tolerances are `rtol=1e-9` and `atol=1e-11`.
+    No independent statistical bias bound is available. Tests cover stochastic
+    feedback, competing channels, concentration conversion and SBML semantic cases 00031 and
+    00032 (L3V2, suite revision `bbcbc80`, 51 times each). Set `SSA_SBML_SEMANTIC` to the suite's
+    `cases/semantic` directory to repeat those comparisons. On the [feedback benchmark](../study/w3b_check.py)
+    the compiled solver took 19.9 ms against 1.422 s for the Python reference (71.5×).
+    See [execution and checks](w3b_rate_rules.md) for the protocol and limitations.
+  - W5b. [Timeline observables](board_tier1.md#8-timeline-observables) run through the
+    supervisor on `lane_c` and the ZC706. All 12 [physical checks](board_tier1.md#physical-observable-checks)
+    passed across the three existing direct-lane images with ssajob v5. The largest normalized
+    moment gap was 4.2 × 10⁻¹³.
+  - The combined regression run passed 289 tests with both SBML semantic cases enabled.
+    Eight optional large-network SBML round trips were skipped (`SSA_SLOW` unset).
 
 - 2026-12-20. [Physical ZC706 verification](voxel_lane.md#physical-zc706-verification)
   passed on the four-lane 10G image `0x55A20410`. Three cases matched all copied

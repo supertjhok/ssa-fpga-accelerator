@@ -13,6 +13,8 @@
 # reaction count (16, 24 or 32), reported by the image over UDP. vxmask (decimal or 0x..): the lanes built
 # as voxel-slot lanes (lane_a + the diffusion unit; docs/voxel_lane.md); GEOM2 bits 31:16 report it.
 
+# Optional sixth argument 1 selects the 10G W7 lane.
+set design_b [expr {[lindex $argv 5] eq "1"}]
 set lanes [lindex $argv 0]
 set bp    [lindex $argv 1]
 if {$bp == ""} { set bp 2 }
@@ -23,9 +25,15 @@ if {$mm == ""} { set mm 16 }
 set vxmask [lindex $argv 4]
 if {$vxmask == ""} { set vxmask 0 }
 set vxmask [expr {$vxmask}]
-# 10G voxel images with banked leave maps use revision 2.
-set revision [expr {$vxmask ? 2 : 1}]
+set nn 16
+if {$design_b} {
+    if {!$use_net || $lanes != 1 || $vxmask || $mm != 4096} { error "W7 requires -tclargs 1 2 1 4096 0 1" }
+    set nn 512
+}
+# Revision 3 direct lanes add ramp thinning and count-triggered pauses.
+set revision [expr {$vxmask ? 2 : 3}]
 set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
+if {$design_b} { set image_id "32'h55B30101" }
 if {$use_net} {
     foreach v {SSA_VETH SSA_FDFD_ZC706} {
         if {![info exists ::env($v)]} { error "net images need the environment variable $v" }
@@ -108,8 +116,14 @@ if {[info exists ::env(SSA_BD_ONLY)]} { puts "BD_ONLY done"; exit }
 
 # ---- RTL ------------------------------------------------------------------------------------------
 read_verilog -sv lane_model_pkg.sv
-foreach f {ssa_regs.sv ssa_common.sv diffuse_pkg.sv lane_a.sv diffuse_unit.sv voxel_lane.sv lane_slice.sv rec_dma.sv ssa_top.sv} {
-    read_verilog -sv $s2/$f
+if {$design_b} {
+    foreach f {ssa_common.sv lane_b_select.sv lane_b_counts.sv lane_b_rate.sv lane_b.sv} {
+        read_verilog -sv $s2/$f
+    }
+} else {
+    foreach f {ssa_regs.sv ssa_common.sv diffuse_pkg.sv lane_a.sv diffuse_unit.sv voxel_lane.sv lane_slice.sv rec_dma.sv ssa_top.sv} {
+        read_verilog -sv $s2/$f
+    }
 }
 foreach f {ssa_axil.sv ssa_zc706_top.sv} { read_verilog -sv $s3/$f }
 if {$use_net} {
@@ -131,7 +145,7 @@ if {$use_net} {
     foreach f {ssa_net_mbox.sv ssa_net.sv ssa_zc706_net_top.sv} { read_verilog -sv $s3/$f }
     read_xdc $here/ssa_net.xdc
     synth_design -top ssa_zc706_net_top -part xc7z045ffg900-2 -flatten_hierarchy rebuilt -retiming \
-        -generic L=$lanes -generic BP=$bp -generic IMAGE_ID=$image_id -generic MM=$mm -generic VXMASK=$vxmask
+        -generic L=$lanes -generic BP=$bp -generic IMAGE_ID=$image_id -generic MM=$mm -generic NN=$nn -generic VXMASK=$vxmask -generic DESIGN_B=$design_b
     foreach f {syn/vivado/eth_mac_fifo.tcl lib/axis/syn/vivado/axis_async_fifo.tcl lib/axis/syn/vivado/sync_reset.tcl} {
         source $veth/$f
     }
@@ -146,8 +160,10 @@ if {$use_net} {
     synth_design -top ssa_zc706_top -part xc7z045ffg900-2 -flatten_hierarchy rebuilt -retiming \
         -generic L=$lanes -generic BP=$bp -generic VXMASK=$vxmask
 }
-source [file join [file dirname [file normalize [info script]]] ../../stage2/check_ram_we.tcl]
-source [file join [file dirname [file normalize [info script]]] ../../stage2/check_sampler_synth.tcl]
+if {!$design_b} {
+    source [file join [file dirname [file normalize [info script]]] ../../stage2/check_ram_we.tcl]
+    source [file join [file dirname [file normalize [info script]]] ../../stage2/check_sampler_synth.tcl]
+}
 report_utilization -file reports/util_synth.txt
 opt_design
 place_design
@@ -165,6 +181,9 @@ report_timing_summary -max_paths 20 -file reports/timing_impl.txt
 report_timing -max_paths 300 -nworst 1 -unique_pins -file reports/paths_impl.txt
 report_power -file reports/power_impl.txt
 write_checkpoint -force image_routed.dcp
+if {$design_b} {
+    source [file join [file dirname [file normalize [info script]]] ../../stage2/check_w7_ram.tcl]
+}
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 set whs [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]
 puts "RESULT lanes=$lanes bp=$bp net=$use_net image_id=$image_id vxmask=$vxmask wns=$wns whs=$whs"

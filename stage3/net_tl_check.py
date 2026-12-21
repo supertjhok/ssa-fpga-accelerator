@@ -1,7 +1,7 @@
 """Check timeline mode on the board (docs/board_tier1.md) over the 10G path, case by case.
 
     python stage3/net_tl_check.py --image stage3/build/img_9x16x16_net [--program] \
-        [--cases grid windows division dose] [--copy-lanes 2] [--refill 200]
+        [--cases grid windows division dose] [--copy-lanes 2] [--refill 200] [--observables] [--w5b]
 
 Each case (stage1/tests/test_tl_bitexact.py) runs as two jobs, every lane on the case's model
 (lane l: streams 64 l ..), the ARM answering pauses with the window's actions (ssajob.c op 10):
@@ -9,13 +9,14 @@ Each case (stage1/tests/test_tl_bitexact.py) runs as two jobs, every lane on the
   pause, final: kind, index, time, statistics, counts) must equal the C copy's `recs` output for
   its slot, so the RTL, the RESUME path and the ARM's actions (include/ssa_w5.h built for the A9)
   are bit-exact;
-- moments (mode 2), on every lane with refill: the moments per grid time and species must equal
+- moments (mode 2, or mode 4 with --observables), on every lane with refill: the moments per grid time and output must equal
   those of the C copy's records for the per-slot trajectory counts the board reports, to rounding
   (relative 1e-9), and the job's event count must equal theirs.
 """
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -29,8 +30,9 @@ sys.path.insert(0, str(ROOT / "stage1" / "tests"))
 sys.path.insert(0, str(ROOT))
 import host  # noqa: E402
 import sim_tl  # noqa: E402
-from ssa_model.lane_a import LaneConfig, action_blob  # noqa: E402
-from test_tl_bitexact import CASES  # noqa: E402
+from ssa_model.arm_w5 import OP  # noqa: E402
+from ssa_model.lane_a import LaneConfig, action_blob, observable_blob  # noqa: E402
+from test_tl_bitexact import CASES, W5B_CASES  # noqa: E402
 
 from ssafpga import net  # noqa: E402
 from ssafpga.moments import Moments  # noqa: E402
@@ -59,8 +61,14 @@ def parse_out(words: list[int]):
 NW = 0
 
 
-def program(name: str, g: host.Geometry, cfg: LaneConfig, L: int, used: int, refill: int, mode: int):
-    m, T, tl = CASES[name]()
+def program(name: str, g: host.Geometry, cfg: LaneConfig, L: int, used: int, refill: int, mode: int,
+            observables=False):
+    case = (CASES | W5B_CASES)[name]
+    m, T, tl = case(g.M) if name == "edge" else case()
+    if observables:
+        # A joint moment (square for single-species cases) and a signed fractional value.
+        tl.observables = [[(OP["count"], 0), (OP["count"], len(m.x0) - 1), (OP["*"], 0)],
+                          [(OP["count"], 0), (OP["const"], -0.25), (OP["*"], 0)]]
     p = host.Program()
     p.w(host.A_RUN, 0)
     p.r(host.A_ID)
@@ -75,7 +83,8 @@ def program(name: str, g: host.Geometry, cfg: LaneConfig, L: int, used: int, ref
     host.dma_setup(p, RING, 20)
     p.w(host.A_RUN, lanes)
     aoff, blob = action_blob(tl)
-    p.arm_tl_drain(lanes, g.rec_words, mode, tl.GN, tl.dseed, [64 * l for l in range(used)], aoff, blob)
+    p.arm_tl_drain(lanes, g.rec_words, mode, tl.GN, tl.dseed, [64 * l for l in range(used)], aoff, blob,
+                   observable_blob(tl))
     p.w(host.A_RUN, 0)
     p.poll(host.A_IDLE, lanes, lanes)
     p.w(host.A_DMA_CTL, 0)
@@ -123,11 +132,15 @@ def check_copy(name, g, cfg, L, link, used) -> list[str]:
     return bad
 
 
-def check_moments(name, g, cfg, L, link, refill, batches) -> list[str]:
-    p, specs = program(name, g, cfg, L, L, refill, 2)
+def check_moments(name, g, cfg, L, link, refill, batches, observables=False) -> list[str]:
+    p, specs = program(name, g, cfg, L, L, refill, 2, observables)
     m, tl = specs[0]["m"], specs[0]["tl"]
     nsp = len(m.x0)
-    nval = (tl.GN + 1) * nsp
+    width = nsp + len(tl.observables)
+    nval = (tl.GN + 1) * width
+    batches = min(batches, net.PROG_MAX_W // (10 * nval))
+    if batches < 1:
+        return ["grid exceeds moment memory"]
     r = net.run_job(link, net.encode(p.ops), nsp=nsp, cb=g.CB, batches=batches, nval=nval)
     if r.status != net.ST_DONE:
         return [f"moments job error {r.err}"]
@@ -147,28 +160,41 @@ def check_moments(name, g, cfg, L, link, refill, batches) -> list[str]:
             kind = int(v[1])
             if kind == host.REC_PAUSE:
                 continue
-            samples[tl.GN if kind == host.REC_FINAL else int(v[2])].append([int(x) for x in v[11:11 + nsp]])
+            row = [int(x) for x in v[11:11 + nsp]]
+            if observables:
+                row.extend([row[0] * row[-1], -0.25 * row[0]])
+            samples[tl.GN if kind == host.REC_FINAL else int(v[2])].append(row)
             if kind == host.REC_FINAL:
                 ev += int(v[4])
     worst = dict(n=0.0, mean=0.0, M2=0.0, M3=0.0, M4=0.0)
     used_pts = 0
     for k, rows in enumerate(samples):
-        bb = [Moments(float(b[k * nsp, 0]), *(b[k * nsp:(k + 1) * nsp, q].copy() for q in range(1, 5)))
-              for b in r.mom if b[k * nsp, 0] > 0]
+        bb = [Moments(float(b[k * width, 0]), *(b[k * width:(k + 1) * width, q].copy() for q in range(1, 5)))
+              for b in r.mom if b[k * width, 0] > 0]
         if not rows:
             if bb:
                 bad.append(f"grid point {k}: the board has records, the C copy none")
             continue
         used_pts += 1
-        ref = Moments.from_samples(np.array(rows, dtype=float))
+        # Compute central sums in translated coordinates. In the high-bit
+        # case X*Y is near 2^32 with only a few counts of variation in Y.
+        # Subtracting a rounded, unshifted mean biases the reference M3.
+        values = np.asarray(rows, dtype=float)
+        origin = np.rint(values.mean(axis=0))
+        ref = Moments.from_samples(values - origin)
+        for part in bb:
+            part.mean -= origin
         got = Moments.merge_all(bb)
+        got.mean += origin
+        ref.mean += origin
         worst["n"] = max(worst["n"], abs(got.n - ref.n))
         sd = np.sqrt(ref.M2 / ref.n)
         scale = dict(mean=np.maximum.reduce([np.abs(ref.mean), sd, np.ones_like(sd)]), M2=np.maximum(ref.M2, 1.0),
                      M3=np.maximum.reduce([np.abs(ref.M3), 1e-3 * ref.n * sd ** 3, np.ones_like(sd)]),
                      M4=np.maximum(ref.M4, 1.0))
         for q in ("mean", "M2", "M3", "M4"):
-            worst[q] = max(worst[q], float(np.max(np.abs(getattr(got, q) - getattr(ref, q)) / scale[q])))
+            gap = float(np.max(np.abs(getattr(got, q) - getattr(ref, q)) / scale[q]))
+            worst[q] = max(worst[q], gap) if np.isfinite(gap) else float("inf")
     if worst["n"]:
         bad.append(f"trajectory counts differ at some grid point (by {worst['n']:.0f})")
     if max(worst[q] for q in ("mean", "M2", "M3", "M4")) > 1e-9:
@@ -176,11 +202,91 @@ def check_moments(name, g, cfg, L, link, refill, batches) -> list[str]:
     if r.events != ev:
         bad.append(f"events {r.events} vs the C copy's {ev}")
     npause = sum(sum(v) for v in pauses.values())
-    print(f"  moments: {L} lanes, {len(samples[-1])} trajectories x {used_pts} times x {nsp} species, {npause} pauses, "
+    print(f"  moments: {L} lanes, {len(samples[-1])} trajectories x {used_pts} times x {width} outputs, {npause} pauses, "
           f"{r.records} records, {r.events} events; worst relative difference "
           + ", ".join(f"{k} {v:.1e}" for k, v in worst.items() if k != "n")
           + f"; ARM drain {r.drain_s:.3f} s ({r.records / max(r.drain_s, 1e-9):.3g} records/s), PC wall {r.wall_s:.3f} s")
     return bad
+
+
+def check_dynamics(info):
+    """Force the physical geometry, then test reset births against Poisson mod 5."""
+    from ssafpga import Model, engines as E, supervise as S
+    from ssafpga.lane_w5 import I
+
+    # Put the ramp at the last reaction index and distribute its baseline
+    # over all the other channels. This exercises both high index bits.
+    count = info["M"] - 1
+    rx = [I.Reaction(f"base{j}", {0: 1}, I.MassAction(2. / count, {}), "cell") for j in range(count)]
+    rx.append(I.Reaction("ramp", {0: 1}, I.Program("time", [["t"], ["c", 3], ["*"]]), "cell"))
+    ir = I.ModelIR("w5b_reset", ["X"], [0], rx, ["cell"], [I.Compartment("cell", 1.)],
+                   events=[I.Event("reset", {"state": [["n", 0], ["c", 5], [">="]]},
+                                   [I.Assignment("species", "0", [["c", 0]])])],
+                   observables=[I.Observable("square", [["n", 0], ["n", 0], ["*"]])])
+    model = Model(None, ROOT / "w5b_reset.xml", ir)
+    grid = (0., .5, 1., 1.5, 2.)
+    p, board = E.Problem(model, grid[-1], times=grid), E.Board()
+    if info["image_id"] != board.image_id(p) or not board.probe(p):
+        return ["could not confirm the revision 3 image and v5 job server"]
+    prefs = S.Preferences(devices=("board",), n=4096 * info["lanes"], pilot_s=.25)
+    res = S.run(model, p.T, prefs, seed=73, times=grid, force="board", verbose=False)
+    if res.n < prefs.n or res.species != ["X", "square"] or np.any(res.stats["mean"][:2] != 0.):
+        return ["unexpected ensemble size, outputs or initial record"]
+    k = np.arange(96)
+    values = np.column_stack([k % 5, (k % 5)**2])
+    worst = 0.
+    for t in grid[1:]:
+        lam = 2*t + 1.5*t*t
+        prob = np.array([math.exp(-lam)*lam**i/math.factorial(i) for i in range(len(k))])
+        mu = prob @ values
+        se = np.sqrt((prob @ ((values - mu)**2)) / res.n)
+        z = np.abs(res.at(t)["stats"]["mean"] - mu) / se
+        if not np.isfinite(z).all():
+            return ["nonfinite reset result"]
+        worst = max(worst, float(z.max()))
+    print(f"reset supervisor: {res.n} trajectories, X and X squared, five times, worst gap {worst:.3f} SE")
+    return [] if worst < 6 else ["reset means exceed six analytic standard errors"]
+
+
+def check_supervisor(info):
+    """Exercise the compiler, planner and output selection on the live image.
+    Parallel A -> B channels give the same analytic binomial law at each lane size."""
+    from ssafpga import Model, engines as E, supervise as S
+    from ssafpga.lane_w5 import I
+
+    m = info["M"]
+    grid = [0., .5, 1., 1.5, 2.]
+    ir = I.ModelIR("w5b_transfer", ["A", "B"], [8, 0],
+                   [I.Reaction(f"move{j}", {0: -1, 1: 1}, I.MassAction(.75 / m, {0: 1}), "cell")
+                    for j in range(m)], ["cell"] * 2, [I.Compartment("cell", 1.)],
+                   events=[I.Event("start", {"time": 0.}, [I.Assignment("species", "0", [["c", 12]])])],
+                   observables=[I.Observable("AB", [["n", 0], ["n", 1], ["*"]]),
+                                I.Observable("signed", [["n", 1], ["n", 0], ["-"], ["c", .25], ["*"]])])
+    model = Model(None, ROOT / "w5b_transfer.xml", ir)
+    board = E.Board()
+    p = E.Problem(model, grid[-1], times=grid)
+    if info["image_id"] != board.image_id(p) or not board.probe(p):
+        return ["the supervisor could not confirm the requested image and v5 job server"]
+    prefs = S.Preferences(devices=("board",), n=4096 * info["lanes"], outputs=("signed", "AB"), pilot_s=.25)
+    res = S.run(model, p.T, prefs, seed=73, times=grid, force="board", verbose=False)
+    if res.species != list(prefs.outputs) or res.n < prefs.n or res.plan.engines != ["board"]:
+        return ["unexpected supervisor outputs, ensemble size or engine"]
+    if not np.array_equal(res.stats["mean"][:2], [-2., 0.]):
+        return ["time zero must precede the initial assignment"]
+    worst = 0.
+    a = np.arange(13)
+    values = np.column_stack([(12 - 2 * a) / 4, a * (12 - a)])
+    for t in grid[1:]:
+        q = math.exp(-.75 * t)
+        prob = np.array([math.comb(12, k) * q**k * (1 - q)**(12-k) for k in range(13)])
+        mu = prob @ values
+        se = np.sqrt((prob @ ((values - mu)**2)) / res.n)
+        z = np.abs(res.at(t)["stats"]["mean"] - mu) / se
+        if not np.isfinite(z).all():
+            return ["nonfinite supervisor result"]
+        worst = max(worst, float(z.max()))
+    print(f"supervisor: {res.n} trajectories, two observables, five times, worst mean gap {worst:.3f} SE")
+    return [] if worst < 6 else ["observable means exceed six analytic standard errors"]
 
 
 def main() -> int:
@@ -188,18 +294,26 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--image", type=Path, required=True)
     ap.add_argument("--program", action="store_true")
-    ap.add_argument("--cases", nargs="+", default=list(CASES))
+    ap.add_argument("--cases", nargs="+", choices=list(CASES | W5B_CASES), default=list(CASES))
+    ap.add_argument("--w5b", action="store_true", help="include revision 3 ramp and count threshold cases")
     ap.add_argument("--copy-lanes", type=int, default=2)
     ap.add_argument("--refill", type=int, default=200)
     ap.add_argument("--batches", type=int, default=16)
+    ap.add_argument("--observables", action="store_true", help="also check ARM observables (ssajob v5+)")
     a = ap.parse_args()
+    if a.w5b:
+        a.cases = list(dict.fromkeys([*a.cases, *W5B_CASES]))
     link = net.Link()
     if a.program or not net.serving(link):
         info = net.bring_up(a.image, link, program=True)
         print(f"brought up in {info['bring_up_s']:.1f} s")
     info = link.info()
+    if a.observables and link.words(net.A_VERSION, 1)[0] < 5:
+        ap.error("--observables requires ssajob version 5 or later")
     print("board:", {k: (hex(v) if k == "image_id" else v) for k, v in info.items()})
     L, M = info["lanes"], info["M"]
+    if set(a.cases).intersection(W5B_CASES) and info["image_id"] != (0x55A30000 | L << 8 | M):
+        ap.error("ramp and threshold cases require a revision 3 direct-lane image")
     g = host.Geometry(M, 16)
     NW = g.rec_words
     cfg = LaneConfig(count_bits=g.CB)
@@ -207,12 +321,17 @@ def main() -> int:
     for name in a.cases:
         print(f"{name}:")
         bad = check_copy(name, g, cfg, L, link, min(a.copy_lanes, L))
-        bad += check_moments(name, g, cfg, L, link, a.refill, a.batches)
+        bad += check_moments(name, g, cfg, L, link, a.refill, a.batches, a.observables)
         for b in bad:
             print("  FAIL", b)
         fails += bool(bad)
         print("  PASS" if not bad else "  FAIL")
     print(f"{len(a.cases) - fails}/{len(a.cases)} cases pass")
+    if a.observables:
+        bad = check_dynamics(info) if a.w5b else check_supervisor(info)
+        for b in bad:
+            print("  FAIL", b)
+        fails += bool(bad)
     return 1 if fails else 0
 
 
