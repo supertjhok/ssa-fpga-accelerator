@@ -37,6 +37,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit FLOW=0;
 `endif
+`ifdef DDR_II2
+    localparam bit II2=1;
+`else
+    localparam bit II2=0;
+`endif
 `ifdef DDR_BURST
     localparam bit BURST=1;
 `else
@@ -68,7 +73,7 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
@@ -244,6 +249,18 @@ module tb_lane_b_ddr;
         val=bus_rdata;
         repeat (2) @(negedge clk);
     endtask
+    integer fast_count=0;
+    task automatic check_profile;
+        logic [31:0] prof[8], issued, waiting, elapsed;
+        for (int j=0;j<8;j++) rd(148+j,prof[j]);
+        rd(7,issued);
+        rd(13,elapsed);
+        rd(147,waiting);
+        if (prof[0] !== issued+prof[1]+prof[2]+prof[3]+waiting ||
+            prof[1] !== issued || prof[0]+prof[4]>elapsed || prof[7]>issued)
+            $fatal(1,"bad II2 launch, gap, wait or drain accounting");
+        fast_count += prof[7];
+    endtask
     task automatic wait_idle;
         do rd(1,status); while (status[0]);
         if (status[2]) $fatal(1,"fault at line %d",line_no);
@@ -315,6 +332,7 @@ module tb_lane_b_ddr;
                 if (flip) continue;
                 if (op==2) begin
                     wait_idle();
+                    if (II2) check_profile();
                     if (HP) begin
                         if (status[3]) $fatal(1,"HP requested PS replay");
                         collect=1;
@@ -359,6 +377,7 @@ module tb_lane_b_ddr;
                 if (!status[2]) $fatal(1,"failed to reject HP read error %d",inject);
             end
         end
+        if (II2 && !(fast_count>0)) $fatal(1,"no two-cycle repair issues");
         if (PIPE && (BURST ? (high_water<4 || high_water>7) : (high_water!=4))) $fatal(1,"outstanding %d",high_water);
         if (PREFETCH && (!mixed_seen || !full_meta))
             $fatal(1,"missing prefetch coverage mixed=%b full=%b",mixed_seen,full_meta);

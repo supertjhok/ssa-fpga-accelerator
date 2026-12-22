@@ -16,18 +16,18 @@ sys.path.insert(0, str(ROOT))
 from ssafpga import Model, Preferences, Session, ddr, gpp, images, net, resident, supervise, w7
 from stage3.bench_w7_ddr import moments
 from stage3.run_w7_ddr import validate
-from study.w7_pair import MODELS, audit_window, release, window
+from study.w7_pair import MODELS, SERIES, audit_window, release, window
 
 # Exercise both resident and spilled records. The last point restores the
 # original rates, which must recover the original populations and tag.
 POINTS = [{0: .4}, {61439: .7}, {0: .0005}, {61439: .0005}]
 
 
-def check_batches():
+def check_batches(version=22):
     """Check mixed rate changes spanning RAM banks against a fresh C compile."""
     from ssa_model.lane_b import LaneB
     from study.run_netstat import resolve
-    variant = images.W7_DDR_BURST
+    variant = release(version)
     link = net.Link()
     try:
         report = dict(transport="10G UDP", board=resident.verify_idle(link, variant), cases=[])
@@ -92,13 +92,13 @@ def measure(version, port, cycles):
         audit = []
         for p, ref in checks:
             upload = ddr.upload(link, p)
-            if version == 22 and upload.get("rates") != 1:
+            if version >= 22 and upload.get("rates") != 1:
                 raise RuntimeError("missed rate delta")
             row, final = ddr.run(link, p, 73, 16, base.pins)
             validate(row, final, ref, p.sizes)
             audit.append(dict(upload=upload, ticket=p.ticket, **row))
         # Verify whole-model fallback on an unexpected predecessor.
-        if version == 22:
+        if version >= 22:
             upload = ddr.upload(link, checks[1][0])
             if upload.get("rates"):
                 raise RuntimeError("accepted a stale predecessor")
@@ -147,10 +147,10 @@ def measure(version, port, cycles):
                 model=path.stem, n=16, T=.02, seed=73, audit=audit, trials=trials)
 
 
-def compare(folder):
+def compare(folder, series="burst"):
     reference = None
-    for v in (21,22):
-        d = json.loads((folder/f"w7_burst_{v}_rates.json").read_text())
+    for v in SERIES[series]:
+        d = json.loads((folder/f"w7_{series}_{v}_rates.json").read_text())
         if (d["version"] != v or d["board"]["image_id"] != images.RELEASES[release(v)] or
                 len(d["trials"]) != 3 or len(d["audit"]) != len(POINTS)):
             raise ValueError("missing or wrong release")
@@ -162,7 +162,7 @@ def compare(folder):
             for i, r in enumerate(trial["rows"]):
                 ref = d["audit"][i%len(POINTS)]
                 upload, = r["uploads"]
-                if upload["words"] != ref["upload"]["words"] or (v == 22 and upload.get("rates") != 1):
+                if upload["words"] != ref["upload"]["words"] or (v >= 22 and upload.get("rates") != 1):
                     raise ValueError("unexpected rate upload")
                 if not ref["checked"] or any(ref[k] != r[k] for k in ("events","candidates")):
                     raise ValueError("incorrect sweep point")
@@ -179,17 +179,22 @@ def compare(folder):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("folder", nargs="?", type=Path, default=ROOT/"study/results")
+    ap.add_argument("--series", choices=("burst", "ii2"), default="burst")
     operation = ap.add_mutually_exclusive_group()
-    operation.add_argument("--measure", choices=(21,22), type=int)
+    operation.add_argument("--measure", choices=(21,22,23), type=int)
     operation.add_argument("--check-batches", action="store_true")
     ap.add_argument("--board-meter", default="auto")
     ap.add_argument("--cycles", type=int, default=10)
     args = ap.parse_args()
+    if args.measure and args.measure not in SERIES[args.series]:
+        ap.error("selected version is outside the requested series")
     if args.check_batches:
         from stage3.w7_memory_cases import generate
         generate(ROOT/MODELS)
         args.folder.mkdir(parents=True, exist_ok=True)
-        (args.folder/"w7_burst_22_batches.json").write_text(json.dumps(check_batches(), allow_nan=False)+"\n")
+        version = SERIES[args.series][-1]
+        (args.folder/f"w7_{args.series}_{version}_batches.json").write_text(
+            json.dumps(check_batches(version), allow_nan=False)+"\n")
     elif args.measure:
         if args.cycles < 1:
             ap.error("expected a positive cycle count")
@@ -200,6 +205,6 @@ if __name__ == "__main__":
             supervise.LOG = Path(tmp)/"rates.jsonl"
             os.environ["SSA_MODEL_CACHE"] = tmp
             report = measure(args.measure, args.board_meter, args.cycles)
-        (args.folder/f"w7_burst_{args.measure}_rates.json").write_text(json.dumps(report, allow_nan=False)+"\n")
+        (args.folder/f"w7_{args.series}_{args.measure}_rates.json").write_text(json.dumps(report, allow_nan=False)+"\n")
     else:
-        compare(args.folder)
+        compare(args.folder, args.series)

@@ -1,4 +1,4 @@
-"""Run matched resident W7 v19–v22 board measurements or audit saved trials."""
+"""Run matched resident W7 v19–v23 board measurements or audit saved trials."""
 import argparse
 import json
 import math
@@ -16,8 +16,8 @@ sys.path.insert(0, str(ROOT))
 from study.w7_prefetch import CASES, MODELS
 from study.w7_wide_compare import match, read, stats
 
-SERIES = {"pair": (19, 20), "quad": (20, 21), "burst": (21, 22)}
-FLAGS = {19: "--prefetch", 20: "--pair", 21: "--quad", 22: "--burst"}
+SERIES = {"pair": (19, 20), "quad": (20, 21), "burst": (21, 22), "ii2": (22, 23)}
+FLAGS = {19: "--prefetch", 20: "--pair", 21: "--quad", 22: "--burst", 23: "--ii2"}
 
 
 def release(version):
@@ -71,13 +71,21 @@ def coupled_egfr(path):
 
 
 def timing_cases(series):
-    if series == "burst":
-        return dict(TIMINGS, egfr5=f"--model {MODELS}/egfr5.net --T .1 --fixed --repeats 8")
-    return TIMINGS
+    cases = TIMINGS.copy()
+    if series in ("burst", "ii2"):
+        cases["egfr5"] = f"--model {MODELS}/egfr5.net --T .1 --fixed --repeats 8"
+    if series == "ii2":
+        cases["repair"] = CASES["repair"]
+    return cases
 
 
 def energy_cases(series):
-    return dict(ENERGY, egfr5=("egfr5", .1, 5, 30)) if series == "burst" else ENERGY
+    cases = ENERGY.copy()
+    if series in ("burst", "ii2"):
+        cases["egfr5"] = ("egfr5", .1, 5, 30)
+    if series == "ii2":
+        cases["repair"] = ("repair", .1, 5, 180)
+    return cases
 
 
 def timings(folder, version, series="pair"):
@@ -143,6 +151,12 @@ def staged(link, variant, port, series="pair"):
                              thermal_replays=sum(bool(r.get("thermal_replay")) for r, _ in results),
                              first_c=results[0][0]["thermal_before"]["die_c"],
                              last_c=results[-1][0]["thermal_after"]["die_c"])
+                if series == "ii2":
+                    trial["updates"] = sum(r["updates"] for r, _ in results)
+                    trial["service_cycles"] = sum(r["scheduler_cycles"]["service"] for r, _ in results)
+                    if "repair_cycles" in results[0][0]:
+                        trial["repair_cycles"] = {
+                            k: sum(r["repair_cycles"][k] for r, _ in results) for k in results[0][0]["repair_cycles"]}
                 trials.append(trial)
                 print(name, jobs, "jobs", round(events/(end-start)/1e6, 3), "M/s",
                       round(trial["board_J_per_event"]*1e9, 2), "nJ/event", flush=True)
@@ -272,17 +286,38 @@ def audit_window(row, *, session=False):
         raise ValueError("energy trace mismatch")
 
 
+def audit_repair(counters, updates):
+    """Reconcile exclusive launch-cycle bins. Diagnostics overlap these bins."""
+    c = counters
+    if (any(type(v) is not int or v < 0 for v in c.values()) or c["issue"] != updates
+            or c["gap"] != updates or c["two_clock_issues"] > updates
+            or c["launch"] != sum(c[k] for k in ("issue", "gap", "edge_wait", "token_wait", "metadata_wait"))):
+        raise ValueError("bad repair cycle accounting")
+    return c["launch"]+c["drain"]+c["other"]
+
+
 def compare(folder, series="pair"):
     from ssafpga import images
     versions = SERIES[series]
     print(f"v{versions[0]} / v{versions[1]}   FPGA ms, staged M/s, first s and repeat ms")
     names = list(timing_cases(series))
-    if series == "burst" and any(folder.glob("w7_burst_*_bcr_repeat.json")):
+    if series in ("burst", "ii2") and any(folder.glob(f"w7_{series}_*_bcr_repeat.json")):
         names.append("bcr_repeat")
     for name in names:
         a, b = [read(folder, v, name, series=series) for v in versions]
         match(a, b)
         for x, y in zip(a["trials"], b["trials"], strict=True):
+            if series == "ii2":
+                from ssafpga import w7
+                parts = y["dram"] if a["supervisor"] else [y]
+                if sum(part["repair_cycles"]["issue"] for part in parts) != y["updates"]:
+                    raise ValueError("repair count differs from work count")
+                cycles = sum(audit_repair(r["repair_cycles"], r["repair_cycles"]["issue"]) for r in parts)
+                if cycles != round(y["repair_s"]*w7.PL_HZ):
+                    raise ValueError("repair time differs from cycle count")
+                for part in parts:
+                    if part["repair_cycles"]["metadata_wait"] != part["metadata_stall_cycles"]:
+                        raise ValueError("metadata stalls differ")
             for field in ("edge_reads", "metadata_reads"):
                 if a["supervisor"]:
                     x_reads = sum(r[field] for r in x["dram"])
@@ -314,6 +349,10 @@ def compare(folder, series="pair"):
             for key in ("board_meter", "board_channel", "board_events", "misses", "checked" if name in cases else "pins"):
                 if x[key] != y[key]:
                     raise ValueError(f"{name} differs on {key}")
+            if series == "ii2" and name in cases:
+                if x["updates"] != y["updates"]:
+                    raise ValueError(f"{name} updates differ")
+                audit_repair(y["repair_cycles"], y["updates"])
             for r in (x, y):
                 audit_window(r, session=session)
         def summarize(d):
@@ -326,12 +365,16 @@ def compare(folder, series="pair"):
                 latency = f" {median(r['end_to_end_s'] for r in rows):.4f} s end to end"
             return f"{rate/1e6:.3f} M/s {w:.3f} W {nj:.2f} nJ{latency}"
         print(name, summarize(a), "/", summarize(b))
+        if series == "ii2" and name in cases and b["trials"][0]["updates"]:
+            counters = [row["repair_cycles"] for row in b["trials"]]
+            print("   v23 cycles/update", *(f"{k}={median(c[k]/c['issue'] for c in counters):.3f}"
+                                          for k in counters[0] if k not in ("issue", "gap")))
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("folder", nargs="?", type=Path, default=ROOT/"study/results")
-    ap.add_argument("--series", choices=SERIES, default="pair", help="pair compares v19/v20, quad compares v20/v21, burst compares v21/v22")
+    ap.add_argument("--series", choices=SERIES, default="pair", help="pair compares v19/v20, quad compares v20/v21, burst compares v21/v22, ii2 compares v22/v23")
     ap.add_argument("--measure", type=int, choices=FLAGS)
     ap.add_argument("--part", choices=("timings", "energy", "both"), default="both")
     ap.add_argument("--board-meter", default="auto")
@@ -341,7 +384,7 @@ if __name__ == "__main__":
             ap.error(f"--series {args.series} expects versions {SERIES[args.series]}")
         from stage3.w7_memory_cases import generate
         generate(ROOT/MODELS)
-        if args.series == "burst":
+        if args.series in ("burst", "ii2"):
             coupled_egfr(ROOT/MODELS/"egfr5.net")
         args.folder.mkdir(exist_ok=True, parents=True)
         if args.part != "energy":

@@ -10,6 +10,7 @@ from ssafpga.moments import Moments
 def test_release_comparison_windows():
     from study.w7_pair import SERIES, audit_window, release
     from ssafpga import images
+    assert tuple(map(release, SERIES["ii2"])) == (images.W7_DDR_BURST, images.W7_DDR_II2)
     assert tuple(map(release, SERIES["quad"])) == (images.W7_DDR_PAIR, images.W7_DDR_QUAD)
     rows = [[k/10, 12., 1., 12.] for k in range(-1, 22)]
     readings = [gpp.Reading(*r) for r in rows]
@@ -25,6 +26,18 @@ def test_release_comparison_windows():
     rows[10][3] = 9.
     with pytest.raises(ValueError, match="trace mismatch"):
         audit_window(trial)
+
+
+def test_repair_counter_audit():
+    from study.w7_pair import audit_repair
+    c = dict(launch=253, issue=100, gap=100, edge_wait=2, token_wait=3,
+             metadata_wait=48, drain=49, other=11, credit_blocked=22,
+             return_idle=208, two_clock_issues=84)
+    assert audit_repair(c, 100) == 313
+    for changes in (dict(launch=254), dict(edge_wait=1), dict(gap=0, launch=153),
+                    dict(two_clock_issues=101), dict(other=-1)):
+        with pytest.raises(ValueError):
+            audit_repair({**c, **changes}, 100)
 
 
 def test_window_and_gross_energy():

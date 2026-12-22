@@ -69,7 +69,7 @@ approximation against independent exact trajectories.
 selected population means meet a simultaneous absolute error target or
 the trajectory cap is reached. [Exact batches on CPU, persistent CUDA
 and ZC706 over 10G](docs/v19_execution.md) support both paths.
-The [programmable W7 PL DDR3 release](docs/w7_ddr_burst.md) supports up to
+The [programmable W7 PL DDR3 release](docs/w7_ddr_ii2.md) supports up to
 61,440 reactions and 2,048 species. System v20 covers large-scale spatial
 simulation and checkpointing.
 
@@ -93,7 +93,7 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_burst.md) | 61,440 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_ii2.md) | 61,440 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
@@ -141,6 +141,13 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [61,440-reaction decay](study/results/w7_pair_20_decay60.json) | Paired cold selection, v20 | 4.456 M/s |
 | [61,440-reaction decay](study/results/w7_quad_21_decay60.json) | Four-way cold selection, W7 v21 | **5.337 M/s** |
 | [61,440-reaction decay](study/results/w7_burst_22_decay60.json) | Eight-way cold selection and pipelined repair, W7 v22 | **6.440 M/s** |
+
+[W7 v23](docs/w7_ddr_ii2.md) adds a two-clock repair pipeline and
+per-group memory stall counters. Matched 10G runs raised staged throughput
+from **16.71 to 19.02 M/s** for 16,384 reactions with local metadata
+and from **1.39 to 1.48 M/s** for 61,440 with strided repair. On 1,024
+diffuse decay trajectories, the file-to-JSON median fell from 3.478 to
+3.433 s and gross board energy rose from 3.001 to 3.056 µJ/event.
 
 In a [matched v21 and v22 comparison](docs/w7_ddr_burst.md), the 1,024-stream
 decay workload took **4.209 / 3.657 s** from file to JSON. Gross board

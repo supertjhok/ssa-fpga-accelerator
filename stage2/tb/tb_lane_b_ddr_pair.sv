@@ -1,6 +1,11 @@
 `timescale 1ns/1ps
 // Check exact boundaries at both levels, independently of the SSA RNG.
 module tb_lane_b_ddr_pair;
+`ifdef DDR_II2
+    localparam bit II2=1;
+`else
+    localparam bit II2=0;
+`endif
 `ifdef DDR_BURST
     localparam bit BURST=1;
 `else
@@ -27,7 +32,7 @@ module tb_lane_b_ddr_pair;
         pipeline[0] <= {memory[lookup+7],memory[lookup+6],memory[lookup+5],memory[lookup+4],memory[lookup+3],memory[lookup+2],memory[lookup+1],memory[lookup]};
         for (int i=1;i<=3;i++) pipeline[i] <= pipeline[i-1];
     end
-    lane_b_ddr_cold #(.PIPE(1),.WIDE(1),.PAIR(1),.QUAD(QUAD),.BURST(BURST)) dut (
+    lane_b_ddr_cold #(.PIPE(1),.WIDE(1),.PAIR(1),.QUAD(QUAD),.BURST(BURST),.II2(II2)) dut (
         .clk,.rst,.load,.addr,.value,.data,.patch,.leaf,.delta,.launch,.init(1'b0),
         .entry({7'd127,residual}),.missed(16'h8000),.can_start,.request,.rx,.lookup,
         .mass(pipeline[3][63:0]),.mass_odd(pipeline[3][127:64]),.mass_high(pipeline[3][255:128]),.mass_upper(pipeline[3][511:256]),.selected,.result_slot,
@@ -49,7 +54,7 @@ module tb_lane_b_ddr_pair;
         patch=1;
         @(negedge clk);
         patch=0;
-        repeat(BURST ? 2 : 5) @(negedge clk);
+        repeat(II2 ? 1 : BURST ? 2 : 5) @(negedge clk);
     endtask
     initial begin
         #40000000;
@@ -98,6 +103,11 @@ module tb_lane_b_ddr_pair;
         if (BURST) begin
             update(1,64'd2);
             update(1,-64'd2);
+            if (II2) begin
+                @(negedge clk);
+                update(1,64'd1);
+                update(1,-64'd1);
+            end
         end
         update(1,-64'd3);
         update(65,64'd1);

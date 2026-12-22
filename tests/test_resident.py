@@ -10,7 +10,7 @@ from ssafpga import Model, Preferences, engines as E, gpu_policy, images, net, r
 from ssafpga.v19_board import ExactBoard
 
 DIRECT = "img_9x16x16_net"
-DDR = images.W7_DDR_BURST
+DDR = images.W7_DDR_II2
 
 
 @pytest.fixture
@@ -28,6 +28,7 @@ def test_image_choice_load_and_alignment(problem, saved):
     def best(counts, loaded=DDR, reuse=1, policy="auto"):
         return R.options(problem, counts, loaded, policy, reuse, 63210)[0]
     assert best([4096])[0]["image"] == DDR
+    assert best([4096], images.W7_DDR_BURST)[0]["image"] == images.W7_DDR_BURST
     assert best([4096], images.W7_DDR_QUAD)[0]["image"] == images.W7_DDR_QUAD
     assert best([4096], reuse=30)[0]["image"] == DIRECT
     assert best([4096], policy="direct")[0]["image"] == DIRECT

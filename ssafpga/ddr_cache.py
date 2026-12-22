@@ -107,7 +107,7 @@ def _channels(encoded):
 
 
 def feedback_path(program, slots):
-    suffix = ".v22" if program.variant == images.W7_DDR_BURST else ""
+    suffix = f".v{images.W7_SERVERS[program.variant]}" if program.variant in images.BURST_IMAGES else ""
     return directory() / f"{program.cache_key}.{slots}{suffix}.json"
 
 
@@ -133,7 +133,7 @@ def learn(program, slots, counts, pins=None, cold_refreshes=0, *, row=None):
     if program.cache_key:
         try:
             profile = {}
-            if program.variant == images.W7_DDR_BURST and row:
+            if program.variant in images.BURST_IMAGES and row:
                 cycles = row["scheduler_cycles"]
                 profile = dict(cold_cycles=cycles["cold"], service_cycles=cycles["service"],
                                restored=row["restored"], load_us=round(row["load_s"]*1e6),
@@ -202,7 +202,7 @@ def residency(program, slots):
         source = "mfk"
     else:
         return dict(pins=program.pins, source="topology", savings_us=[])
-    if program.variant == images.W7_DDR_BURST:
+    if program.variant in images.BURST_IMAGES:
         return _burst_residency(program, previous, predicted, source)
     # ZC706 v12 measured ~1.5 ms for 4095 left sums, ~0.8 us/descriptor,
     # and ~2.1 us per replay. Retain at least one block for a live model.

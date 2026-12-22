@@ -199,7 +199,7 @@ endmodule
 // After drain, walk up to 64 group sums then up to 64 exact masses via
 // the repair RAM's idle read port. Signed deltas are applied modulo 2^64
 // under the repair engine's checked global sum. No stale DDR tree copies.
-module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0) (
+module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, II2=0) (
     output wire can_start,reserve,
     output wire [3:0] result_slot,
     input wire clk,rst,init,load,
@@ -244,22 +244,26 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0) 
     wire [63:0] b = totals_q[0];
     wire [63:0] b_odd;
     logic [2:0] parity,parity_q;
-    logic [12:0] dest;
+    logic [12:0] dest,dest_q;
     logic [2:0] updating;
     wire fill = load && addr==31;
     wire [12:0] read_g = patch ? leaf[18:6] : {page,group_idx};
-    wire [12:0] write_g = fill ? value[12:0] : dest;
+    wire [12:0] commit_group = II2 ? dest_q : dest;
+    wire [12:0] write_g = fill ? value[12:0] : commit_group;
     for (genvar p=0;p<WORDS;p++) begin : totals
         (* ram_style="block" *) logic [63:0] sums [8192/WORDS];
         logic [63:0] a,q,forwarded;
-        logic bypass;
+        logic bypass,early_bypass;
         always_ff @(posedge clk) begin
             a <= sums[read_g[12:SHIFT]];
             // At interval three a patch may read the very group
             // being written. Forward its new total past the RAM read.
-            bypass <= patch && updating[2] && read_g==dest;
+            // At interval two the next patch reads one cycle before
+            // writeback. revised is available at its second read stage.
+            early_bypass <= patch && updating[1] && read_g==dest;
+            bypass <= patch && updating[2] && read_g==commit_group;
             forwarded <= revised;
-            q <= BURST && bypass ? forwarded : a;
+            q <= II2 && early_bypass ? revised : BURST && bypass ? forwarded : a;
             if ((fill || updating[2]) && ((write_g & (WORDS-1))==p))
                 sums[write_g[12:SHIFT]] <= fill ? data : revised;
         end
@@ -271,6 +275,7 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0) 
         parity <= read_g[2:0] & (WORDS-1);
         parity_q <= parity;
         if (patch) dest <= leaf[18:6];
+        dest_q <= dest;
         change_q <= delta;
         change_qq <= change_q;
         revised <= totals_q[parity_q]+change_qq;

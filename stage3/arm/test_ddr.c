@@ -43,7 +43,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_BURST)
+#if defined(SSA_W7_II2)
+    REG[0]=0x55c30101u;
+#elif defined(SSA_W7_BURST)
     REG[0]=0x55c20101u;
 #elif defined(SSA_W7_QUAD)
     REG[0]=0x55c10101u;

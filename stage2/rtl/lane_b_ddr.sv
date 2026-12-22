@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0) (
     output wire dram_req,dram_wr,
     output wire hold_reads,
     output wire [15:0] dram_line,
@@ -40,6 +40,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire loading,cfg_we,hp_fault,cold_fault,hp_replay;
     wire edge_req,meta_req;
     wire [2:0] peak_meta;
+    wire [31:0] repair_profile [8];
     wire [31:0] mixed_reads,meta_stalls;
     wire [15:0] meta_line;
     logic [31:0] meta_reads,early_searches,across_rounds;
@@ -219,7 +220,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire [6:0] block_id;
     wire [63:0] residual;
     wire root_valid;
-    lane_b_select #(.DEPTH(7),.LATE_MUX(HP)) root (.clk, .reset(rst),
+    lane_b_select #(.DEPTH(7),.LATE_MUX(HP),.II2(II2)) root (.clk, .reset(rst),
         .wr_valid(load && op_addr == 5), .wr_ready(), .wr_node(op_data[6:0]),
         .wr_left(data[63:0]), .patch, .leaf(key[18:12]), .delta(change),
         .valid(valid[13]), .ready(), .target(target[127:64]), .out_valid(root_valid),
@@ -232,7 +233,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         wire update = patch && pins[b] == {1'b1,key[18:12]};
         wire fill = load && op_data[14:12] == b;
         wire [11:0] index;
-        lane_b_select #(.LATE_MUX(HP)) sel (.clk, .reset(rst), .wr_valid(fill && op_addr == 6),
+        lane_b_select #(.LATE_MUX(HP),.II2(II2)) sel (.clk, .reset(rst), .wr_valid(fill && op_addr == 6),
             .wr_ready(), .wr_node(op_data[11:0]), .wr_left(data[63:0]),
             .patch(update), .leaf(key[11:0]), .delta(change),
             .valid(root_valid && match_pin[b]), .ready(), .target(residual),
@@ -403,8 +404,8 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign table_word = op_data;
             assign table_data = data;
         end
-        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST)) repair (
-            .peak_meta,.mixed_reads,.meta_stalls,
+        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2)) repair (
+            .profile(repair_profile),.peak_meta,.mixed_reads,.meta_stalls,
             .edge_req,.edge_line,.meta_req,.meta_line,.edge_valid(dram_ack && (!WIDE || state==SERVICE)),.edge_data(dram_result),.clk,.rst,.init,.load(table_we),.begin_rowset,.abort_job(fault),
             .bus_addr(table_addr),.bus_wdata(table_word),.hp_lookup,.data(table_data),.dirty,.done(done[15:0]),.cursor,.slots,
             .log_slot,.entry(exits[log_slot]),.fetch,.scan_slot,.result,.returned,
@@ -469,7 +470,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign more_reads = 0;
             assign {hp_slot,parity,hp_record[191:128]} = {search_slot,rx[0],selected_mass};
         end
-        lane_b_ddr_cold #(.PIPE(PIPE),.WIDE(WIDE),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST)) cold (.can_start,.reserve,.result_slot,.clk,.rst,.init,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
+        lane_b_ddr_cold #(.PIPE(PIPE),.WIDE(WIDE),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2)) cold (.can_start,.reserve,.result_slot,.clk,.rst,.init,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
             .patch(auto_patch),.leaf,.delta,.missed(todo),.slot(search_slot),.entry(requests[search_slot]),
             .launch,.request,.rx,.lookup(hp_lookup),.mass(peek_mass),.mass_odd(peek_odd),.mass_high(peek_high),.mass_upper(peek_upper),.selected(selected_mass),
             .fault(cold_fault),.hist_addr(bus_addr[6:0]),.histogram);
@@ -575,6 +576,8 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         if (PREFETCH && bus_addr==145) bus_rdata <= peak_meta;
         if (PREFETCH && bus_addr==146) bus_rdata <= mixed_reads;
         if (PREFETCH && bus_addr==147) bus_rdata <= meta_stalls;
+        if (II2) for (int i=0;i<8;i++)
+            if (bus_addr==148+i) bus_rdata <= repair_profile[i];
         if (HP && bus_addr==128) bus_rdata <= hp_reads;
         if (HP && bus_addr[11:7]==2) bus_rdata <= histogram;
         if (result && !busy) begin

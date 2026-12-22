@@ -21,7 +21,7 @@ def test_ddr_release_flags():
         assert parser.parse_args([]).variant == default
         for flag, version in (("--v12", 12), ("--proposals", 12), ("--auto", 13),
                               ("--hp", 14), ("--mig", 15), ("--pipe", 16),
-                              ("--flow", 17), ("--wide", 18), ("--prefetch", 19), ("--pair", 20), ("--quad", 21), ("--burst", 22)):
+                              ("--flow", 17), ("--wide", 18), ("--prefetch", 19), ("--pair", 20), ("--quad", 21), ("--burst", 22), ("--ii2", 23)):
             assert images.W7_SERVERS[parser.parse_args([flag]).variant] == version
         with pytest.raises(SystemExit):
             parser.parse_args(["--wide", "--prefetch"])
@@ -136,17 +136,18 @@ def test_mig_drift_and_restore(tmp_path_factory, model):
         ddr.decode(p, cmd, raw)
 
 
-@pytest.mark.parametrize("variant,header", [(images.W7_DDR_PIPE,23), (images.W7_DDR_FLOW,27), (images.W7_DDR_WIDE,30), (images.W7_DDR_PREFETCH,33), (images.W7_DDR_PAIR,33), (images.W7_DDR_QUAD,33), (images.W7_DDR_BURST,33)])
+@pytest.mark.parametrize("variant,header", [(images.W7_DDR_PIPE,23), (images.W7_DDR_FLOW,27), (images.W7_DDR_WIDE,30), (images.W7_DDR_PREFETCH,33), (images.W7_DDR_PAIR,33), (images.W7_DDR_QUAD,33), (images.W7_DDR_BURST,33), (images.W7_DDR_II2,41)])
 def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, variant, header):
     from ssafpga import ddr_cache
     monkeypatch.setenv("SSA_MODEL_CACHE", str(tmp_path))
     fw = build(tmp_path_factory, "-DSSA_W7_PROPOSALS", "-DSSA_W7_DDR_AUTO", "-DSSA_W7_DDR_HP",
                "-DSSA_W7_MIG", "-DSSA_W7_PIPE", *(["-DSSA_W7_FLOW"] if header>=27 else []),
                *(["-DSSA_W7_WIDE"] if header>=30 else []),
-               *(["-DSSA_W7_PREFETCH"] if header==33 else []),
-               *(["-DSSA_W7_PAIR"] if variant in (images.W7_DDR_PAIR, images.W7_DDR_QUAD, images.W7_DDR_BURST) else []),
-               *(["-DSSA_W7_QUAD"] if variant in (images.W7_DDR_QUAD, images.W7_DDR_BURST) else []),
-               *(["-DSSA_W7_BURST"] if variant==images.W7_DDR_BURST else []))
+               *(["-DSSA_W7_PREFETCH"] if header>=33 else []),
+               *(["-DSSA_W7_PAIR"] if variant in (images.W7_DDR_PAIR, images.W7_DDR_QUAD, *images.BURST_IMAGES) else []),
+               *(["-DSSA_W7_QUAD"] if variant in (images.W7_DDR_QUAD, *images.BURST_IMAGES) else []),
+               *(["-DSSA_W7_BURST"] if variant in images.BURST_IMAGES else []),
+               *(["-DSSA_W7_II2"] if variant==images.W7_DDR_II2 else []))
     lhs = {0: 1, 1: 1, 2: 1, 3: 1}
     limit = 61440 if header>=30 else 40960
     nw = Network("large", list("abcd"), [1]*4, [Reaction(lhs, lhs, 0., 0., "0")]*limit, {})
@@ -160,7 +161,7 @@ def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, var
     raw = list(struct.unpack(f"<{header}I", result.stdout))
     assert raw[21]==(64512 if header>=30 else 30720)
     row, _ = ddr.decode(p,cmd,raw+[0]*(128+64))
-    if variant == images.W7_DDR_BURST:
+    if variant in images.BURST_IMAGES:
         original = p.order[-1]
         edited = p.reprice({original: replace(nw.reactions[original], c=0.25)})
         assert edited.order == p.order and edited.identity != p.identity
@@ -168,7 +169,7 @@ def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, var
         after = edited.command(73, 16, [0, 1, 2, 3, 127])
         result = fw(*p.chunks(), cmd, edited.rate_request, after)
         result.check_returncode()
-        patched = list(struct.unpack("<33I", result.stdout[132:]))
+        patched = list(struct.unpack(f"<{header}I", result.stdout[header*4:]))
         assert patched[12] and patched[21] == 49152 and patched[15] == limit//128
         assert not patched[17]
         assert b"error 43" in fw(*p.chunks(), cmd, edited.rate_request, cmd).stderr
@@ -187,7 +188,7 @@ def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, var
             bad[index] = 1
             with pytest.raises(net.NetError, match="spill or overlap"):
                 ddr.decode(p, cmd, bad)
-    if header==33:
+    if header>=33:
         assert row["peak_metadata_reads"] == row["mixed_reads"] == row["metadata_stall_cycles"] == 0
         for index in range(30, 33):
             bad = raw + [0]*(128+64)
@@ -197,7 +198,18 @@ def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, var
         traffic = raw + [0]*(128+64)
         traffic[3], traffic[20], traffic[22] = 32, 2, 4
         traffic[27], traffic[30:33] = 16, [4, 3, 17]
+        if header == 41:
+            traffic[13] = 148
+            traffic[33:41] = [84, 32, 1, 2, 49, 5, 11, 23]
+            for index in (33,34,35,36,40):
+                bad = traffic.copy()
+                bad[index] += 100
+                with pytest.raises(net.NetError, match="repair counters"):
+                    ddr.decode(p, cmd, bad)
         sample, _ = ddr.decode(p, cmd, traffic)
+        if header == 41:
+            assert sample["repair_cycles"]["other"] == 15
+            assert sample["repair_cycles"]["two_clock_issues"] == 23
         assert (sample["peak_metadata_reads"],sample["mixed_reads"],sample["metadata_stall_cycles"]) == (4,3,17)
         traffic[30] = 5
         with pytest.raises(net.NetError, match="repair prefetch"):
@@ -269,7 +281,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:10] == (images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:11] == (images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())

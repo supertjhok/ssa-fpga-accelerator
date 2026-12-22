@@ -4,7 +4,7 @@
 // Hold wr_valid through wr_ready. Writes quiesce and drain the pipeline
 // before changing any node. Keep requests off during a multi-word update.
 `default_nettype none
-module lane_b_select #(parameter int DEPTH = 12, parameter bit LATE_MUX = 0) (
+module lane_b_select #(parameter int DEPTH = 12, parameter bit LATE_MUX = 0, II2 = 0) (
     input wire clk,
     input wire reset,
     input wire wr_valid,
@@ -12,7 +12,8 @@ module lane_b_select #(parameter int DEPTH = 12, parameter bit LATE_MUX = 0) (
     input wire [DEPTH-1:0] wr_node,
     input wire [63:0] wr_left,
     // During a drained repair, update every affected left sum in parallel.
-    // Separate launches by at least four clocks (read, add, write, settle).
+    // II2 forwards a simultaneous patch read and write. Otherwise allow
+    // three clocks for read, add and write before the next patch.
     input wire patch,
     input wire [DEPTH-1:0] leaf,
     input wire [63:0] delta,
@@ -62,6 +63,7 @@ module lane_b_select #(parameter int DEPTH = 12, parameter bit LATE_MUX = 0) (
         wire [AW-1:0] index = store ? store_addr : write_addr;
         logic [63:0] mem [SIZE];
         logic [63:0] revised;
+        logic collision;
         logic [63:0] left, value;
         logic [DEPTH-1:0] path, next_path;
         wire [64:0] difference = {1'b0,value} - {1'b0,left};
@@ -70,7 +72,10 @@ module lane_b_select #(parameter int DEPTH = 12, parameter bit LATE_MUX = 0) (
             left <= mem[patch ? patch_addr : read_addr];
             // Modular subtraction handles decreases. The global sum is
             // checked by the repair controller before resuming issue.
-            revised <= left + change;
+            // The old left value can be undefined on a same-address
+            // BRAM collision. Keep the prior write until the next add.
+            collision <= patch && store && !leaf_w[SIDE] && patch_addr==store_addr;
+            if (!II2 || patch_q) revised <= (II2 && collision ? revised : left) + change;
             value <= residual[d];
             path <= prefix[d];
             // Borrow selects the left child. Equality goes right, even

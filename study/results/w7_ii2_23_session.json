@@ -1,0 +1,991 @@
+{
+  "model": "BCR",
+  "T": 0.1,
+  "slots": 16,
+  "seed": 73,
+  "capacity": 4096,
+  "image": "img_w7_ddr_ii2_net",
+  "transport": "10G UDP",
+  "supervisor": true,
+  "fixed": false,
+  "pin_count": null,
+  "session": true,
+  "metering": "cached",
+  "first_s": 3.7857593999942765,
+  "repeat_median_s": 0.11861274999682792,
+  "repeat_events_s": 37339721.068084545,
+  "trials": [
+    {
+      "parse_s": 0.09564240000327118,
+      "meter_s": 1.654062100002193,
+      "event_hint_source": null,
+      "baseline": "fresh",
+      "baseline_age_s": 0.0,
+      "analysis_s": 0.23156449999078177,
+      "setup_s": 1.6289366999990307,
+      "production_s": 0.16875250000157394,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 3.7857593999942765,
+      "end_to_end_events_s": 1169901.8696240168,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438843137,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "uploads": [],
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3,
+          6
+        ]
+      ],
+      "cache": "miss",
+      "warm_tables": 1,
+      "load_s": 0.002387955,
+      "repair_s": 0.000631755,
+      "setup_bytes": 1271424,
+      "reused_lists": 1,
+      "dram": [
+        {
+          "thermal_before": {
+            "die_c": 49.46290283203126,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.96865234375,
+            "recal_count": 3
+          },
+          "thermal_after": {
+            "die_c": 49.46290283203126,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.96865234375,
+            "recal_count": 3
+          },
+          "edge_reads": 2764,
+          "written_lines": 0,
+          "recalibrated": false,
+          "peak_reads": 2,
+          "scheduler_cycles": {
+            "issue": 17181978,
+            "drain": 17841,
+            "cold": 0,
+            "service": 126351
+          },
+          "metadata_reads": 0,
+          "early_searches": 0,
+          "overlap_rounds": 0,
+          "peak_metadata_reads": 0,
+          "mixed_reads": 0,
+          "metadata_stall_cycles": 0,
+          "repair_cycles": {
+            "launch": 87675,
+            "issue": 38431,
+            "gap": 38431,
+            "edge_wait": 7472,
+            "token_wait": 3341,
+            "metadata_wait": 0,
+            "drain": 15876,
+            "other": 22800,
+            "credit_blocked": 0,
+            "return_idle": 86930,
+            "two_clock_issues": 36705
+          }
+        }
+      ],
+      "descriptor_reads": 0,
+      "cold_refreshes": 0,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473684,
+      "misses": 0,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.086631345,
+      "t": [
+        0.0,
+        0.168
+      ]
+    },
+    {
+      "parse_s": 1.7999991541728377e-06,
+      "meter_s": 0.00015320000238716602,
+      "event_hint_source": null,
+      "baseline": "cached",
+      "baseline_age_s": 0.629219299997203,
+      "analysis_s": 0.006433600006857887,
+      "setup_s": 0.00019320000137668103,
+      "production_s": 0.10930090000329074,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 0.12311400000180583,
+      "end_to_end_events_s": 35974519.55045759,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438843137,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "uploads": [],
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3,
+          6
+        ]
+      ],
+      "cache": "miss",
+      "warm_tables": 1,
+      "load_s": 0.002388015,
+      "repair_s": 0.000631435,
+      "setup_bytes": 1271424,
+      "reused_lists": 1,
+      "dram": [
+        {
+          "thermal_before": {
+            "die_c": 49.21682128906252,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.7225708007812501,
+            "recal_count": 3
+          },
+          "thermal_after": {
+            "die_c": 49.58594360351566,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 2.091693115234375,
+            "recal_count": 3
+          },
+          "edge_reads": 2764,
+          "written_lines": 0,
+          "recalibrated": false,
+          "peak_reads": 2,
+          "scheduler_cycles": {
+            "issue": 17181978,
+            "drain": 17841,
+            "cold": 0,
+            "service": 126287
+          },
+          "metadata_reads": 0,
+          "early_searches": 0,
+          "overlap_rounds": 0,
+          "peak_metadata_reads": 0,
+          "mixed_reads": 0,
+          "metadata_stall_cycles": 0,
+          "repair_cycles": {
+            "launch": 87611,
+            "issue": 38431,
+            "gap": 38431,
+            "edge_wait": 7235,
+            "token_wait": 3514,
+            "metadata_wait": 0,
+            "drain": 15876,
+            "other": 22800,
+            "credit_blocked": 0,
+            "return_idle": 87091,
+            "two_clock_issues": 36640
+          }
+        }
+      ],
+      "descriptor_reads": 0,
+      "cold_refreshes": 0,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473684,
+      "misses": 0,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.0866310425,
+      "t": [
+        0.0,
+        0.109
+      ]
+    },
+    {
+      "parse_s": 3.9998849388211966e-07,
+      "meter_s": 0.00014009998994879425,
+      "event_hint_source": null,
+      "baseline": "cached",
+      "baseline_age_s": 0.7518380999972578,
+      "analysis_s": 0.005585699997027405,
+      "setup_s": 0.00029460000223480165,
+      "production_s": 0.10539349999453407,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 0.11824719999276567,
+      "end_to_end_events_s": 37455153.27441972,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438843137,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "uploads": [],
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3,
+          6
+        ]
+      ],
+      "cache": "miss",
+      "warm_tables": 1,
+      "load_s": 0.0023877525,
+      "repair_s": 0.000632225,
+      "setup_bytes": 1271424,
+      "reused_lists": 1,
+      "dram": [
+        {
+          "thermal_before": {
+            "die_c": 49.33986206054692,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.845611572265625,
+            "recal_count": 3
+          },
+          "thermal_after": {
+            "die_c": 49.33986206054692,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.845611572265625,
+            "recal_count": 3
+          },
+          "edge_reads": 2764,
+          "written_lines": 0,
+          "recalibrated": false,
+          "peak_reads": 2,
+          "scheduler_cycles": {
+            "issue": 17181978,
+            "drain": 17841,
+            "cold": 0,
+            "service": 126445
+          },
+          "metadata_reads": 0,
+          "early_searches": 0,
+          "overlap_rounds": 0,
+          "peak_metadata_reads": 0,
+          "mixed_reads": 0,
+          "metadata_stall_cycles": 0,
+          "repair_cycles": {
+            "launch": 87769,
+            "issue": 38431,
+            "gap": 38431,
+            "edge_wait": 7436,
+            "token_wait": 3471,
+            "metadata_wait": 0,
+            "drain": 15876,
+            "other": 22800,
+            "credit_blocked": 0,
+            "return_idle": 87212,
+            "two_clock_issues": 36643
+          }
+        }
+      ],
+      "descriptor_reads": 0,
+      "cold_refreshes": 0,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473684,
+      "misses": 0,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.0866318725,
+      "t": [
+        0.0,
+        0.105
+      ]
+    },
+    {
+      "parse_s": 5.00003807246685e-07,
+      "meter_s": 0.00016239999968092889,
+      "event_hint_source": null,
+      "baseline": "cached",
+      "baseline_age_s": 0.8712908000015887,
+      "analysis_s": 0.006520999988424592,
+      "setup_s": 0.0002511000056983903,
+      "production_s": 0.10531970000010915,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 0.12388679999276064,
+      "end_to_end_events_s": 35750112.20129027,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438843137,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "uploads": [],
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3,
+          6
+        ]
+      ],
+      "cache": "miss",
+      "warm_tables": 1,
+      "load_s": 0.00238849,
+      "repair_s": 0.00063187,
+      "setup_bytes": 1271424,
+      "reused_lists": 1,
+      "dram": [
+        {
+          "thermal_before": {
+            "die_c": 49.46290283203126,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.96865234375,
+            "recal_count": 3
+          },
+          "thermal_after": {
+            "die_c": 49.33986206054692,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.845611572265625,
+            "recal_count": 3
+          },
+          "edge_reads": 2764,
+          "written_lines": 0,
+          "recalibrated": false,
+          "peak_reads": 2,
+          "scheduler_cycles": {
+            "issue": 17181978,
+            "drain": 17841,
+            "cold": 0,
+            "service": 126374
+          },
+          "metadata_reads": 0,
+          "early_searches": 0,
+          "overlap_rounds": 0,
+          "peak_metadata_reads": 0,
+          "mixed_reads": 0,
+          "metadata_stall_cycles": 0,
+          "repair_cycles": {
+            "launch": 87698,
+            "issue": 38431,
+            "gap": 38431,
+            "edge_wait": 7354,
+            "token_wait": 3482,
+            "metadata_wait": 0,
+            "drain": 15876,
+            "other": 22800,
+            "credit_blocked": 0,
+            "return_idle": 87109,
+            "two_clock_issues": 36649
+          }
+        }
+      ],
+      "descriptor_reads": 0,
+      "cold_refreshes": 0,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473684,
+      "misses": 0,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.0866314175,
+      "t": [
+        0.0,
+        0.105
+      ]
+    },
+    {
+      "parse_s": 5.00003807246685e-07,
+      "meter_s": 0.00015500000154133886,
+      "event_hint_source": null,
+      "baseline": "cached",
+      "baseline_age_s": 0.9948996000020998,
+      "analysis_s": 0.006007000003592111,
+      "setup_s": 0.0002201000024797395,
+      "production_s": 0.10303490000660531,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 0.11603399999148678,
+      "end_to_end_events_s": 38169562.37245071,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438843137,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "uploads": [],
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3,
+          6
+        ]
+      ],
+      "cache": "miss",
+      "warm_tables": 1,
+      "load_s": 0.00238853,
+      "repair_s": 0.00063103,
+      "setup_bytes": 1271424,
+      "reused_lists": 1,
+      "dram": [
+        {
+          "thermal_before": {
+            "die_c": 49.46290283203126,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.96865234375,
+            "recal_count": 3
+          },
+          "thermal_after": {
+            "die_c": 49.70898437500006,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 2.2147338867187503,
+            "recal_count": 3
+          },
+          "edge_reads": 2764,
+          "written_lines": 0,
+          "recalibrated": false,
+          "peak_reads": 2,
+          "scheduler_cycles": {
+            "issue": 17181978,
+            "drain": 17841,
+            "cold": 0,
+            "service": 126206
+          },
+          "metadata_reads": 0,
+          "early_searches": 0,
+          "overlap_rounds": 0,
+          "peak_metadata_reads": 0,
+          "mixed_reads": 0,
+          "metadata_stall_cycles": 0,
+          "repair_cycles": {
+            "launch": 87530,
+            "issue": 38431,
+            "gap": 38431,
+            "edge_wait": 7335,
+            "token_wait": 3333,
+            "metadata_wait": 0,
+            "drain": 15876,
+            "other": 22800,
+            "credit_blocked": 0,
+            "return_idle": 86864,
+            "two_clock_issues": 36702
+          }
+        }
+      ],
+      "descriptor_reads": 0,
+      "cold_refreshes": 0,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473684,
+      "misses": 0,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.08663056,
+      "t": [
+        0.0,
+        0.103
+      ]
+    },
+    {
+      "parse_s": 5.00003807246685e-07,
+      "meter_s": 0.00015029999485705048,
+      "event_hint_source": null,
+      "baseline": "cached",
+      "baseline_age_s": 1.1103516000002855,
+      "analysis_s": 0.0051017000077990815,
+      "setup_s": 0.00026229998911730945,
+      "production_s": 0.10784810000041034,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 0.119688100006897,
+      "end_to_end_events_s": 37004238.51447873,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438843137,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "uploads": [],
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3,
+          6
+        ]
+      ],
+      "cache": "miss",
+      "warm_tables": 1,
+      "load_s": 0.002387825,
+      "repair_s": 0.000630985,
+      "setup_bytes": 1271424,
+      "reused_lists": 1,
+      "dram": [
+        {
+          "thermal_before": {
+            "die_c": 49.58594360351566,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 2.091693115234375,
+            "recal_count": 3
+          },
+          "thermal_after": {
+            "die_c": 49.21682128906252,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.7225708007812501,
+            "recal_count": 3
+          },
+          "edge_reads": 2764,
+          "written_lines": 0,
+          "recalibrated": false,
+          "peak_reads": 2,
+          "scheduler_cycles": {
+            "issue": 17181978,
+            "drain": 17841,
+            "cold": 0,
+            "service": 126197
+          },
+          "metadata_reads": 0,
+          "early_searches": 0,
+          "overlap_rounds": 0,
+          "peak_metadata_reads": 0,
+          "mixed_reads": 0,
+          "metadata_stall_cycles": 0,
+          "repair_cycles": {
+            "launch": 87521,
+            "issue": 38431,
+            "gap": 38431,
+            "edge_wait": 7203,
+            "token_wait": 3456,
+            "metadata_wait": 0,
+            "drain": 15876,
+            "other": 22800,
+            "credit_blocked": 0,
+            "return_idle": 87004,
+            "two_clock_issues": 36674
+          }
+        }
+      ],
+      "descriptor_reads": 0,
+      "cold_refreshes": 0,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473684,
+      "misses": 0,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.086630545,
+      "t": [
+        0.0,
+        0.108
+      ]
+    },
+    {
+      "parse_s": 4.00003045797348e-07,
+      "meter_s": 0.00014459999511018395,
+      "event_hint_source": null,
+      "baseline": "cached",
+      "baseline_age_s": 1.2318203000031644,
+      "analysis_s": 0.0065811999957077205,
+      "setup_s": 0.0002815000043483451,
+      "production_s": 0.10560650000115857,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 0.11897830000089016,
+      "end_to_end_events_s": 37224998.17165705,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438843137,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "uploads": [],
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3,
+          6
+        ]
+      ],
+      "cache": "miss",
+      "warm_tables": 1,
+      "load_s": 0.0023885175,
+      "repair_s": 0.000631765,
+      "setup_bytes": 1271424,
+      "reused_lists": 1,
+      "dram": [
+        {
+          "thermal_before": {
+            "die_c": 49.21682128906252,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.7225708007812501,
+            "recal_count": 3
+          },
+          "thermal_after": {
+            "die_c": 49.46290283203126,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.96865234375,
+            "recal_count": 3
+          },
+          "edge_reads": 2764,
+          "written_lines": 0,
+          "recalibrated": false,
+          "peak_reads": 2,
+          "scheduler_cycles": {
+            "issue": 17181978,
+            "drain": 17841,
+            "cold": 0,
+            "service": 126353
+          },
+          "metadata_reads": 0,
+          "early_searches": 0,
+          "overlap_rounds": 0,
+          "peak_metadata_reads": 0,
+          "mixed_reads": 0,
+          "metadata_stall_cycles": 0,
+          "repair_cycles": {
+            "launch": 87677,
+            "issue": 38431,
+            "gap": 38431,
+            "edge_wait": 7367,
+            "token_wait": 3448,
+            "metadata_wait": 0,
+            "drain": 15876,
+            "other": 22800,
+            "credit_blocked": 0,
+            "return_idle": 87044,
+            "two_clock_issues": 36665
+          }
+        }
+      ],
+      "descriptor_reads": 0,
+      "cold_refreshes": 0,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473684,
+      "misses": 0,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.0866314,
+      "t": [
+        0.0,
+        0.105
+      ]
+    },
+    {
+      "parse_s": 4.999892553314567e-07,
+      "meter_s": 0.0001441999920643866,
+      "event_hint_source": null,
+      "baseline": "cached",
+      "baseline_age_s": 1.3505162999936147,
+      "analysis_s": 0.006027100011124276,
+      "setup_s": 0.0002753000007942319,
+      "production_s": 0.10468270001001656,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 0.11749049999343697,
+      "end_to_end_events_s": 37696383.96506443,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438843137,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "uploads": [],
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3,
+          6
+        ]
+      ],
+      "cache": "miss",
+      "warm_tables": 1,
+      "load_s": 0.002388665,
+      "repair_s": 0.00063197,
+      "setup_bytes": 1271424,
+      "reused_lists": 1,
+      "dram": [
+        {
+          "thermal_before": {
+            "die_c": 49.58594360351566,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 2.091693115234375,
+            "recal_count": 3
+          },
+          "thermal_after": {
+            "die_c": 49.46290283203126,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.96865234375,
+            "recal_count": 3
+          },
+          "edge_reads": 2764,
+          "written_lines": 0,
+          "recalibrated": false,
+          "peak_reads": 2,
+          "scheduler_cycles": {
+            "issue": 17181978,
+            "drain": 17841,
+            "cold": 0,
+            "service": 126394
+          },
+          "metadata_reads": 0,
+          "early_searches": 0,
+          "overlap_rounds": 0,
+          "peak_metadata_reads": 0,
+          "mixed_reads": 0,
+          "metadata_stall_cycles": 0,
+          "repair_cycles": {
+            "launch": 87718,
+            "issue": 38431,
+            "gap": 38431,
+            "edge_wait": 7538,
+            "token_wait": 3318,
+            "metadata_wait": 0,
+            "drain": 15876,
+            "other": 22800,
+            "credit_blocked": 0,
+            "return_idle": 86902,
+            "two_clock_issues": 36740
+          }
+        }
+      ],
+      "descriptor_reads": 0,
+      "cold_refreshes": 0,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473684,
+      "misses": 0,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.0866315825,
+      "t": [
+        0.0,
+        0.104
+      ]
+    },
+    {
+      "parse_s": 8.999923011288047e-07,
+      "meter_s": 0.00014810000720899552,
+      "event_hint_source": null,
+      "baseline": "cached",
+      "baseline_age_s": 1.4678855999954976,
+      "analysis_s": 0.005662199997459538,
+      "setup_s": 0.0002277999883517623,
+      "production_s": 0.10558780000428669,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 3.4560798667371273e-09
+      },
+      "events": 4428967.0,
+      "end_to_end_s": 0.11804689999553375,
+      "end_to_end_events_s": 37518706.54941017,
+      "path": "10G",
+      "programmed": false,
+      "streams": 16,
+      "image_id": 1438843137,
+      "active_lanes": [
+        1
+      ],
+      "selector": "DDR",
+      "pinned": 0,
+      "blocks": 11,
+      "upload_s": 0.0,
+      "uploads": [],
+      "pins": [
+        0,
+        8,
+        3,
+        6
+      ],
+      "pin_history": [
+        [
+          0,
+          8,
+          3,
+          6
+        ]
+      ],
+      "cache": "miss",
+      "warm_tables": 1,
+      "load_s": 0.0023881525,
+      "repair_s": 0.000630645,
+      "setup_bytes": 1271424,
+      "reused_lists": 1,
+      "dram": [
+        {
+          "thermal_before": {
+            "die_c": 49.33986206054692,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.845611572265625,
+            "recal_count": 3
+          },
+          "thermal_after": {
+            "die_c": 49.46290283203126,
+            "calibrated_c": 47.494250488281295,
+            "drift_c": 1.96865234375,
+            "recal_count": 3
+          },
+          "edge_reads": 2764,
+          "written_lines": 0,
+          "recalibrated": false,
+          "peak_reads": 2,
+          "scheduler_cycles": {
+            "issue": 17181978,
+            "drain": 17841,
+            "cold": 0,
+            "service": 126129
+          },
+          "metadata_reads": 0,
+          "early_searches": 0,
+          "overlap_rounds": 0,
+          "peak_metadata_reads": 0,
+          "mixed_reads": 0,
+          "metadata_stall_cycles": 0,
+          "repair_cycles": {
+            "launch": 87453,
+            "issue": 38431,
+            "gap": 38431,
+            "edge_wait": 7148,
+            "token_wait": 3443,
+            "metadata_wait": 0,
+            "drain": 15876,
+            "other": 22800,
+            "credit_blocked": 0,
+            "return_idle": 86857,
+            "two_clock_issues": 36680
+          }
+        }
+      ],
+      "descriptor_reads": 0,
+      "cold_refreshes": 0,
+      "proposals": "fpga",
+      "repair": "fpga",
+      "hits": 5473684,
+      "misses": 0,
+      "barriers": 312,
+      "scans": 324,
+      "updates": 38431,
+      "run_s": 0.08663023,
+      "t": [
+        0.0,
+        0.105
+      ]
+    }
+  ]
+}

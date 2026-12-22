@@ -91,7 +91,7 @@ class Program:
         program.upper_total = total
         if self.cache_key:
             program.cache_key = "rates-" + hashlib.sha256(payload).hexdigest()
-        if self.variant == images.W7_DDR_BURST and 12+2*len(pairs) <= net.PROG_MAX_W:
+        if self.variant in images.BURST_IMAGES and 12+2*len(pairs) <= net.PROG_MAX_W:
             program.rate_request = (RATES, self.ticket, len(words), *self.identity, program.ticket,
                                     *program.identity, *(x for pair in sorted(pairs) for x in pair))
         return program
@@ -281,7 +281,8 @@ def decode(program, command, out):
         words = (program.pin_limit+3)//4
         pins = [v-128 for word in command[-words:] for v in word.to_bytes(4, "little") if v]
     header = {
-        **dict.fromkeys(images.PREFETCH_IMAGES, 33), images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
+        **dict.fromkeys(images.PREFETCH_IMAGES, 33), images.W7_DDR_II2: 41,
+        images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
         images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16,
     }.get(program.variant, HEADER)
     if (len(out) != header+count+n*slots or out[7] != mode or out[10:12] != [n, count]
@@ -310,7 +311,7 @@ def decode(program, command, out):
                 raise net.NetError("invalid PL DDR calibration or restore state")
             max_lines = 64512 if program.variant in images.WIDE_IMAGES else 3*w7.ddr_limit(program.variant)//4
             # v22 can reuse PS tables while refreshing a descriptor prefix.
-            partial = program.variant == images.W7_DDR_BURST and row["warm_tables"] and out[21]
+            partial = program.variant in images.BURST_IMAGES and row["warm_tables"] and out[21]
             if (not partial and row["warm_tables"] != (out[21] == 0)) or out[21] > max_lines or out[20] > row["updates"]:
                 raise net.NetError("invalid PL DDR traffic counters")
         if program.variant in images.PIPE_IMAGES:
@@ -323,9 +324,20 @@ def decode(program, command, out):
                         or out[31] > out[20] + out[27] or (not out[27] and (out[31] or out[32]))):
                     raise net.NetError("invalid repair prefetch counters")
                 row.update(peak_metadata_reads=out[30], mixed_reads=out[31], metadata_stall_cycles=out[32])
-            if out[22] > (7 if program.variant == images.W7_DDR_BURST else 4) or bool(out[22])!=bool(out[14] or out[20]):
+            if out[22] > (7 if program.variant in images.BURST_IMAGES else 4) or bool(out[22])!=bool(out[14] or out[20]):
                 raise net.NetError("invalid outstanding PL DDR read count")
             row.update(peak_reads=out[22])
+            if program.variant == images.W7_DDR_II2 and mode == PROPOSALS:
+                launch, gap, edge, token, drain, credit, idle, fast = out[33:41]
+                # Counters are unsigned 32-bit clocks. A very long job
+                # can wrap the launch and repair totals.
+                mask = 0xffffffff
+                if (launch != ((out[3]+gap+edge+token+out[32]) & mask) or fast > out[3]
+                        or gap != out[3] or (not out[27] and credit)):
+                    raise net.NetError("inconsistent W7 repair counters")
+                row["repair_cycles"] = dict(launch=launch, issue=out[3], gap=gap, edge_wait=edge,
+                    token_wait=token, metadata_wait=out[32], drain=drain, other=(out[13]-launch-drain)&mask,
+                    credit_blocked=credit, return_idle=idle, two_clock_issues=fast)
             if program.variant in images.FLOW_IMAGES:
                 row["scheduler_cycles"] = dict(zip(("issue", "drain", "cold", "service"), out[23:27]))
         row.update(memory="PL DDR3", thermal_before=before, thermal_after=after,

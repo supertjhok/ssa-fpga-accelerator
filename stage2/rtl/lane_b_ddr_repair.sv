@@ -2,7 +2,8 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0) (
+    output logic [31:0] profile [8],
     output logic [31:0] mixed_reads,meta_stalls,
     output logic [2:0] peak_meta,
     output wire edge_req,meta_req,
@@ -129,7 +130,9 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         always_ff @(posedge clk) begin
             section <= ahead_data[64*scan[3:2] +: 64];
             part <= scan[1:0];
-            id <= section[16*part +: 16];
+            // Register the full edge pick, then check pair reuse and
+            // credits. scan stays fixed under downstream backpressure.
+            id <= II2 ? ahead_data[16*scan[3:0] +: 16] : section[16*part +: 16];
             if (rst || init || abort_job || error) begin
                 scanning <= 0;
                 sampled <= 0;
@@ -143,7 +146,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 decoded <= 0;
             end else begin
                 sampled <= scanning && ahead_valid && !advance && !full;
-                decoded <= sampled && !advance;
+                decoded <= (II2 ? scanning && ahead_valid : sampled) && !advance;
                 if (advance) begin
                     tokens[tail[2:0]] <= {distinct_pair,id[0]};
                     tail <= tail+1'b1;
@@ -196,6 +199,30 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                     mixed_reads <= mixed_reads+1'b1;
                 if (state==LAUNCH && gap==0 && head!=tail && token[1] && produced==consumed)
                     meta_stalls <= meta_stalls+1'b1;
+            end
+        end
+        if (II2) begin : counters
+            // Each LAUNCH clock is exactly one of issue, mandatory gap,
+            // missing CSR line, missing token or waiting for metadata.
+            // Credit, return and interval counters are overlapping diagnostics.
+            wire launch = state==LAUNCH;
+            wire eligible = launch && gap==0;
+            logic [1:0] issued;
+            wire [7:0] count;
+            assign count[0] = launch;
+            assign count[1] = launch && gap!=0;
+            assign count[2] = eligible && !edge_hit;
+            assign count[3] = eligible && edge_hit && head==tail;
+            assign count[4] = state==DRAIN;
+            assign count[5] = decoded && !full && distinct_pair && !read_credit;
+            assign count[6] = |pending_reads && !edge_valid;
+            assign count[7] = issue && issued[1];
+            always_ff @(posedge clk) begin
+                issued <= (rst || init) ? 0 : {issued[0],issue};
+                for (int i=0;i<8;i++) begin
+                    if (rst || init) profile[i] <= 0;
+                    else if (count[i]) profile[i] <= profile[i]+1;
+                end
             end
         end
     end else if (WIDE) begin : spill
@@ -421,9 +448,9 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 LAUNCH: if (issue) begin
                     updates <= updates+1;
                     pos <= pos+1'b1;
-                    // Three clocks separate updates in one unique CSR row.
+                    // Each reader occurs once in this CSR row.
                     // The next row waits for the pipeline to drain.
-                    gap <= BURST ? 2 : 5;
+                    gap <= II2 ? 1 : BURST ? 2 : 5;
                     if (pos+1'b1==limit) begin state <= DRAIN; drain <= 48; end
                 end else if (gap!=0) gap <= gap-1'b1;
                 DRAIN: if (!drain) state <= FIELD;
@@ -577,19 +604,26 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     logic [15:0] address;
     logic [64:0] revised;
     // A patch commits to the global total three clocks after ready.
-    // Check arithmetic one cycle later so a preceding patch is visible.
+    // Delay the arithmetic check until any prior patch is visible
+    // (one extra clock for interval three, two for interval two).
+    logic ready_qq, sum_qq;
+    logic [63:0] old_qq,new_qq;
     logic check_ready, check_update, check_sum;
     logic [63:0] check_old, check_new;
-    wire [63:0] prior = BURST ? check_old : old_mass;
+    wire [63:0] prior = II2 ? old_qq : BURST ? check_old : old_mass;
     always_ff @(posedge clk) begin
         changed <= ready && next_mass!=old_mass;
         check_ready <= !rst && !init && ready;
         check_update <= !rst && !init && changed;
         check_sum <= !rst && !init && check_update;
+        ready_qq <= !rst && !init && check_ready;
+        sum_qq <= !rst && !init && check_sum;
+        old_qq <= check_old;
+        new_qq <= check_new;
         check_old <= old_mass;
         check_new <= next_mass;
         removed <= total-prior;
-        added <= BURST ? check_new : next_mass;
+        added <= II2 ? new_qq : BURST ? check_new : next_mass;
         diff <= next_mass-old_mass;
         location <= index;
         address <= reaction;
@@ -615,8 +649,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 patches <= patches+1;
                 stale[leaf[18:12]] <= 1;
             end
-            if ((ready && bad) || ((BURST ? check_ready : ready) && prior>total)
-                || ((BURST ? check_sum : apply_update) && revised[64])
+            if ((ready && bad) || ((II2 ? ready_qq : BURST ? check_ready : ready) && prior>total)
+                || ((II2 ? sum_qq : BURST ? check_sum : apply_update) && revised[64])
                 || (state==SCALE && minimum>maximum)) error <= 1;
         end
     end

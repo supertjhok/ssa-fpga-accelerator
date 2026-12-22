@@ -57,8 +57,8 @@ with Session("third_party/catalyst_models/BCR.net", 0.1,
     print(point.chunks[0]["w7"]["uploads"])
 ```
 
-A compiled v21 or v22 W7 session preserves the reaction permutation and
-the initial partition. v22 can send one indexed update per changed rate
+A compiled v21–v23 W7 session preserves the reaction permutation and
+the initial partition. v22 and v23 can send one indexed update per changed rate
 in a single mailbox job. An incompatible or missing base requires the
 full packed model. For fixed-size W7-only sweeps the previous point's
 event count may supply a latency estimate, labeled `previous W7 rate point`.
@@ -143,7 +143,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   to change the default sibling directory `SSA_ZC706_images`.
 - `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
-  compares predicted repair traffic and chooses up to five blocks for v16 through v22.
+  compares predicted repair traffic and chooses up to five blocks for v16 through v23.
   The earlier proposal engines can accept up to four.
   `order` lists original zero-based reaction indices in packed order, `sizes`
   gives the length of each block, and `pins` lists resident block indices.
@@ -158,6 +158,13 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   The [v13 counters](w7_ddr_auto.md) include `cache`, `pin_history`,
   `warm_tables` (groups that reused FPGA tables), `load_s`, `repair_s`
   and `cold_refreshes`. Service time is part of simulation time.
+  On [v23](w7_ddr_ii2.md), each FPGA group exposes
+  `result.chunks[i]["w7"]["dram"][j]["repair_cycles"]`. At 200 MHz,
+  multiply cycles by 5 ns. The launch total covers issue, mandatory
+  separation, CSR line waits, token waits and metadata waits. Add row
+  drain and other repair cycles to recover total repair time. Credit
+  blocking, pending reads without a reply and two-clock issues are
+  overlapping diagnostics. Exclude them from the sum.
   On [v14](w7_ddr_hp.md), `descriptor_reads` counts 16-byte HP0 descriptor
   reads, `setup_bytes` counts the padded command stream, and `reused_lists`
   counts groups that reused its body. `cold_refreshes` is zero.
@@ -168,7 +175,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   includes the rejected sample, discarded wall time and reset details.
   Use `ddr.temperature(link)`
   for a live sample or `ddr.temperature(link, recalibrate=True)` to
-  recalibrate an idle v15–v22 server. Its next job repopulates PL memory.
+  recalibrate an idle v15–v23 server. Its next job repopulates PL memory.
   From [v16](w7_ddr_pipe.md), `peak_reads` gives the largest number of
   outstanding reads between the lane and memory bridge in each group.
   [v17](w7_ddr_flow.md) adds `scheduler_cycles` to each group in `dram`.

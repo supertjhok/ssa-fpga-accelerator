@@ -1442,7 +1442,7 @@ class BoardB(Engine):
                      dram=[{k: r[k] for k in ("thermal_before", "thermal_after", "edge_reads",
                                               "written_lines", "recalibrated", "thermal_replay", "peak_reads", "scheduler_cycles",
                                               "metadata_reads", "early_searches", "overlap_rounds",
-                                              "peak_metadata_reads", "mixed_reads", "metadata_stall_cycles") if k in r}
+                                              "peak_metadata_reads", "mixed_reads", "metadata_stall_cycles", "repair_cycles") if k in r}
                            for r in rows if "thermal_after" in r],
                      descriptor_reads=sum(r.get("descriptor_reads",0) for r in rows),
                      cold_refreshes=sum(r.get("cold_refreshes",0) for r in rows),
