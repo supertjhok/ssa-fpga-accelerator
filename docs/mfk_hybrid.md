@@ -8,6 +8,8 @@ supervisor treats the engine as approximate.
 
 Set `Preferences(mfk_ssa=True, accuracy=0.1, devices=("cpu",), order=2, n=4096)`
 to let the supervisor evaluate this method with an independent exact check.
+Include `"gpu"` and `"board"` in `devices` to enable [cost-based exact
+validation and fallback](v19_execution.md). Keep `"cpu"` for hybrid production.
 See [the supervisor API](python_api.md) for the meaning of accuracy and
 check budgets. To exercise the solver directly, without that check, use
 the following Python code in the checkout.
@@ -140,8 +142,9 @@ Select scientifically meaningful tolerances for real applications.
 on fallback. `Result.bias_check` contains the per-cell decisions,
 reference budget, seeds, measured time and fallback outcome. A pass
 returns only the requested hybrid paths. On a failed or unresolved
-check the default policy reuses exact paths and tops up to `n` within
-the fallback cost limit. If fallback is disabled or would exceed that
+check the default policy prices a top-up on the reference device and
+fresh ensembles elsewhere. The returned exact paths come from one
+backend. If fallback is disabled or would exceed the configured cost
 limit the report flags the retained approximation as unvalidated.
 For a bounded exact mean with repeated coverage use [StopRule](stopping.md)
 separately.

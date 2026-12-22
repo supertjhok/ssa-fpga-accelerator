@@ -7,9 +7,8 @@ for models with reusable fast transitions. On the ZC706, start with
 bounded final-time ensembles on the existing 10G interface. Defer a
 general MFK datapath.
 
-These are feasibility checks against the existing builds, with no changes
-to production routing. The [supervisor](../ssafpga/supervise.py) currently
-selects CPU engines for both v19 options. The [study](../study/v19_ports.py)
+These are the feasibility checks that preceded [production integration
+and energy measurements](v19_execution.md). The [study](../study/v19_ports.py)
 calls the engines and protocol directly, then applies the production
 `StopRule.observe` and `_bias_check` methods on the host.
 

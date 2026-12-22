@@ -28,6 +28,8 @@
 //
 // Build: stage0/cuda/build.bat (nvcc -O3 -arch=sm_89 -o ssa_ir.exe ssa_ir.cu)
 // Run:   ssa_ir.exe MODEL.txt T_END N_TRAJ [SEED] [BATCH]
+// With -DSSA_IR_WORKER: ssa_ir_worker.exe MODEL.txt T_END, then one
+// "N_TRAJ SEED" request per line on stdin. EOF releases the context.
 // W3b: -DSSA_IR_ODE builds ssa_ode.exe with the same CLI, accepting only ssair 2.
 // It shares the IR loader and evaluator and uses the integrated hazard solver in ssa_ode.cuh.
 //
@@ -36,6 +38,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <climits>
+#include <cerrno>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -1266,18 +1269,32 @@ template <class T> static T* alloc(size_t n) { T* p; CK(cudaMalloc(&p, sizeof(T)
 #ifdef SSA_IR_ODE
 #include "ssa_ode.cuh"
 #else
+static int ensemble(DM& d, const cudaDeviceProp& device, int VBS, long long B, long long NT,
+                    unsigned long long seed, int* n_active, int* n_bad);
+
 int main(int argc, char** argv) {
+#ifdef SSA_IR_WORKER
+    if (argc != 3 || getenv("SSA_IR_SPLIT") || getenv("SSA_IR_TAU"))
+        die("expected MODEL.txt T_END in exact mode");
+#else
     if (argc < 4) { fprintf(stderr, "usage: %s MODEL.txt T_END N_TRAJ [SEED] [BATCH]\n", argv[0]); return 2; }
+#endif
     HModel m = load(argv[1]);
     double T = atof(argv[2]);
-    long long NT = atoll(argv[3]);
-    unsigned long long seed = argc > 4 ? strtoull(argv[4], nullptr, 10) : 12345ULL;
     if (fabs(m.grid[m.G - 1] - T) > 1e-9 * std::max(1.0, T)) die("the output grid must end at T");
     const int KV = m.N + m.NO, GK = m.G * KV;
     // trajectories per launch batch: the per-trajectory state and grid record within ~1.5 GB, at most 65536
     size_t per = sizeof(double) * ((size_t)GK + m.N + m.NP + m.M + 2 * m.NC + 4) + m.NE + 64 + sizeof(curandStatePhilox4_32_10_t);
+#ifdef SSA_IR_WORKER
+    // Bound the allocation held between calls. Larger requests tile through
+    // the same storage with the global trajectory index as Philox subsequence.
+    long long B = std::max<long long>(1, std::min<long long>((256LL << 20) / (per + 96), 65536));
+#else
+    long long NT = atoll(argv[3]);
+    unsigned long long seed = argc > 4 ? strtoull(argv[4], nullptr, 10) : 12345ULL;
     long long B = argc > 5 ? atoll(argv[5]) : std::min<long long>(65536, (long long)(1.5e9 / per));
     B = std::max<long long>(1, std::min<long long>(B, NT));
+#endif
 
     CK(cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync));
     cudaDeviceProp prop_; CK(cudaGetDeviceProperties(&prop_, 0));
@@ -1375,11 +1392,38 @@ int main(int argc, char** argv) {
     d.tcrit = alloc<char>(d.tau_on ? (size_t)m.M * B : 1);
     int *n_active, *n_bad;
     CK(cudaMallocManaged(&n_active, sizeof(int))); CK(cudaMallocManaged(&n_bad, sizeof(int)));
+#ifdef SSA_IR_WORKER
+    puts("@@SSA_IR_WORKER 1");
+    fflush(stdout);
+    char request[80];
+    while (fgets(request, sizeof(request), stdin)) {
+        char *end;
+        errno = 0;
+        long long NT = strtoll(request, &end, 10);
+        if (errno || NT < 1 || NT > INT_MAX || *end != ' ' || end[1] < '0' || end[1] > '9')
+            die("invalid trajectory count or seed");
+        unsigned long long seed = strtoull(end + 1, &end, 10);
+        if (errno || *end != '\n') die("invalid seed");
+        int status = ensemble(d, prop_, VBS, std::min(B, NT), NT, seed, n_active, n_bad);
+        fflush(stdout);
+        if (status) return status;
+    }
+    return 0;
+#else
+    return ensemble(d, prop_, VBS, B, NT, seed, n_active, n_bad);
+#endif
+}
+
+// Every call reinitializes all per-trajectory fields via k_init. Only model
+// data and allocated device buffers are shared across ensemble requests.
+static int ensemble(DM& d, const cudaDeviceProp& prop_, int VBS, long long B, long long NT,
+                    unsigned long long seed, int* n_active, int* n_bad) {
+    const int KV = d.N + d.NO, GK = d.G * KV, vox = d.nvox != 0;
     *n_bad = 0;
 
     int MB = mom_batches();
-    Mom* mom = mom_new((size_t)MB * GK);
-    std::vector<double> sum(m.N, 0), sq(m.N, 0), dev((size_t)GK * B);
+    std::vector<Mom> mom((size_t)MB * GK);
+    std::vector<double> sum(d.N, 0), sq(d.N, 0), dev((size_t)GK * B);
     std::vector<unsigned long long> buf(B);
     unsigned long long tot_fired = 0, tot_cand = 0, tot_mev = 0, tot_div = 0, tot_win = 0;
     unsigned long long tot_hops = 0, tot_draws = 0, tot_nrm = 0, tot_leaps = 0, tot_retries = 0;
@@ -1412,7 +1456,7 @@ int main(int argc, char** argv) {
             long long gk = first + kk;
             Mom* mb = &mom[(size_t)(gk % MB) * GK];
             for (int gv = 0; gv < GK; ++gv) mom_add(&mb[gv], dev[(size_t)gv * K + kk]);
-            for (int i = 0; i < m.N; ++i) { double v = dev[(size_t)((m.G - 1) * KV + i) * K + kk]; sum[i] += v; sq[i] += v * v; }
+            for (int i = 0; i < d.N; ++i) { double v = dev[(size_t)((d.G - 1) * KV + i) * K + kk]; sum[i] += v; sq[i] += v * v; }
         }
         auto addu = [&](unsigned long long* p, unsigned long long& acc) {
             CK(cudaMemcpy(buf.data(), p, sizeof(unsigned long long) * K, cudaMemcpyDeviceToHost));
@@ -1430,16 +1474,16 @@ int main(int argc, char** argv) {
            "\"divisions\":%llu,\"windows\":%llu,\"unbounded\":%d,\"sim_wall_s\":%.4f,\"events_per_s\":%.6g,\"grid\":%d,"
            "\"values\":%d,\"voxel_parallel\":%d,\"mode\":\"%s\",\"split_dt\":%g,\"eps\":%g,\"stab\":%g,\"hops_per_traj\":%.6g,"
            "\"binomial_draws_per_traj\":%.6g,\"normal_approx_draws\":%llu,\"leaps\":%llu,\"ssa_steps\":%llu,\"retries\":%llu,\"mean\":[",
-           prop_.name, m.N, m.M, T, NT, seed, B, launches, tot_fired, tot_cand, tot_mev, tot_div, tot_win, *n_bad, wall,
-           tot_fired / wall, m.G, KV, vox, d.split_on ? "split" : d.tau_on ? "tau" : "exact", d.split_on ? d.sdt : 0.0,
+           prop_.name, d.N, d.M, d.T, NT, seed, B, launches, tot_fired, tot_cand, tot_mev, tot_div, tot_win, *n_bad, wall,
+           tot_fired / wall, d.G, KV, vox, d.split_on ? "split" : d.tau_on ? "tau" : "exact", d.split_on ? d.sdt : 0.0,
            d.tau_on ? d.eps : 0.0, d.tau_on ? d.stab : 0.0, (double)tot_hops / NT, (double)tot_draws / NT, tot_nrm,
            tot_leaps, d.tau_on ? tot_fired : 0ULL, tot_retries);
-    for (int i = 0; i < m.N; ++i) printf("%s%.8g", i ? "," : "", sum[i] / NT);
+    for (int i = 0; i < d.N; ++i) printf("%s%.8g", i ? "," : "", sum[i] / NT);
     printf("],\"var\":[");
-    for (int i = 0; i < m.N; ++i) { double mu = sum[i] / NT; printf("%s%.8g", i ? "," : "", NT > 1 ? (sq[i] - NT * mu * mu) / (NT - 1) : 0.0); }
+    for (int i = 0; i < d.N; ++i) { double mu = sum[i] / NT; printf("%s%.8g", i ? "," : "", NT > 1 ? (sq[i] - NT * mu * mu) / (NT - 1) : 0.0); }
     printf("]");
     if (d.split_on) printf(",\"split_levels\":%d", d.split_levels);
-    if (mom_wanted()) mom_print_b(stdout, mom, GK, MB);
+    if (mom_wanted()) mom_print_b(stdout, mom.data(), GK, MB);
     printf("}\n");
     return *n_bad ? 3 : 0;
 }

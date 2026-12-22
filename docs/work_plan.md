@@ -21,14 +21,14 @@ reproducible. Record future FPGA changes under W7 separately.
 |---|---|---|
 | v17 | Supervisor latency and continuous FPGA scheduling | [Continuous scheduling and latency measurements](w7_ddr_flow.md) shipped. |
 | v18 | DDR-backed network capacity and adaptive residency | [Expanded capacity](w7_ddr_wide.md) and [measured residency](../ssafpga/ddr_cache.py) are available. |
-| **v19** | Adaptive hybrid MFK–SSA and statistical stopping | **Built on CPU within the tested scope.** [Conditional MFK–SSA](mfk_hybrid.md) repartitions linear fast channels, checks the entire grid and falls back to exact SSA. [Sequential stopping](stopping.md) covers bounded exact means. [Supervisor results](../study/results/v19_supervisor.json) and [coverage trials](../study/results/v19_stopping.json) record cost and unresolved outcomes. Nonlinear fast channels and sequential higher moments remain extensions. |
+| **v19** | Adaptive hybrid MFK–SSA and statistical stopping | [Conditional MFK–SSA](mfk_hybrid.md) repartitions linear fast channels on CPU. [Sequential stopping](stopping.md), exact checks and fallback use [CPU, persistent CUDA and W7 over 10G](v19_execution.md). [Coverage trials](../study/results/v19_stopping.json) exercise bounded means. Nonlinear fast channels, GPU hybrid production and sequential higher moments remain extensions. |
 | **v20, after v19** | Large-scale spatial simulation and checkpointing | **Open.** [Lattice engines](../ssafpga/engines.py) run on CPU, GPU and FPGA. Demonstrate scaling on a larger spatial workload and durable restart across processes. A Session snapshot or a cached model cannot restore an interrupted trajectory. |
 | **W8, in parallel** | Scientific interoperability, user interface and forward simulation for optimization | **Built for the documented profiles.** [Portable CSV/HDF5 and SED-ML/OMEX](exchange.md) passed a [three-model COPASI round trip](../study/results/w8_exchange.json). [ForwardModel and fit](forward.md) support external optimizers and weighted rate fitting to measured means. The initial scope is fixed-grid CPU ensembles and one uniform SSA task per archive. |
 
 The [v19 accelerator assessment](v19_accelerators.md) compares 20-thread
 CPU RSSA, double-precision CUDA SSA and W7 v21 on the ZC706 over 10G.
-It identifies existing interfaces for exact batches and the changes
-needed for adaptive execution. Production v19 routing remains CPU-only.
+The [integrated measurements](v19_execution.md) cover cost-based selection,
+strict stopping caps, warm device reuse, energy and end-to-end execution.
 
 ### Acceptance checks
 

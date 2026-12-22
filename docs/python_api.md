@@ -301,7 +301,8 @@ rates); `model` is then the expanded network (`study/spatial.py`).
 | `order` | 4 | moments 1..order |
 | `n`, `precision` | None | trajectories, or the target standard error (then n is sized from it) |
 | `stopping` | None | [StopRule](stopping.md) for simultaneous exact mean precision. Supply `n` as the hard cap. |
-| `mfk_ssa` | False | Select [adaptive MFK–SSA](mfk_hybrid.md) with a positive accuracy limit and independent exact CPU validation. |
+| `mfk_ssa` | False | Select [adaptive MFK–SSA](mfk_hybrid.md) with a positive accuracy limit and [cost-based exact validation](v19_execution.md). |
+| `persistent_cuda` | True | Reuse a [double CUDA IR worker](cuda_worker.md) for v19 exact calls. Use `with Session(...) as session:` or `session.close()` to release resources. |
 | `deadline_s`, `energy_j` | None | hard limits |
 | `energy_basis` | "marginal" | or "gross" |
 | `board_meter` | None | GPP-3323 CH1, `"auto"` or a USB serial port |

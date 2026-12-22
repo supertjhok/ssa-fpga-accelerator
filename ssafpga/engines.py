@@ -404,7 +404,7 @@ class RssaCpu(_IrStudyEngine):
         return [repr(float(p.T)), str(n), str(seed), "0", "100", "100", "1", "0.1", "0.005", "0.01", str(threads)]
 
     def _work(self, d, n):
-        return float(d.get("slow_events_per_traj", 0)) * n
+        return float(d["slow_events"]) if "slow_events" in d else float(d.get("slow_events_per_traj", 0)) * n
 
 
 class OdeCpu(_IrStudyEngine):

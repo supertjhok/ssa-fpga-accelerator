@@ -1340,6 +1340,7 @@ int main(int argc, char **argv) {
     free(last_mom);
     printf("]");
     if (MODE == 3) printf(",\"split_levels\":%d", SPLIT_LEVELS);
+    printf(",\"slow_events\":%lld", tot.slow_events);
     if (NR) printf(",\"ode_rtol\":%.17g,\"ode_atol\":%.17g,\"ode_events\":%lld", ODE_RTOL, ODE_ATOL, tot.slow_events);
     if (mom_wanted()) mom_print_b(stdout, mom, GK, MB);
     printf("}\n");

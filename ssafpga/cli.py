@@ -205,6 +205,7 @@ def cmd_supervise(a) -> int:
         raise ValueError("stopping options require --stop-atol")
     prefs = S.Preferences(accuracy=a.accuracy, weight=a.weight, order=a.order, n=a.n, precision=a.precision,
                           stopping=stopping, mfk_ssa=a.mfk_ssa,
+                          persistent_cuda=not a.no_persistent_cuda,
                           deadline_s=a.deadline, energy_j=a.energy, energy_basis=a.energy_basis, metering=a.metering,
                           board_meter=a.board_meter,
                           devices=devices, threads=a.threads or 20, fallback_exact=not a.no_fallback,
@@ -349,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", type=int, help="trajectories (default: from --precision, else 10000)")
     p.add_argument("--precision", type=float, help="target standard error, in the units of --accuracy")
     p.add_argument("--mfk-ssa", action="store_true", help="adaptive CPU MFK–SSA with exact validation")
+    p.add_argument("--no-persistent-cuda", action="store_true", help="use a separate double CUDA process for each v19 batch")
     p.add_argument("--stop-atol", type=float, help="stop at simultaneous absolute precision for bounded means, -n sets cap")
     p.add_argument("--stop-batch", type=int, default=256, help="first look size, doubled until cap")
     p.add_argument("--confidence", type=float, default=.95, help="joint mean coverage for --stop-atol")

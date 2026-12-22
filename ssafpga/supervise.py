@@ -100,6 +100,7 @@ class Preferences:
     board_meter: str | None = None        # GPP-3323 USB port or "auto", CH1
     stopping: StopRule | None = None      # bounded exact means, n is the hard trajectory cap
     mfk_ssa: bool = False                 # opt in to the adaptive CPU solver and independent check
+    persistent_cuda: bool = True         # reuse the exact v19 CUDA worker when installed
 
     @property
     def stats(self) -> list[str]:
@@ -182,7 +183,8 @@ class Result:
              f"plan: {self.plan.label()}  (predicted {self.plan.time_s:.1f} s, {self.plan.energy_j:.0f} J)"]
         if self.profile.get("stopping"):
             stop = self.profile["stopping"]
-            L[1] = f"plan: {self.plan.label()} with up to {stop['cap']} trajectories"
+            L[1] = (f"plan: {self.plan.label()} with up to {stop['cap']} trajectories "
+                    f"(cap estimate {self.plan.time_s:.3g} s, {self.plan.energy_j:.3g} J)")
             if stop["looks"]:
                 L.append(f"mean precision {stop['status']} ({stop['reason']}) after {len(stop['looks'])} looks, "
                          f"{stop['confidence']:.1%} simultaneous error bound {stop['max_error']:.5g}")
@@ -544,6 +546,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
         raise ValueError("stopping requires exact simulation, an explicit n cap and no fixed precision target")
     if idx is not None:
         key += "|outputs=" + json.dumps(outputs, separators=(",", ":"))
+    if prefs.stopping or prefs.mfk_ssa:
+        key += "|v19"  # keep IR-only and repeated-call costs out of the legacy planner
     if type(prefs.check_stages) is not int or prefs.check_stages not in (1, 2):
         raise ValueError("check_stages must be 1 or 2")
     if prefs.check_power is not None and not 0 < prefs.check_power < 1:
@@ -553,7 +557,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
         schedules = _configure_splits(p, prefs, engines)
         for name, sched in sorted(schedules.items()):
             key += f"|{name}={sched['kdt']!r},{sched['levels']}"
-    learned = _learned(key)
+    learned = {} if prefs.stopping else _learned(key)
     prof = dict(name=p.name, M=p.M, N=p.N, max_order=p.max_order, lane_size=p.lane_size, key=key,
                 lattice=None, eligible={}, excluded={}, features=sorted(p.features), grid=len(p.times),
                 values=len(outputs), windowed=_windowed_lanes(p), split_schedules=schedules)
@@ -596,8 +600,6 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
     if prefs.stopping:
         # No pilot trajectories outside the cap. A single exact CPU backend
         # serves every look, regardless of timing, logs or realized values.
-        if prefs.deadline_s is not None or prefs.energy_j is not None:
-            raise ValueError("use the trajectory cap alone for statistical stopping")
         return prof, {}, {}
 
     # events per trajectory: MFK if cheap (it also says how far apart scales are), then an exact pilot
@@ -627,6 +629,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
     last_resort = next((n for n in ("rssa_cpu", "ir_ref") if n in elig), None)
     for name in list(elig):
         eng = elig[name]
+        if prefs.mfk_ssa and name != "mfk_ssa":
+            continue  # price exact work separately using the actual check schedule
         if name == "ir_ref" and "ode_cpu" in rates:
             # Keep the numerical reference available for explicit comparisons
             # without launching a second pool during every compiled CPU pilot.
@@ -952,19 +956,36 @@ def cpu_threads(names: list[str], rates: dict, prefs: Preferences) -> int:
     return max(1, prefs.threads - _others([rates[x] for x in names]))
 
 
+def _exact_plans(jobs, prof, rates, prefs, n, check):
+    production_s = production_j = 0.
+    if prefs.mfk_ssa:
+        if "mfk_ssa" not in rates:
+            raise ValueError("mfk_ssa needs an eligible CPU and model: " + str(prof["excluded"]))
+        hybrid = [rates["mfk_ssa"]]
+        production_s, share = _schedule(hybrid, n)
+        production_j = _energy(hybrid, share, n, production_s, prefs)
+    rows = jobs.rank(jobs.batches, extra_s=production_s, extra_j=production_j)
+    prof["exact_costs"] = dict(batches=jobs.batches, candidates=rows, persistent_cuda=jobs.persistent)
+    plans = []
+    for row in rows:
+        name = row["engine"]
+        primary = "mfk_ssa" if prefs.mfk_ssa else name
+        plans.append(Plan([primary], "mfk_ssa" if prefs.mfk_ssa else None, name if check else None,
+                          n, check, production_s + row["time_s"], production_j + row["energy_j"],
+                          {}, {primary: 1.}, score=row["score"], feasible=row["feasible"], why=row["why"],
+                          check_time_s=row["time_s"] if check else 0.,
+                          check_energy_j=row["energy_j"] if check else 0.))
+    return plans
+
+
 def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
-    if prefs.stopping:
-        # No time/energy prediction without calibration. The cost contract
-        # here is the hard trajectory count, including every interim look.
-        return [Plan([x], None, None, n, 0, 0., 0., {}, {x: 1.},
-                     why="trajectory cap only, no cost prediction") for x in prof["eligible"]]
     learned = _learned(prof["key"])
     st = prefs.stats
     windowed = prof.get("windowed", ())
     numerical = "rate_rule" in prof.get("features", ())
     exact = [r for r in rates.values() if r.engine in EXACT and r.engine not in windowed
              and not (numerical and r.engine == "ir_ref")]
-    approx = [r for r in rates.values() if r.engine in BIAS_PRIOR or r.engine in windowed or r.engine == "mfk_ssa"]
+    approx = [r for r in rates.values() if r.engine in BIAS_PRIOR or r.engine in windowed]
     best_cpu_exact = max((r for r in exact if r.device == "cpu"), key=lambda r: r.traj_per_s, default=None)
     others = [r for r in exact if r.device != "cpu"]
     plans = []
@@ -992,7 +1013,7 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
     values = prof.get("values") or prof.get("N") or 64
     for a in approx:
         b = _bias_of(a.engine, learned)
-        if prefs.accuracy <= 0 or (a.engine != "mfk_ssa" and any(b.get(s, 1.0) > prefs.accuracy for s in st)):
+        if prefs.accuracy <= 0 or any(b.get(s, 1.0) > prefs.accuracy for s in st):
             continue
         peers = [r for r in pool if r.device != a.device]
         for k in range(len(peers) + 1):
@@ -1023,7 +1044,7 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
                         T += Tc
                         Ej += _energy([ex], shc, m, Tc, prefs)
                     check = ex.engine
-                bias = {} if a.engine == "mfk_ssa" else {s: share_a * b.get(s, 0.0) for s in st}
+                bias = {s: share_a * b.get(s, 0.0) for s in st}
                 plans.append(Plan([r.engine for r in grp], a.engine, check, n, n_check, T, Ej, bias, sh,
                                   check_time_s=T - production_s, check_energy_j=Ej - production_j))
     if not plans:
@@ -1302,6 +1323,21 @@ class Session:
         self._allow = allow_board
         self._board = E.BoardB(allow_board)
         self._lock = threading.Lock()
+        self._closed = False
+
+    def close(self):
+        """Release any resident CUDA worker and board link after the last run."""
+        with self._lock:
+            self._closed = True
+            devices = self._problem._session_cache.pop("v19_devices", None)
+            if devices is not None:
+                devices.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
 
     async def run_async(self, seed=1, *, verbose=False, plan_only=False, force=None):
         """Submit a serial run without blocking an asyncio event loop."""
@@ -1310,6 +1346,8 @@ class Session:
 
     def run(self, seed=1, *, verbose=False, plan_only=False, force=None):
         with self._lock:
+            if self._closed:
+                raise RuntimeError("Session is closed")
             return _run(self._problem, self._prefs, seed, plan_only, self._allow, verbose, force, self._board)
 
 
@@ -1335,7 +1373,7 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
         seed = int(seed)
         if prefs.threads < 1:
             raise ValueError("threads must be positive")
-        if prefs.mfk_ssa and prefs.n is not None and not 2 <= prefs.n < 2**31:
+        if prefs.mfk_ssa and prefs.n is not None and (type(prefs.n) is not int or not 2 <= prefs.n < 2**31):
             raise ValueError("MFK–SSA requires n in [2, 2**31)")
     if not hasattr(p, "_execution_metadata"):
         p._execution_metadata = {}
@@ -1349,18 +1387,31 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
     t_an = time.perf_counter()
     prof, rates, pilot = analyze(p, prefs, list(engines.values()))
     outputs, idx = _outputs(p, prefs)
+    n = _n_for(prefs, prof)
+    jobs = None
+    if prefs.stopping or prefs.mfk_ssa:
+        from .v19 import Devices, ExactJobs
+        if not 2 <= n < 2**31:
+            raise ValueError("v19 requires a trajectory count in [2, 2**31)")
+        if hasattr(p, "_session_cache"):
+            if "v19_devices" not in p._session_cache:
+                p._session_cache["v19_devices"] = Devices()
+            devices = p._session_cache["v19_devices"]
+        else:
+            devices = Devices()
+            resources.callback(devices.close)
+        check = _n_check(prefs, n, len(outputs) * len(p.times)) if prefs.mfk_ssa else 0
+        targets = _check_targets(check, prefs.check_stages) if check else prof["stopping"]["targets"]
+        jobs = ExactJobs(devices, engines, p, prefs, prof, _learned(prof["key"]), allow_board, n, targets)
+        plans = _exact_plans(jobs, prof, rates, prefs, n, check)
+    else:
+        plans = plan(prof, rates, prefs, n)
     prof["analysis_s"] = time.perf_counter() - t_an
     say(f"analysis {prof['analysis_s']:.1f} s: {p.M} reactions, {p.N} species, features "
         + ",".join(prof["features"]) + (f", {len(p.times)} grid times" if len(p.times) > 1 else "") + "; eligible "
         + ", ".join(prof["eligible"]) + "; excluded " + "; ".join(f"{k} ({v})" for k, v in prof["excluded"].items()))
     for r in rates.values():
         say(f"  {r.engine:12s} {r.traj_per_s:12.4g} traj/s  fixed {r.fixed_s:5.2f} s  ({r.source})")
-    n = _n_for(prefs, prof)
-    plans = plan(prof, rates, prefs, n)
-    if prefs.mfk_ssa:
-        plans = [q for q in plans if q.approx == "mfk_ssa" and q.check]
-        if not plans:
-            raise ValueError("mfk_ssa needs an eligible model and CPU reference: " + str(prof["excluded"]))
     if not plans:
         raise RuntimeError("no engine can run this problem: " + json.dumps(prof["excluded"]))
     best = plans[0]
@@ -1370,8 +1421,8 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
             raise ValueError(f"no plan labelled {force!r}; plans: " + "; ".join(q.label() for q in plans))
         plans = pick + [q for q in plans if q is not pick[0]]
         best = plans[0]
-    say(f"sequential plan with cap {n}: {best.label()}" if prefs.stopping else
-        f"plan for n = {n}: {best.label()} -> {best.time_s:.1f} s, {best.energy_j:.0f} J"
+    description = f"sequential plan with cap {n}" if prefs.stopping else f"plan for n = {n}"
+    say(f"{description}: {best.label()} -> {best.time_s:.3g} s, {best.energy_j:.3g} J"
         + ("" if best.feasible else f" (no plan meets the limits: {best.why})"))
     for q in plans[1:6]:
         say(f"   alt: {q.label():45s} {q.time_s:9.1f} s {q.energy_j:9.0f} J  score {q.score:.3f}")
@@ -1381,7 +1432,10 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
     t_set = time.perf_counter()
     selected_engines = set(best.engines) | ({best.check} if best.check else set())
     for x in selected_engines:
-        engines[x].prepare(p, prefs.threads)        # one-time set-up (e.g. a Julia compile), not timed
+        if jobs and x in jobs.names:
+            jobs.prepare(x)
+        else:
+            engines[x].prepare(p, prefs.threads)
     prof["setup_s"] = time.perf_counter() - t_set
     t_meter = time.perf_counter()
     meter = _Meter() if prefs.metering == "cached" else _Meter(policy=prefs.metering)
@@ -1394,27 +1448,24 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
         prof["board_meter_setup_s"] = time.perf_counter()-opened
     meter.start()
     t0 = time.perf_counter()
+    supply_start = t0
     streams = dict(next=0, chunk=0)
 
     def dispatch(count, names):
-        result = _execute(p, best, rates, engines, prefs, seed, streams, count, names)
+        if jobs and names[0] in jobs.names:
+            result = [jobs.batch(names[0], count, seed)]
+        else:
+            result = _execute(p, best, rates, engines, prefs, seed, streams, count, names)
         if idx is not None:
             for c in result:
                 c.parts = [q.select(idx) for q in c.parts]
         return result
 
     if prefs.stopping:
-        engine = engines[best.engines[0]]
         design = prof["stopping"]
         chunks, total = [], Moments.empty(design["cells"])
-        for look, target in enumerate(design["targets"]):
-            # One deterministic call per look. RSSA multiplies this seed by
-            # 1,000,003 then adds the trajectory index. Adjacent starts are
-            # more than 2**31 apart, even for the largest allowed batch.
-            cseed = seed * 1_000_003 + look * 7919 + 1
-            chunk = engine.run(p, target - int(total.n), cseed, threads=prefs.threads)
-            if idx is not None:
-                chunk.parts = [q.select(idx) for q in chunk.parts]
+        for target in design["targets"]:
+            chunk, = dispatch(target - int(total.n), best.engines)
             chunks.append(chunk)
             total = total.merge(chunk.mom)
             if prefs.stopping.observe(design, total):
@@ -1457,7 +1508,8 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
                 break
         bc.update(budget=budget, in_plan_exact_n=in_plan, added_exact_n=bc["exact_n"] - in_plan,
                   added_wall_s=added_wall, looks=looks, alpha_per_look=0.01 / prefs.check_stages,
-                  check_chunks=[dict(engine=c.engine, n=c.n, seed=c.seed, first=c.first) for c in checks])
+                  check_chunks=[dict(engine=c.engine, n=c.n, seed=c.seed, first=c.first, work=c.work,
+                                     wall_s=c.wall_s, **({"details": c.info} if jobs else {})) for c in checks])
         if prefs.check_power is not None:
             bc["target_power"] = prefs.check_power
             if budget == n:
@@ -1470,13 +1522,30 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
         if not bc["pass"]:
             kept = [c for c in chunks + discarded if c.engine in exact_names]
             left = n - sum(c.n for c in kept)
-            cost, engine = min((_schedule([r], left)[0] if left > 0 else 0.0, x)
-                               for x, r in rates.items() if x in exact_names)
+            if jobs:
+                # Keep a homogeneous ensemble. A switch requires all n fresh
+                # paths, while the reference backend only needs a top-up.
+                sizes = {x: ([left] if left else []) if x == best.check else [n] for x in jobs.names}
+                choices = jobs.rank(sizes, extra_s=best.time_s, extra_j=best.energy_j)
+                engine, cost = choices[0]["engine"], choices[0]["time_s"]
+                bc.update(fallback_costs=choices, fallback_engine=engine)
+            else:
+                cost, engine = min((_schedule([r], left)[0] if left > 0 else 0.0, x)
+                                   for x, r in rates.items() if x in exact_names)
             bc["fallback_used"] = prefs.fallback_exact and cost <= prefs.fallback_max * best.time_s
             if bc["fallback_used"]:
                 discarded = [c for c in chunks if c.engine == best.approx]
+                if jobs and engine != best.check:
+                    discarded.extend(kept)
+                    kept, left = [], n
                 if left > 0:
-                    engines[engine].prepare(p, prefs.threads)
+                    if jobs:
+                        if prefs.board_meter and engines[engine].device == "board" and not supply:
+                            supply = resources.enter_context(gpp.GPP3323(prefs.board_meter))
+                            supply_start = time.perf_counter()
+                        jobs.prepare(engine)
+                    else:
+                        engines[engine].prepare(p, prefs.threads)
                     kept += dispatch(left, [engine])
                 chunks = kept
                 notes.append("The returned ensemble uses only exact trajectories after the bias check.")
@@ -1492,7 +1561,7 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
     if board_chunks and supply:
         # Voxel work includes diffusion draws. Count accepted reactions only.
         events = sum(int(c.info.get("events", c.work)) for c in board_chunks)
-        energy.update(supply.measure(t0, end, events))
+        energy.update(supply.measure(supply_start, end, events))
         if energy["board_coarse"]:
             notes.append("Short or sparsely sampled board energy window. Use a longer ensemble for nJ/event.")
     elif board_chunks:
@@ -1520,6 +1589,7 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
     if any(flags.values()):
         notes.append("lane flags: " + json.dumps(flags))
     cl = [dict(engine=c.engine, n=c.n, seed=c.seed, first=c.first, wall_s=round(c.wall_s, 3), work=c.work,
+               **({"cuda": c.info.copy()} if jobs and c.engine == "dm_gpu" else {}),
                **({"role": c.info["role"]} if "role" in c.info else {}), **({"t": c.info["t"]} if "t" in c.info else {}),
                **({"drain_s": round(c.info["drain_s"], 3)} if "drain_s" in c.info else {}),
                **({"w7": c.info.copy()} if c.engine == "board_b" else {})) for c in chunks]
@@ -1567,7 +1637,7 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
     for name in {c.engine for c in chunks}:
         cs = [c for c in chunks if c.engine == name]
         extra = {}
-        if name == "dm_gpu":
+        if name == "dm_gpu" and "exact_costs" not in prof:
             small = [c for c in cs if c.n < E.DmGpu.full_occupancy]
             if small:
                 extra["min_s"] = max(0.0, max(c.wall_s - E.DmGpu.fixed_s for c in small))
@@ -1577,6 +1647,13 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
                 continue
         tot_n, tot_w = sum(c.n for c in cs), sum(c.wall_s for c in cs)
         fx = next(c for c in E.ALL if c.name == name).fixed_s
+        if "exact_costs" in prof and name == "dm_gpu":
+            extra.update(exact_ir=True, persistent=cs[0].info["persistent"])
+            fx = 0. if extra["persistent"] else .125
+        if "exact_costs" in prof and name == "rssa_cpu":
+            fx = .012
+        if "exact_costs" in prof and "threads" in cs[0].info:
+            extra["threads"] = cs[0].info["threads"]
         busy = max(tot_w - fx * len(cs), 0.2 * tot_w)
         if name == "board":
             # the lanes' own time: the ARM's drain on the 10G path; on the JTAG path the wall time less
@@ -1634,7 +1711,7 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
                bias_check=bc, features=prof.get("features"), grid=prof.get("grid", 1),
                provenance={k: dict(share=v["share"], features=v["features"]) for k, v in (prov or {}).get("engines", {}).items()})
     if "stopping" in prof:
-        rec.update(predicted_s=None, predicted_J=None, stopping={k: prof["stopping"][k] for k in
+        rec.update(stopping={k: prof["stopping"][k] for k in
                    ("cap", "status", "confidence", "max_error", "looks")})
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a") as f:

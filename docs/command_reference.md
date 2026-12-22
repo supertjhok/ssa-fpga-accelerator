@@ -155,7 +155,8 @@ predicted and measured time and energy. Design: [supervisor_scope.md](supervisor
 | `-n N` | from `--precision`, else 10000 | trajectories |
 | `--precision P` | accuracy / 2 | target standard error, in the units of `--accuracy` |
 | `--mfk-ssa` | off | Select [adaptive CPU MFK–SSA](mfk_hybrid.md). Requires `--accuracy` above zero. |
-| `--stop-atol A` | off | [Simultaneous absolute tolerance](stopping.md) for bounded exact CPU means. Requires a cap `-n N`. |
+| `--stop-atol A` | off | [Simultaneous absolute tolerance](stopping.md) for bounded exact means on CPU, GPU or W7 DDR. Requires a cap `-n N`. |
+| `--no-persistent-cuda` | off | Start a separate double CUDA IR process for each v19 exact batch. See [worker setup](cuda_worker.md). |
 | `--stop-batch B`, `--confidence P` | 256, 0.95 | First batch and joint coverage for stopping |
 | `--stop-bounds LOW HIGH` | inferred for non-increasing total populations | Known support for every requested count, including rare outcomes |
 | `--csv FILE.csv`, `--hdf5 FILE.h5` | unset | Write a completed [portable result](exchange.md#portable-results). HDF5 requires the `hdf5` extra. |

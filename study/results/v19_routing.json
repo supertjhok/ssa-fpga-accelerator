@@ -1,0 +1,868 @@
+{
+  "seed": 23,
+  "trials": [
+    {
+      "n": 4096,
+      "accuracy": 0.2,
+      "forced": null,
+      "chosen": "mfk_ssa, then check on rssa_cpu",
+      "candidates": [
+        {
+          "engine": "rssa_cpu",
+          "device": "cpu",
+          "time_s": 0.2612985104950234,
+          "energy_j": 15.677910629701405,
+          "startup_s": 0.0,
+          "calls_s": [
+            0.2612985104950234
+          ],
+          "batches": [
+            1183
+          ],
+          "events_per_traj": 63220.24780093577,
+          "defer": false,
+          "feasible": true,
+          "why": "",
+          "source": "estimate / initial hazards",
+          "score": 0.0
+        },
+        {
+          "engine": "dm_gpu",
+          "device": "gpu",
+          "time_s": 0.3400171576147336,
+          "energy_j": 25.501286821105023,
+          "startup_s": 0.15,
+          "calls_s": [
+            0.19001715761473364
+          ],
+          "batches": [
+            1183
+          ],
+          "events_per_traj": 63220.24780093577,
+          "defer": false,
+          "feasible": true,
+          "why": "",
+          "source": "estimate / initial hazards",
+          "score": 0.023306888719590853
+        },
+        {
+          "engine": "board_b",
+          "device": "board",
+          "time_s": 1.5177100572455822,
+          "energy_j": 13.659390515210239,
+          "startup_s": 0.0025,
+          "calls_s": [
+            1.5152100572455822
+          ],
+          "batches": [
+            1183
+          ],
+          "events_per_traj": 63220.24780093577,
+          "defer": false,
+          "feasible": true,
+          "why": "",
+          "source": "estimate / initial hazards",
+          "score": 0.3194461087790615
+        }
+      ],
+      "check": {
+        "engine": "mfk_ssa",
+        "exact_n": 1183,
+        "approx_n": 4096,
+        "tested_species": 3,
+        "untested_rare_species": 0,
+        "constant_outputs": 0,
+        "worst": {
+          "mean": 0.05084977863274063,
+          "var": 0.04451362953324378
+        },
+        "worst_upper": {
+          "mean": 0.16603421609537444,
+          "var": 0.2097995015814886
+        },
+        "worst_significant": {
+          "mean": 0.0,
+          "var": 0.0
+        },
+        "threshold_z": 3.506915334760471,
+        "failed": [],
+        "limit": 0.2,
+        "detectable": {
+          "mean": 0.14347778590436064,
+          "var": 0.20290823072521014
+        },
+        "verified": [
+          "mean"
+        ],
+        "unresolved": [
+          "var"
+        ],
+        "status": "unresolved",
+        "decisions": {
+          "mean": [
+            "pass",
+            "pass",
+            "pass"
+          ],
+          "var": [
+            "unresolved",
+            "unresolved",
+            "pass"
+          ]
+        },
+        "times": [
+          1.0
+        ],
+        "worst_per_time": null,
+        "pass": false,
+        "budget": 1183,
+        "in_plan_exact_n": 0,
+        "added_exact_n": 1183,
+        "added_wall_s": 0.23127709999971557,
+        "looks": [
+          {
+            "exact_n": 1183,
+            "status": "unresolved",
+            "threshold_z": 3.506915334760471
+          }
+        ],
+        "alpha_per_look": 0.01,
+        "check_chunks": [
+          {
+            "engine": "rssa_cpu",
+            "n": 1183,
+            "seed": 23007989,
+            "first": null,
+            "work": 74786186.0,
+            "wall_s": 0.23058870000386378,
+            "details": {
+              "M": 2,
+              "N": 3,
+              "T": 1,
+              "trajectories": 1183,
+              "theta": 0,
+              "fmin": 100,
+              "npart": 100,
+              "mode": "cle",
+              "delta": 0.1,
+              "epsc": 0.005,
+              "stab": 0.01,
+              "wall_s": 0.22,
+              "slow_events_per_traj": 63217.4,
+              "candidates_per_traj": 73204.2,
+              "steps_per_traj": 0,
+              "fast_evals_per_traj": 0,
+              "gauss_per_traj": 0,
+              "exits_per_traj": 97.9966,
+              "avg_fast_reactions": 0,
+              "negative_clamps": 0,
+              "partitions_per_traj": 109,
+              "bound_rebuilds_per_traj": 2,
+              "growth": 0,
+              "divide": 0,
+              "divisions_per_traj": 0,
+              "windows_per_traj": 0,
+              "model_events_per_traj": 0,
+              "hops_per_traj": 0,
+              "binomial_draws_per_traj": 0,
+              "normal_approx_draws": 0,
+              "leaps": 0,
+              "ssa_steps": 0,
+              "retries": 0,
+              "grid": 1,
+              "values": 3,
+              "slow_events": 74786186,
+              "threads": 20,
+              "of_threads": 20,
+              "role": "bias check"
+            }
+          }
+        ],
+        "fallback_costs": [
+          {
+            "engine": "dm_gpu",
+            "device": "gpu",
+            "time_s": 0.3400171576147336,
+            "energy_j": 25.501286821105023,
+            "startup_s": 0.15,
+            "calls_s": [
+              0.19001715761473364
+            ],
+            "batches": [
+              4096
+            ],
+            "events_per_traj": 63220.24780093577,
+            "defer": false,
+            "feasible": true,
+            "why": "",
+            "source": "estimate / initial hazards",
+            "score": 0.0
+          },
+          {
+            "engine": "rssa_cpu",
+            "device": "cpu",
+            "time_s": 0.6258686061470863,
+            "energy_j": 37.552116368825175,
+            "startup_s": 0.0,
+            "calls_s": [
+              0.6258686061470863
+            ],
+            "batches": [
+              2913
+            ],
+            "events_per_traj": 63220.24780093577,
+            "defer": false,
+            "feasible": true,
+            "why": "",
+            "source": "estimate / initial hazards",
+            "score": 0.07484123340346198
+          },
+          {
+            "engine": "board_b",
+            "device": "board",
+            "time_s": 5.2482842725933265,
+            "energy_j": 47.234558453339936,
+            "startup_s": 0.0025,
+            "calls_s": [
+              5.245784272593326
+            ],
+            "batches": [
+              4096
+            ],
+            "events_per_traj": 63220.24780093577,
+            "defer": false,
+            "feasible": true,
+            "why": "",
+            "source": "estimate / initial hazards",
+            "score": 0.8477491273205218
+          }
+        ],
+        "fallback_engine": "dm_gpu",
+        "fallback_used": true
+      },
+      "returned": [
+        "dm_gpu"
+      ],
+      "supervisor_s": 4.675211400004628
+    },
+    {
+      "n": 2048,
+      "accuracy": 0.11,
+      "forced": null,
+      "chosen": "mfk_ssa, then check on dm_gpu",
+      "candidates": [
+        {
+          "engine": "dm_gpu",
+          "device": "gpu",
+          "time_s": 0.34000866125837426,
+          "energy_j": 25.500649594378068,
+          "startup_s": 0.15,
+          "calls_s": [
+            0.19000866125837423
+          ],
+          "batches": [
+            2048
+          ],
+          "events_per_traj": 63217.401521555366,
+          "defer": false,
+          "feasible": true,
+          "why": "",
+          "source": "estimate / logged events",
+          "score": 0.0
+        },
+        {
+          "engine": "rssa_cpu",
+          "device": "cpu",
+          "time_s": 0.4435641277204846,
+          "energy_j": 26.613847663229077,
+          "startup_s": 0.0,
+          "calls_s": [
+            0.4435641277204846
+          ],
+          "batches": [
+            2048
+          ],
+          "events_per_traj": 63217.401521555366,
+          "defer": false,
+          "feasible": true,
+          "why": "",
+          "source": "estimate / logged events",
+          "score": 0.05372600382954782
+        },
+        {
+          "engine": "board_b",
+          "device": "board",
+          "time_s": 2.6252861512026437,
+          "energy_j": 23.627575360823794,
+          "startup_s": 0.0025,
+          "calls_s": [
+            2.622786151202644
+          ],
+          "batches": [
+            2048
+          ],
+          "events_per_traj": 63217.401521555366,
+          "defer": false,
+          "feasible": true,
+          "why": "",
+          "source": "estimate / logged events",
+          "score": 0.7966335147728039
+        }
+      ],
+      "check": {
+        "engine": "mfk_ssa",
+        "exact_n": 2048,
+        "approx_n": 2048,
+        "tested_species": 3,
+        "untested_rare_species": 0,
+        "constant_outputs": 0,
+        "worst": {
+          "mean": 0.08898912135289762,
+          "var": 0.043050580832080916
+        },
+        "worst_upper": {
+          "mean": 0.19509166274827522,
+          "var": 0.21680507682385203
+        },
+        "worst_significant": {
+          "mean": 0.0,
+          "var": 0.0
+        },
+        "threshold_z": 3.443507240679064,
+        "failed": [],
+        "limit": 0.11,
+        "detectable": {
+          "mean": 0.13385960127122076,
+          "var": 0.18930606357161522
+        },
+        "verified": [],
+        "unresolved": [
+          "mean",
+          "var"
+        ],
+        "status": "unresolved",
+        "decisions": {
+          "mean": [
+            "unresolved",
+            "unresolved",
+            "unresolved"
+          ],
+          "var": [
+            "unresolved",
+            "unresolved",
+            "unresolved"
+          ]
+        },
+        "times": [
+          1.0
+        ],
+        "worst_per_time": null,
+        "pass": false,
+        "budget": 2048,
+        "in_plan_exact_n": 0,
+        "added_exact_n": 2048,
+        "added_wall_s": 0.23447219999798108,
+        "looks": [
+          {
+            "exact_n": 2048,
+            "status": "unresolved",
+            "threshold_z": 3.443507240679064
+          }
+        ],
+        "alpha_per_look": 0.01,
+        "check_chunks": [
+          {
+            "engine": "dm_gpu",
+            "n": 2048,
+            "seed": 23007989,
+            "first": null,
+            "work": 129452674.0,
+            "wall_s": 0.2343126999985543,
+            "details": {
+              "engine": "cuda_ir",
+              "gpu": "NVIDIA GeForce RTX 4060 Ti",
+              "species": 3,
+              "reactions": 2,
+              "t_end": 1,
+              "trajectories": 2048,
+              "seed": 23007989,
+              "batch": 2048,
+              "launches": 12,
+              "events": 129452674,
+              "candidates": 129452674,
+              "model_events": 0,
+              "divisions": 0,
+              "windows": 2048,
+              "unbounded": 0,
+              "sim_wall_s": 0.2328,
+              "events_per_s": 556173000.0,
+              "grid": 1,
+              "values": 3,
+              "voxel_parallel": 0,
+              "mode": "exact",
+              "split_dt": 0,
+              "eps": 0,
+              "stab": 0,
+              "hops_per_traj": 0,
+              "binomial_draws_per_traj": 0,
+              "normal_approx_draws": 0,
+              "leaps": 0,
+              "ssa_steps": 0,
+              "retries": 0,
+              "persistent": true,
+              "role": "bias check"
+            }
+          }
+        ],
+        "fallback_costs": [
+          {
+            "engine": "dm_gpu",
+            "device": "gpu",
+            "time_s": 0.0,
+            "energy_j": 0.0,
+            "startup_s": 0.0,
+            "calls_s": [],
+            "batches": [],
+            "events_per_traj": 63217.401521555366,
+            "defer": false,
+            "feasible": true,
+            "why": "",
+            "source": "estimate / logged events",
+            "score": 0.0
+          },
+          {
+            "engine": "rssa_cpu",
+            "device": "cpu",
+            "time_s": 0.4435641277204846,
+            "energy_j": 26.613847663229077,
+            "startup_s": 0.0,
+            "calls_s": [
+              0.4435641277204846
+            ],
+            "batches": [
+              2048
+            ],
+            "events_per_traj": 63217.401521555366,
+            "defer": false,
+            "feasible": true,
+            "why": "",
+            "source": "estimate / logged events",
+            "score": 0.2122211627765479
+          },
+          {
+            "engine": "board_b",
+            "device": "board",
+            "time_s": 2.6252861512026437,
+            "energy_j": 23.627575360823794,
+            "startup_s": 0.0025,
+            "calls_s": [
+              2.622786151202644
+            ],
+            "batches": [
+              2048
+            ],
+            "events_per_traj": 63217.401521555366,
+            "defer": false,
+            "feasible": true,
+            "why": "",
+            "source": "estimate / logged events",
+            "score": 0.8751716670448224
+          }
+        ],
+        "fallback_engine": "dm_gpu",
+        "fallback_used": true
+      },
+      "returned": [
+        "dm_gpu"
+      ],
+      "supervisor_s": 1.9715811999994912
+    },
+    {
+      "n": 2048,
+      "accuracy": 0.4,
+      "forced": "mfk_ssa, then check on board_b",
+      "chosen": "mfk_ssa, then check on board_b",
+      "candidates": [
+        {
+          "engine": "rssa_cpu",
+          "device": "cpu",
+          "time_s": 0.2227246717385179,
+          "energy_j": 13.363480304311073,
+          "startup_s": 0.0,
+          "calls_s": [
+            0.2227246717385179
+          ],
+          "batches": [
+            1000
+          ],
+          "events_per_traj": 63217.401521555366,
+          "defer": false,
+          "feasible": true,
+          "why": "",
+          "source": "estimate / logged events",
+          "score": 0.0
+        },
+        {
+          "engine": "dm_gpu",
+          "device": "gpu",
+          "time_s": 0.34000866125837426,
+          "energy_j": 25.500649594378068,
+          "startup_s": 0.15,
+          "calls_s": [
+            0.19000866125837423
+          ],
+          "batches": [
+            1000
+          ],
+          "events_per_traj": 63217.401521555366,
+          "defer": false,
+          "feasible": true,
+          "why": "",
+          "source": "estimate / logged events",
+          "score": 0.06369876801895659
+        },
+        {
+          "engine": "board_b",
+          "device": "board",
+          "time_s": 1.2842073003919159,
+          "energy_j": 11.557865703527243,
+          "startup_s": 0.0025,
+          "calls_s": [
+            1.281707300391916
+          ],
+          "batches": [
+            1000
+          ],
+          "events_per_traj": 63217.401521555366,
+          "defer": false,
+          "feasible": true,
+          "why": "",
+          "source": "estimate / logged events",
+          "score": 0.4670401058777423
+        }
+      ],
+      "check": {
+        "engine": "mfk_ssa",
+        "exact_n": 1000,
+        "approx_n": 2048,
+        "tested_species": 3,
+        "untested_rare_species": 0,
+        "constant_outputs": 0,
+        "worst": {
+          "mean": 0.017164801229434985,
+          "var": 0.02995482656626927
+        },
+        "worst_upper": {
+          "mean": 0.15621888750841134,
+          "var": 0.2108811977991296
+        },
+        "worst_significant": {
+          "mean": 0.0,
+          "var": 0.0
+        },
+        "threshold_z": 3.443507240679064,
+        "failed": [],
+        "limit": 0.4,
+        "detectable": {
+          "mean": 0.16525020637565047,
+          "var": 0.23369908304139783
+        },
+        "verified": [
+          "mean",
+          "var"
+        ],
+        "unresolved": [],
+        "status": "pass",
+        "decisions": {
+          "mean": [
+            "pass",
+            "pass",
+            "pass"
+          ],
+          "var": [
+            "pass",
+            "pass",
+            "pass"
+          ]
+        },
+        "times": [
+          1.0
+        ],
+        "worst_per_time": null,
+        "pass": true,
+        "budget": 1000,
+        "in_plan_exact_n": 0,
+        "added_exact_n": 1000,
+        "added_wall_s": 1.6022630000006757,
+        "looks": [
+          {
+            "exact_n": 1000,
+            "status": "pass",
+            "threshold_z": 3.443507240679064
+          }
+        ],
+        "alpha_per_look": 0.01,
+        "check_chunks": [
+          {
+            "engine": "board_b",
+            "n": 1000,
+            "seed": 23,
+            "first": 0,
+            "work": 63214185.0,
+            "wall_s": 1.6021208000020124,
+            "details": {
+              "path": "10G",
+              "programmed": false,
+              "streams": 1000,
+              "image_id": 1438712065,
+              "events": 63214185,
+              "jobs": 63,
+              "retries": 0,
+              "active_lanes": [
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1,
+                1
+              ],
+              "selector": "DDR",
+              "proposals": "fpga",
+              "repair": "fpga",
+              "upload_s": 0.0,
+              "cache": "hit",
+              "warm_tables": 63,
+              "recalibrations": 0,
+              "run_s": 1.1650847500000001,
+              "hits": 73285602,
+              "misses": 0,
+              "candidates": 73285602,
+              "last_slots": 8,
+              "pins": [
+                0
+              ],
+              "role": "bias check"
+            }
+          }
+        ]
+      },
+      "returned": [
+        "mfk_ssa"
+      ],
+      "supervisor_s": 3.1799985999969067
+    }
+  ],
+  "strict_cap": {
+    "stopping": {
+      "method": "empirical Bernstein",
+      "statistic": "mean",
+      "targets": [
+        32,
+        64,
+        75
+      ],
+      "cap": 75,
+      "confidence": 0.95,
+      "atol": 0.001,
+      "bounds": [
+        0.0,
+        100000.0
+      ],
+      "support": "non-increasing population",
+      "cells": 3,
+      "looks": [
+        {
+          "n": 32,
+          "max_error": 49626.434025944574
+        },
+        {
+          "n": 64,
+          "max_error": 24437.240265774184
+        },
+        {
+          "n": 75,
+          "max_error": 20807.995764963824
+        }
+      ],
+      "status": "unresolved",
+      "lower": [
+        15942.284235036193,
+        42434.420850101655,
+        0.0
+      ],
+      "upper": [
+        57558.27576496384,
+        84050.35248323166,
+        20749.82428360745
+      ],
+      "max_error": 20807.995764963824,
+      "reason": "trajectory cap"
+    },
+    "chunks": [
+      {
+        "engine": "board_b",
+        "n": 32,
+        "seed": 23,
+        "first": 0,
+        "wall_s": 0.246,
+        "work": 2023670.0,
+        "w7": {
+          "path": "10G",
+          "programmed": false,
+          "streams": 32,
+          "image_id": 1438712065,
+          "events": 2023670,
+          "jobs": 2,
+          "retries": 1,
+          "active_lanes": [
+            1,
+            1
+          ],
+          "selector": "DDR",
+          "proposals": "fpga",
+          "repair": "fpga",
+          "upload_s": 0.0,
+          "cache": "hit",
+          "warm_tables": 2,
+          "recalibrations": 0,
+          "run_s": 0.037028925000000004,
+          "hits": 2346723,
+          "misses": 0,
+          "candidates": 2346723,
+          "last_slots": 16,
+          "pins": [
+            0
+          ]
+        }
+      },
+      {
+        "engine": "board_b",
+        "n": 32,
+        "seed": 23,
+        "first": 32,
+        "wall_s": 0.043,
+        "work": 2023636.0,
+        "w7": {
+          "path": "10G",
+          "programmed": false,
+          "streams": 32,
+          "image_id": 1438712065,
+          "events": 2023636,
+          "jobs": 2,
+          "retries": 0,
+          "active_lanes": [
+            1,
+            1
+          ],
+          "selector": "DDR",
+          "proposals": "fpga",
+          "repair": "fpga",
+          "upload_s": 0.0,
+          "cache": "hit",
+          "warm_tables": 2,
+          "recalibrations": 0,
+          "run_s": 0.036955147499999993,
+          "hits": 2344945,
+          "misses": 0,
+          "candidates": 2344945,
+          "last_slots": 16,
+          "pins": [
+            0
+          ]
+        }
+      },
+      {
+        "engine": "board_b",
+        "n": 11,
+        "seed": 23,
+        "first": 64,
+        "wall_s": 0.022,
+        "work": 696148.0,
+        "w7": {
+          "path": "10G",
+          "programmed": false,
+          "streams": 11,
+          "image_id": 1438712065,
+          "events": 696148,
+          "jobs": 1,
+          "retries": 0,
+          "active_lanes": [
+            1
+          ],
+          "selector": "DDR",
+          "proposals": "fpga",
+          "repair": "fpga",
+          "upload_s": 0.0,
+          "cache": "hit",
+          "warm_tables": 1,
+          "recalibrations": 0,
+          "run_s": 0.0184736475,
+          "hits": 806521,
+          "misses": 0,
+          "candidates": 806521,
+          "last_slots": 11,
+          "pins": [
+            0
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -26,10 +26,14 @@ if __name__ == "__main__":
 
 ## Assumptions and limits
 
-- Plain, nonspatial species counts with independent exact CPU trajectories.
-  The supervisor uses compiled RSSA when available and otherwise the Python
-  IR reference. Each look adds one batch with a separate seed. All earlier
-  samples remain in the ensemble. There are no pilot trajectories.
+- Plain, nonspatial species counts with independent exact trajectories.
+  [Cost-based selection](v19_execution.md) chooses one eligible CPU,
+  double CUDA or W7 DDR engine. CPU and GPU use distinct batch seeds.
+  The board uses disjoint stream ranges and supports a terminal time only.
+  All earlier samples remain in the ensemble. There are no pilot trajectories.
+  The guarantee assumes independent draws and valid support. It covers
+  sampling error for the implemented process and excludes numerical error
+  such as FPGA rate quantization.
 - If no reaction increases the total number of molecules, every species
   lies between zero and the initial total. Otherwise supply `bounds=(lo, hi)`
   only if the model guarantees that range for every selected trajectory
@@ -39,11 +43,11 @@ if __name__ == "__main__":
   Do not use this method for a genuinely unbounded output.
 - Set `n` between 2 and 2³¹−1. The first target is the smaller of `batch`
   and `n`. Subsequent targets double until the final target `n`. The cap
-  limits trajectories. No time or energy forecast is made in this mode.
-  The plan's numeric prediction fields are zero placeholders. Actual wall
-  time and available energy counters are reported.
-- Keep `accuracy=0` and leave `precision`, `deadline_s` and `energy_j`
-  unset. `precision` ordinarily sizes a fixed ensemble before production.
+  limits trajectories. Forecasts price every scheduled call up to the cap.
+  Deadline and energy preferences rank plans using these estimates.
+  Actual wall time and available energy counters are reported.
+- Keep `accuracy=0` and leave `precision` unset. `precision` ordinarily
+  sizes a fixed ensemble before production.
   Higher moments and the ordinary jackknife errors are descriptive at the
   stopping time. Only the reported mean intervals have the coverage
   guarantee. For approximate solver error use the separate

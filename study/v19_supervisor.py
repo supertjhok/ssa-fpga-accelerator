@@ -19,7 +19,7 @@ def competition(count):
 
 def check(count, n, accuracy=None):
     model = competition(count)
-    prefs = Preferences(n=n, threads=1, order=2, metering="off", pilot_s=.25,
+    prefs = Preferences(n=n, threads=1, devices=("cpu",), order=2, metering="off", pilot_s=.25,
                         mfk_ssa=accuracy is not None, accuracy=accuracy or 0.,
                         stopping=StopRule(1.) if accuracy is None else None)
     start = perf_counter()

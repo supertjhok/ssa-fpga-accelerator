@@ -62,11 +62,12 @@ moments with standard errors. The result records the chosen methods and executio
 
 The [release roadmap](docs/work_plan.md#release-roadmap-and-current-priorities)
 tracks scientific features separately from W7 FPGA images and ARM servers.
-System v19 adds two opt-in CPU paths. [Adaptive MFK–SSA](docs/mfk_hybrid.md)
-checks its approximation against independent exact trajectories.
+System v19 adds two opt-in paths. [Adaptive MFK–SSA](docs/mfk_hybrid.md)
+runs on CPU and checks its approximation against independent exact trajectories.
 [Statistical stopping](docs/stopping.md) ends an exact ensemble when the
 selected population means meet a simultaneous absolute error target or
-the trajectory cap is reached. System v20 covers large-scale spatial
+the trajectory cap is reached. [Exact batches on CPU, persistent CUDA
+and W7 over 10G](docs/v19_execution.md) support both paths. System v20 covers large-scale spatial
 simulation and checkpointing.
 
 For W8, [fit rate constants to measured means](docs/forward.md) with
