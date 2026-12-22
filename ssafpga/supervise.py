@@ -629,6 +629,12 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
                 ev_hint = _ddr_event_hint(elig, learned)
             if ev_hint is not None:
                 prof["event_hint_source"] = "W7 log"
+            elif ("sweep_hint" in cache and prefs.n and elig.keys() == {"board_b"}
+                  and elig["board_b"].paged and prefs.precision is None):
+                # Advisory latency estimate only. A fixed ensemble with a
+                # single execution path does not need a new MFK subprocess.
+                ev_hint = cache["sweep_hint"]
+                prof["event_hint_source"] = "previous W7 rate point"
             elif "events" not in cache:
                 r = _mfk_isolated(p.model, p.T, "full" if p.N <= 150 else "diag")
                 if r["success"]:
@@ -1328,8 +1334,8 @@ def _bias_check(approx: list[Moments], exact: list[Moments], prefs: Preferences,
 class Session:
     """Reuse one private model snapshot for serial runs with different seeds.
 
-    Load a file once or copy an existing Model. Recreate the session to
-    change inputs. Plans still respond to current device and rate data.
+    Load a file once or copy an existing Model. Use update_rates for
+    indexed .net rate changes. Recreate the session for topology changes. Plans still respond to current device and rate data.
     """
 
     def __init__(self, model, T: float, prefs: Preferences | None = None, *, times=None, allow_board=True):
@@ -1342,6 +1348,68 @@ class Session:
         self._board = E.BoardB(allow_board)
         self._lock = threading.Lock()
         self._closed = False
+
+    def update_rates(self, changes):
+        """Apply {zero-based reaction index: stochastic constant} to a plain .net session.
+
+        Keep the compiled W7 ordering for common-seed comparisons. Each run
+        restarts at the original populations. Other backends replan as usual.
+        """
+        from .model import Model
+        from . import images
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Session is closed")
+            p = self._problem
+            if not isinstance(p.model, Model) or not hasattr(p.model, "_snapshot") or not p.plain:
+                raise ValueError("rate updates require a plain .net session")
+            if not changes:
+                return
+            reactions = p.network.reactions.copy()
+            edited = {}
+            for index, value in changes.items():
+                if type(index) is not int or not 0 <= index < len(reactions):
+                    raise ValueError("invalid reaction index")
+                c = float(value)
+                if not math.isfinite(c) or c < 0:
+                    raise ValueError("rates must be finite and nonnegative")
+                r = reactions[index]
+                k = c / math.prod(math.factorial(v) for v in r.reactants.values())
+                reactions[index] = edited[index] = replace(r, c=c, k_bng=k, rate_expr=repr(k))
+            network = replace(p.network, reactions=reactions)
+            problem = E.Problem(Model(network, p.model.path, _snapshot=network), p.T, times=p.times)
+            problem._session_cache = {}
+            board = E.BoardB(self._allow)
+            base = self._board.program
+            if self._board.problem is p and base and base.variant in (images.W7_DDR_QUAD, images.W7_DDR_BURST):
+                board.program = base.reprice(edited)
+                board.problem, board.variant, board.lane = problem, base.variant, board.program.lane
+                # Hash the full base model once. Preserve *unquantized* edits
+                # in the planner key, even if their FPGA words happen to match.
+                previous = p._session_cache
+                original = previous.get("sweep_base", p.network)
+                base_key = previous.get("sweep_key") or previous.get("key") or _key(p)
+                rates = previous.get("sweep_rates", {}).copy()
+                for i, r in edited.items():
+                    if r.c == original.reactions[i].c:
+                        rates.pop(i, None)
+                    else:
+                        rates[i] = r.c.hex()
+                key = base_key
+                if rates:
+                    content = json.dumps([base_key, sorted(rates.items())]).encode()
+                    key = "sweep-" + hashlib.sha256(content).hexdigest()[:24]
+                problem._session_cache.update(key=key, sweep_base=original,
+                                              sweep_key=base_key, sweep_rates=rates)
+                if "sweep_hint" in previous:
+                    problem._session_cache["sweep_hint"] = previous["sweep_hint"]
+                problem._execution_metadata = {k: v for k,v in getattr(p, "_execution_metadata", {}).items()
+                                               if k in ("plain", "features", "max_order", "lane_size")}
+            for key in ("cuda_mfk", "v19_devices"):
+                worker = p._session_cache.pop(key, None)
+                if worker is not None:
+                    worker.close()
+            self._problem, self._board = problem, board
 
     def close(self):
         """Release any resident CUDA worker and board link after the last run."""
@@ -1369,7 +1437,10 @@ class Session:
         with self._lock:
             if self._closed:
                 raise RuntimeError("Session is closed")
-            return _run(self._problem, self._prefs, seed, plan_only, self._allow, verbose, force, self._board)
+            result = _run(self._problem, self._prefs, seed, plan_only, self._allow, verbose, force, self._board)
+            if not plan_only and result.n and result.chunks and all("w7" in c for c in result.chunks):
+                self._problem._session_cache["sweep_hint"] = sum(c["work"] for c in result.chunks)/result.n
+            return result
 
 
 def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | None = None, seed: int = 1,

@@ -49,7 +49,7 @@ def measure(link, args, variant):
             upload = ddr.upload(link, program)
             row, final = ddr.run(link, program, args.seed, args.slots, pins)
         if auto and not args.fixed:
-            ddr.ddr_cache.learn(program, args.slots, row["selections"], pins, row["cold_refreshes"])
+            ddr.ddr_cache.learn(program, args.slots, row["selections"], pins, row["cold_refreshes"], row=row)
         counts = np.asarray(final).reshape(args.slots, -1)
         json.dumps(moments(counts), allow_nan=False)
         elapsed = time.perf_counter()-start
@@ -140,7 +140,7 @@ def main():
     if args.repeats<1 or not 2<=args.slots<=16:
         ap.error("expected repeats >= 1 and 2..16 slots")
     if args.pin_count==5 and args.variant not in images.PIPE_IMAGES:
-        ap.error("five resident blocks require --pipe, --flow, --wide, --prefetch, --pair or --quad")
+        ap.error("five resident blocks require --pipe, --flow, --wide, --prefetch, --pair, --quad or --burst")
     if args.pin_count is not None:
         args.fixed = True
     variant = args.variant

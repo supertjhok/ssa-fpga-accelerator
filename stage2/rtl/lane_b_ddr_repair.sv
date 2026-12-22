@@ -2,7 +2,7 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0) (
     output logic [31:0] mixed_reads,meta_stalls,
     output logic [2:0] peak_meta,
     output wire edge_req,meta_req,
@@ -40,7 +40,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     output logic [31:0] pauses,scans,updates,patches,cycles,
     output logic [127:0] stale,
     output wire [63:0] peek_mass,peek_odd,
-    output wire [127:0] peek_high
+    output wire [127:0] peek_high,
+    output wire [255:0] peek_upper
 );
     typedef enum logic [4:0] {IDLE,CLEAR,NEXT_SLOT,FIELD,MARK,TEST,DROP,SCAN,WAIT_SCAN,
         SCALE,PRODUCT,ADD,WIDEN,WRITE_RANGE,LAUNCH,DRAIN,RESUME} state_t;
@@ -87,12 +88,13 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         wire advance = decoded && !full && (!distinct_pair || meta_req);
         assign ahead = scan;
 
-        // Both read types share the same four bridge credits. MIG returns
+        // Both read types share the same bounded bridge credits. MIG returns
         // them in order. Give dependency lines priority on the request port.
-        logic [3:0] kind;
-        logic [1:0] send_ptr,recv_ptr;
+        localparam integer Q = BURST ? 8 : 4;
+        logic [Q-1:0] kind;
+        logic [$clog2(Q)-1:0] send_ptr,recv_ptr;
         logic [2:0] pending_reads,pending_meta;
-        assign read_credit = pending_reads<4;
+        assign read_credit = pending_reads<(BURST ? 7 : 4);
         assign meta_req = decoded && !full && distinct_pair && read_credit &&
                           !edge_req && !abort_job && !error;
         assign meta_line = 16'd33792+id[15:1];
@@ -419,7 +421,9 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 LAUNCH: if (issue) begin
                     updates <= updates+1;
                     pos <= pos+1'b1;
-                    gap <= 5;
+                    // Three clocks separate updates in one unique CSR row.
+                    // The next row waits for the pipeline to drain.
+                    gap <= BURST ? 2 : 5;
                     if (pos+1'b1==limit) begin state <= DRAIN; drain <= 48; end
                 end else if (gap!=0) gap <= gap-1'b1;
                 DRAIN: if (!drain) state <= FIELD;
@@ -475,7 +479,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     dly #(.W(107),.N(7)) meta_pipe (.clk,.d(spill_data),.q(delayed_meta));
     // Interleave consecutive masses across ports. Select the individual
     // repair operand only after the registered bank read.
-    localparam int SHIFT = QUAD ? 2 : PAIR ? 1 : 0;
+    localparam int SHIFT = BURST ? 3 : QUAD ? 2 : PAIR ? 1 : 0;
     localparam int WORDS = 1 << SHIFT;
     localparam int TOP = 106 + WORDS*64;
     wire [TOP:0] bank_data [16];
@@ -520,10 +524,12 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     end
     assign peek_mass = record[170:107];
     wire [63:0] repair_mass;
+    if (BURST) assign peek_upper = record[618:363];
+    else assign peek_upper = 0;
     if (!QUAD) assign peek_high = 0;
     if (QUAD) begin : stripe
-        wire [1:0] lane;
-        dly #(.W(2),.N(4)) align (.clk,.d(lookup[1:0]),.q(lane));
+        wire [SHIFT-1:0] lane;
+        dly #(.W(SHIFT),.N(4)) align (.clk,.d(lookup[SHIFT-1:0]),.q(lane));
         assign peek_odd = record[234:171];
         assign peek_high = record[362:235];
         assign repair_mass = record[107+64*lane +: 64];
@@ -570,10 +576,20 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     logic [18:0] location;
     logic [15:0] address;
     logic [64:0] revised;
+    // A patch commits to the global total three clocks after ready.
+    // Check arithmetic one cycle later so a preceding patch is visible.
+    logic check_ready, check_update, check_sum;
+    logic [63:0] check_old, check_new;
+    wire [63:0] prior = BURST ? check_old : old_mass;
     always_ff @(posedge clk) begin
         changed <= ready && next_mass!=old_mass;
-        removed <= total-old_mass;
-        added <= next_mass;
+        check_ready <= !rst && !init && ready;
+        check_update <= !rst && !init && changed;
+        check_sum <= !rst && !init && check_update;
+        check_old <= old_mass;
+        check_new <= next_mass;
+        removed <= total-prior;
+        added <= BURST ? check_new : next_mass;
         diff <= next_mass-old_mass;
         location <= index;
         address <= reaction;
@@ -582,7 +598,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         if (changed) begin
             leaf <= location;
             store_rx <= address;
-            new_mass <= added;
+            new_mass <= BURST ? check_new : added;
             delta <= diff;
         end
         patch <= apply_update;
@@ -599,7 +615,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 patches <= patches+1;
                 stale[leaf[18:12]] <= 1;
             end
-            if ((ready && (bad || old_mass>total)) || (apply_update && revised[64])
+            if ((ready && bad) || ((BURST ? check_ready : ready) && prior>total)
+                || ((BURST ? check_sum : apply_update) && revised[64])
                 || (state==SCALE && minimum>maximum)) error <= 1;
         end
     end

@@ -166,10 +166,40 @@ module lane_b_ddr_prefix (
         assign {hit[i],diff[i]} = {1'b0,residual}-{1'b0,prefix[i]};
 endmodule
 
+// Two local quartets followed by a registered cross-quartet sum.
+// Earlier prefixes never depend on unused entries in a short tail.
+module lane_b_ddr_prefix8 (
+    input wire clk,
+    input wire [63:0] mass [8],
+    input wire [63:0] residual,
+    output wire [7:0] hit,
+    output wire [63:0] diff [8],
+    output logic [63:0] weight [8]
+);
+    logic [63:0] pair_sum [4],a [8],q [8],local_sum [8],prefix [8];
+    always_ff @(posedge clk) begin
+        for (int i=0;i<4;i++) pair_sum[i] <= mass[2*i]+mass[2*i+1];
+        for (int b=0;b<2;b++) begin
+            local_sum[4*b] <= a[4*b];
+            local_sum[4*b+1] <= pair_sum[2*b];
+            local_sum[4*b+2] <= pair_sum[2*b]+a[4*b+2];
+            local_sum[4*b+3] <= pair_sum[2*b]+pair_sum[2*b+1];
+        end
+        for (int i=0;i<8;i++) begin
+            a[i] <= mass[i];
+            q[i] <= a[i];
+            weight[i] <= q[i];
+            prefix[i] <= i<4 ? local_sum[i] : local_sum[3]+local_sum[i];
+        end
+    end
+    for (genvar i=0;i<8;i++)
+        assign {hit[i],diff[i]} = {1'b0,residual}-{1'b0,prefix[i]};
+endmodule
+
 // After drain, walk up to 64 group sums then up to 64 exact masses via
 // the repair RAM's idle read port. Signed deltas are applied modulo 2^64
 // under the repair engine's checked global sum. No stale DDR tree copies.
-module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0) (
+module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0) (
     output wire can_start,reserve,
     output wire [3:0] result_slot,
     input wire clk,rst,init,load,
@@ -188,6 +218,7 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0) (
     output logic [15:0] lookup,
     input wire [63:0] mass,mass_odd,
     input wire [127:0] mass_high,
+    input wire [255:0] mass_upper,
     output logic [63:0] selected,
     output logic fault,
     input wire [6:0] hist_addr,
@@ -207,12 +238,12 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0) (
             counts[map ? value[22:16] : page] <= map ? 0 : counts[page]+1;
     end
     logic [63:0] change_q,change_qq,revised;
-    localparam int SHIFT = QUAD ? 2 : PAIR ? 1 : 0;
+    localparam int SHIFT = BURST ? 3 : QUAD ? 2 : PAIR ? 1 : 0;
     localparam int WORDS = 1 << SHIFT;
     wire [63:0] totals_q [WORDS];
     wire [63:0] b = totals_q[0];
     wire [63:0] b_odd;
-    logic [1:0] parity,parity_q;
+    logic [2:0] parity,parity_q;
     logic [12:0] dest;
     logic [2:0] updating;
     wire fill = load && addr==31;
@@ -220,10 +251,15 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0) (
     wire [12:0] write_g = fill ? value[12:0] : dest;
     for (genvar p=0;p<WORDS;p++) begin : totals
         (* ram_style="block" *) logic [63:0] sums [8192/WORDS];
-        logic [63:0] a,q;
+        logic [63:0] a,q,forwarded;
+        logic bypass;
         always_ff @(posedge clk) begin
             a <= sums[read_g[12:SHIFT]];
-            q <= a;
+            // At interval three a patch may read the very group
+            // being written. Forward its new total past the RAM read.
+            bypass <= patch && updating[2] && read_g==dest;
+            forwarded <= revised;
+            q <= BURST && bypass ? forwarded : a;
             if ((fill || updating[2]) && ((write_g & (WORDS-1))==p))
                 sums[write_g[12:SHIFT]] <= fill ? data : revised;
         end
@@ -232,7 +268,7 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0) (
     if (PAIR) assign b_odd = totals_q[1];
     else assign b_odd = 0;
     always_ff @(posedge clk) begin
-        parity <= read_g[1:0] & (WORDS-1);
+        parity <= read_g[2:0] & (WORDS-1);
         parity_q <= parity;
         if (patch) dest <= leaf[18:6];
         change_q <= delta;
@@ -244,7 +280,7 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0) (
     if (WIDE) begin : tandem
         // The two memories have independent ports. Pass one resolved
         // group across a holding stage while scanning the prior leaf.
-        assign can_start = phase==IDLE;
+
         assign reserve = phase==PICK;
         logic [2:0] gv;
         logic [4:0] mv;
@@ -254,9 +290,107 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0) (
         logic active,gerror,lerror;
         logic [3:0] owner;
         wire take = phase==LEAVES && !active;
+        assign can_start = phase==IDLE || (BURST && take);
         assign result_slot = owner;
         assign fault = gerror || lerror;
-        if (QUAD) begin : four
+        if (BURST) begin : eight
+            logic [4:0] gvalid;
+            logic [6:0] lvalid;
+            wire [7:0] gh,lh;
+            wire [63:0] gd [8],ld [8],weight [8],m [8];
+            wire [511:0] line = {mass_upper,mass_high,mass_odd,mass};
+            for (genvar k=0;k<8;k++) begin : mask
+                assign m[k] = !lvalid[4] && start[2:0]>k ? 64'd0 : line[k*64 +: 64];
+            end
+            lane_b_ddr_prefix8 groups (.clk,.mass(totals_q),.residual(gr),.hit(gh),.diff(gd),.weight());
+            lane_b_ddr_prefix8 leaves (.clk,.mass(m),.residual(lr),.hit(lh),.diff(ld),.weight);
+            function automatic [2:0] earliest(input logic [7:0] hits);
+                earliest=7;
+                for (int k=6;k>=0;k--) if (hits[k]) earliest=k[2:0];
+            endfunction
+            logic [2:0] group_lane;
+            logic [63:0] rem [8];
+            wire [15:0] base = row+{group_lane,6'b0};
+            wire [12:0] word_index = start[15:3]+li;
+            wire [2:0] winner = earliest(lh);
+            always_ff @(posedge clk) begin
+                gvalid <= {gvalid[3:0],phase==GROUPS};
+                if (rst || init) begin
+                    phase <= IDLE;
+                    gvalid <= 0;
+                    gerror <= 0;
+                end else if (launch) begin
+                    gvalid <= 0; // discard the previous search's speculative reads
+                    // Transfer the previous search to the leaf stage and
+                    // accept a different stream on this same clock.
+                    for (int i=15;i>=0;i--) if (missed[i]) slot <= i[3:0];
+                    phase <= PICK;
+                end else case (phase)
+                    PICK: begin
+                        {page,gr} <= entry;
+                        group_idx <= 0;
+                        gi <= 0;
+                        phase <= BEGIN_GROUP;
+                    end
+                    BEGIN_GROUP: begin
+                        row <= first[page];
+                        phase <= GROUPS;
+                    end
+                    GROUPS: begin
+                        group_idx <= group_idx+8;
+                        if (gvalid[4]) begin
+                            rem[0] <= gr;
+                            for (int i=1;i<8;i++) rem[i] <= gd[i-1];
+                            if (|gh) begin
+                                group_lane <= earliest(gh);
+                                phase <= LEAVES;
+                            end else if (gi==7) gerror <= 1;
+                            else begin
+                                row <= row+512;
+                                gr <= gd[7];
+                                gi <= gi+1'b1;
+                            end
+                        end
+                    end
+                    LEAVES: if (take) phase <= IDLE;
+                    default: phase <= IDLE;
+                endcase
+            end
+            always_ff @(posedge clk) begin
+                lvalid <= {lvalid[5:0],active};
+                request <= 0;
+                if (rst || init) begin
+                    lvalid <= 0;
+                    active <= 0;
+                    lerror <= 0;
+                end else if (take) begin
+                    lvalid <= 0;
+                    active <= 1;
+                    owner <= slot;
+                    start <= base;
+                    lookup <= {base[15:3],3'b000};
+                    lr <= rem[group_lane];
+                    li <= 0;
+                end else if (active) begin
+                    lookup <= lookup+8;
+                    if (lvalid[6]) begin
+                        if (|lh) begin
+                            if (li==8 && winner>=start[2:0]) lerror <= 1;
+                            else begin
+                                selected <= weight[winner];
+                                rx <= {word_index,winner};
+                                request <= 1;
+                            end
+                            active <= 0;
+                        end else if (li==(start[2:0]==0 ? 7 : 8)) lerror <= 1;
+                        else begin
+                            lr <= ld[7];
+                            li <= li+1'b1;
+                        end
+                    end
+                end
+            end
+        end else if (QUAD) begin : four
             // Scan aligned groups and leaves. Build four ordered prefixes in
             // two pipelined adder stages, never materializing a second tree.
             logic [3:0] gvalid;

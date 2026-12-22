@@ -10,7 +10,7 @@ import struct
 import tempfile
 import zlib
 
-from . import config
+from . import config, images
 from ssa_model.lane_a import LaneConfig
 from ssa_model.lane_b import Channel, LaneB
 
@@ -107,7 +107,8 @@ def _channels(encoded):
 
 
 def feedback_path(program, slots):
-    return directory() / f"{program.cache_key}.{slots}.json"
+    suffix = ".v22" if program.variant == images.W7_DDR_BURST else ""
+    return directory() / f"{program.cache_key}.{slots}{suffix}.json"
 
 
 def observed(program, slots):
@@ -128,14 +129,60 @@ def observed(program, slots):
     return None
 
 
-def learn(program, slots, counts, pins=None, cold_refreshes=0):
+def learn(program, slots, counts, pins=None, cold_refreshes=0, *, row=None):
     if program.cache_key:
         try:
+            profile = {}
+            if program.variant == images.W7_DDR_BURST and row:
+                cycles = row["scheduler_cycles"]
+                profile = dict(cold_cycles=cycles["cold"], service_cycles=cycles["service"],
+                               restored=row["restored"], load_us=round(row["load_s"]*1e6),
+                               reused=bool(row["reused_list"]))
             write(feedback_path(program, slots),
                   json.dumps(dict(ticket=program.ticket, slots=slots, counts=counts,
-                                  pins=pins or [], cold_refreshes=cold_refreshes)).encode())
+                                  pins=pins or [], cold_refreshes=cold_refreshes, **profile)).encode())
         except OSError:
             pass  # A read-only cache must never invalidate a completed ensemble.
+
+
+def _burst_residency(program, previous, predicted, source):
+    # v21 ZC706, microseconds. Dense misses overlap, isolated misses
+    # interrupt issue. A hot bank costs ~1.6 ms for a full 4096-leaf fill.
+    total = sum(predicted)
+    current = previous["pins"] if previous else []
+    misses = total-sum(predicted[i] for i in current)
+    price = .11 if misses > .5*total else .23 if misses > .1*total else .42
+    change = 0.
+    if previous:
+        def counter(key):
+            x = previous.get(key)
+            return x if type(x) is int and 0 <= x < 2**32 else 0
+        # Measured exposed cold wait is a lower bound. Retain a prior
+        # for interrupted issue and for histograms with very few misses.
+        if misses and counter("cold_cycles"):
+            exposed = counter("cold_cycles") / (200*misses)
+            price = .5*(price + min(.5, max(.05, exposed)))
+        # A changed assignment rebuilds PS trees and invalidates the
+        # command list. Include the extra restore work after heavy repair.
+        change = 1.25*len(program.order)
+        if counter("service_cycles") and previous.get("reused") is True:
+            change += min(.18*counter("restored"), counter("load_us")*2)
+    fill = [550+.26*n for n in program.sizes]
+    savings = [price*x-f for x,f in zip(predicted, fill)]
+    ranked = sorted(range(len(savings)), key=lambda i: (savings[i], predicted[i]), reverse=True)
+    pins = [i for i in ranked[:program.pin_limit] if savings[i]>0] or [program.hot]
+    if not previous and total*price > 10*sum(fill[i] for i in program.pins):
+        # MFK predicts firings, not rejected proposals. For long runs
+        # reserve up to four active banks until a histogram is available.
+        pins = [i for k,i in enumerate(program.pins) if (k<4 and predicted[i]>0) or savings[i]>0] or pins
+        source = "mfk-conservative"
+    if current:
+        gain = sum(savings[i] for i in pins) - sum(savings[i] for i in current)
+        if gain <= change:
+            source = "reuse" if set(pins)!=set(current) else source
+            pins = current
+    return dict(pins=pins, source=source, savings_us=savings, change_cost_us=change,
+                miss_us=price, fill_us=fill)
 
 
 def residency(program, slots):
@@ -155,6 +202,8 @@ def residency(program, slots):
         source = "mfk"
     else:
         return dict(pins=program.pins, source="topology", savings_us=[])
+    if program.variant == images.W7_DDR_BURST:
+        return _burst_residency(program, previous, predicted, source)
     # ZC706 v12 measured ~1.5 ms for 4095 left sums, ~0.8 us/descriptor,
     # and ~2.1 us per replay. Retain at least one block for a live model.
     savings = [2.1*x - (1500 + 0.8*size) for x,size in zip(predicted, program.sizes)]

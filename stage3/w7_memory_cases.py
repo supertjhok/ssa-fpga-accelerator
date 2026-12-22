@@ -94,6 +94,9 @@ def verify(folder, variant, sweep=False):
                 print("PASS", path.stem, seed, "five consecutive launches", flush=True)
             if variant in images.WIDE_IMAGES and not all(any(r[k] for r in case["runs"]) for k in ("early_searches", "overlap_rounds")):
                 raise RuntimeError(f"no concurrent cold selection for {path.stem}")
+            if variant == images.W7_DDR_BURST and path.stem == "stride60":
+                if max(r["peak_metadata_reads"] for r in case["runs"]) != 7:
+                    raise RuntimeError("strided dependency rows did not exercise all seven read credits")
             report["cases"].append(case)
         ddr.require_idle(link, variant)
         return report
@@ -163,7 +166,7 @@ if __name__ == "__main__":
     release = parser.add_mutually_exclusive_group()
     for name, description in (("flow", "v17 continuous issue"), ("wide", "v18 large models"),
                               ("prefetch", "v19 concurrent repair prefetch"), ("pair", "v20 paired cold search"),
-                              ("quad", "v21 four-way cold search")):
+                              ("quad", "v21 four-way cold search"), ("burst", "v22 pipelined repair")):
         release.add_argument("--"+name, action="store_const", dest="release", const=name, help=description)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sweep", action="store_true", help="verify BCR at each slot count instead of pin stress")

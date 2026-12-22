@@ -174,11 +174,12 @@ if __name__ == "__main__":
     parser.add_argument("--flow", action="store_true")
     parser.add_argument("--wide", action="store_true")
     parser.add_argument("--quad", action="store_true")
+    parser.add_argument("--burst", action="store_true")
     parser.add_argument("--pair", action="store_true")
     parser.add_argument("--prefetch", action="store_true")
     args = parser.parse_args()
     # Each generation retains the preceding generation's features.
-    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad")
+    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst")
     enabled = [name for name in releases if getattr(args, name)]
     suffix = ""
     if enabled:

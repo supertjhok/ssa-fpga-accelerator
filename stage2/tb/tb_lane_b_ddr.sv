@@ -37,6 +37,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit FLOW=0;
 `endif
+`ifdef DDR_BURST
+    localparam bit BURST=1;
+`else
+    localparam bit BURST=0;
+`endif
 `ifdef DDR_QUAD
     localparam bit QUAD=1;
 `else
@@ -63,7 +68,7 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
@@ -78,9 +83,9 @@ module tb_lane_b_ddr;
     int high_water=0;
     bit mixed_seen,full_meta;
     always @(posedge clk) if (PREFETCH && !rst) begin
-        if (dut.peak_meta==4) full_meta <= 1;
+        if (dut.peak_meta>=4) full_meta <= 1;
         if (dut.mixed_reads) mixed_seen <= 1;
-        if (dut.outstanding>4) $fatal(1,"DDR credit overflow");
+        if (dut.outstanding>(BURST ? 7 : 4)) $fatal(1,"DDR credit overflow");
     end
     logic [511:0] memory [64512];
     bit ui_clk;
@@ -156,7 +161,7 @@ module tb_lane_b_ddr;
     if (WIDE) begin : check_search
         bit early, across, tandem, external_record;
         always @(posedge clk) if (!rst && !dut.init) begin
-            if (dut.direct_ddr.queue.credits > 4) $fatal(1,"exhausted cold search credits");
+            if (dut.direct_ddr.queue.credits > (BURST ? 7 : 4)) $fatal(1,"exhausted cold search credits");
             if (dut.hp_replay && dut.hold_reads) $fatal(1,"replay before hot burst cleared");
             if (dut.meta_req && (dut.edge_req || dut.direct_ddr.request))
                 $fatal(1,"concurrent memory owners");
@@ -354,7 +359,7 @@ module tb_lane_b_ddr;
                 if (!status[2]) $fatal(1,"failed to reject HP read error %d",inject);
             end
         end
-        if (PIPE && (high_water!=4)) $fatal(1,"outstanding %d",high_water);
+        if (PIPE && (BURST ? (high_water<4 || high_water>7) : (high_water!=4))) $fatal(1,"outstanding %d",high_water);
         if (PREFETCH && (!mixed_seen || !full_meta))
             $fatal(1,"missing prefetch coverage mixed=%b full=%b",mixed_seen,full_meta);
         if (MIG && rejected!=(PREFETCH ? 4 : WIDE ? 3 : 2)) $fatal(1,"incomplete corruption checks");

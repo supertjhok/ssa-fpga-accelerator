@@ -60,7 +60,7 @@ module ssa_mig_bridge #(parameter bit PIPE=0) (
     function automatic [255:0] check_bits(input [255:0] v,input [15:0] a);
         check_bits = ~{v[248:0],v[255:249]} ^ {240'd0,a};
     endfunction
-    // v16 reserves at most four read credits in the lane. The two
+    // The lane reserves at most seven credits (four through v21). The two
     // eight-entry rings therefore never wrap onto an unconsumed slot.
     // Writes use the original mailbox and never overlap reads. Only Gray
     // pointers cross independently. Hold addresses through completion and

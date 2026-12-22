@@ -1,4 +1,4 @@
-"""Run matched resident W7 v19–v21 board measurements or audit saved trials."""
+"""Run matched resident W7 v19–v22 board measurements or audit saved trials."""
 import argparse
 import json
 import math
@@ -16,8 +16,8 @@ sys.path.insert(0, str(ROOT))
 from study.w7_prefetch import CASES, MODELS
 from study.w7_wide_compare import match, read, stats
 
-SERIES = {"pair": (19, 20), "quad": (20, 21)}
-FLAGS = {19: "--prefetch", 20: "--pair", 21: "--quad"}
+SERIES = {"pair": (19, 20), "quad": (20, 21), "burst": (21, 22)}
+FLAGS = {19: "--prefetch", 20: "--pair", 21: "--quad", 22: "--burst"}
 
 
 def release(version):
@@ -43,9 +43,46 @@ ENERGY = {
 }
 
 
+def coupled_egfr(path):
+    """Five communicating compartments for memory stress, without model-specific RTL."""
+    from ssafpga import Model
+    from study.run_netstat import resolve
+    net = Model.load(resolve("egfr_net")).network
+    n = len(net.x0)
+    def side(pop, offset):
+        return ",".join(str(offset+1+j) for j, count in pop.items() for _ in range(count)) or "0"
+    with path.open("w", encoding="ascii") as f:
+        print("begin species", file=f)
+        for cell in range(5):
+            for j, count in enumerate(net.x0):
+                i = cell*n+j+1
+                print(i, f"S{i}", count, file=f)
+        print("end species\nbegin reactions", file=f)
+        k = 0
+        for cell in range(5):
+            for r in net.reactions:
+                k += 1
+                print(k, side(r.reactants, cell*n), side(r.products, cell*n), repr(r.k_bng), file=f)
+        for j in range(1, 4*n+1):
+            for a, b in ((j, j+n), (j+n, j)):
+                k += 1
+                print(k, a, b, "0.02", file=f)
+        print("end reactions", file=f)
+
+
+def timing_cases(series):
+    if series == "burst":
+        return dict(TIMINGS, egfr5=f"--model {MODELS}/egfr5.net --T .1 --fixed --repeats 8")
+    return TIMINGS
+
+
+def energy_cases(series):
+    return dict(ENERGY, egfr5=("egfr5", .1, 5, 30)) if series == "burst" else ENERGY
+
+
 def timings(folder, version, series="pair"):
     flag = FLAGS[version]
-    for name, options in TIMINGS.items():
+    for name, options in timing_cases(series).items():
         target = folder/f"w7_{series}_{version}_{name}.json"
         print(target.name, flush=True)
         subprocess.run([sys.executable, "-u", "stage3/bench_w7_ddr.py", flag,
@@ -64,7 +101,7 @@ def window(meter, start, end, events):
     return values
 
 
-def staged(link, variant, port):
+def staged(link, variant, port, series="pair"):
     from ssafpga import Model, ddr, gpp
     from stage3.run_w7_ddr import validate
     from study.run_netstat import resolve
@@ -76,7 +113,7 @@ def staged(link, variant, port):
         sleep(5)
         report["idle"] = window(meter, start, perf_counter(), 0)
         print("Idle", report["idle"]["board_W"], "W", flush=True)
-        for name, (model, horizon, count, jobs) in ENERGY.items():
+        for name, (model, horizon, count, jobs) in energy_cases(series).items():
             path = resolve(model) if model == "BCR" else ROOT/MODELS/f"{model}.net"
             program = ddr.compile_model(Model.load(path), horizon, variant=variant)
             pins = program.pins[:count]
@@ -197,7 +234,7 @@ def energy(folder, version, port, series="pair"):
                 if key == "session":
                     report.update(public(variant, port))
                 else:
-                    report[key] = staged(link, variant, port)
+                    report[key] = staged(link, variant, port, series)
             ddr.require_idle(link, variant)
             # Keep firmware and model in published data. Drop USB serial numbers.
             for section in ("staged", "session", "files"):
@@ -239,7 +276,10 @@ def compare(folder, series="pair"):
     from ssafpga import images
     versions = SERIES[series]
     print(f"v{versions[0]} / v{versions[1]}   FPGA ms, staged M/s, first s and repeat ms")
-    for name in TIMINGS:
+    names = list(timing_cases(series))
+    if series == "burst" and any(folder.glob("w7_burst_*_bcr_repeat.json")):
+        names.append("bcr_repeat")
+    for name in names:
         a, b = [read(folder, v, name, series=series) for v in versions]
         match(a, b)
         for x, y in zip(a["trials"], b["trials"], strict=True):
@@ -262,15 +302,16 @@ def compare(folder, series="pair"):
         audit_window(d["staged"]["idle"])
         data.append(d)
     print("Idle W", *[d["staged"]["idle"]["board_W"] for d in data])
-    for name in (*ENERGY, "session", "files"):
+    cases = energy_cases(series)
+    for name in (*cases, "session", "files"):
         session = name == "session"
-        a, b = [d["staged"][name] if name in ENERGY else d[name] for d in data]
+        a, b = [d["staged"][name] if name in cases else d[name] for d in data]
         if {k:v for k,v in a.items() if k!="trials"} != {k:v for k,v in b.items() if k!="trials"}:
             raise ValueError(f"{name} settings differ")
         if len(a["trials"]) != (4 if session else 3):
             raise ValueError(f"{name} incomplete trials")
         for x, y in zip(a["trials"], b["trials"], strict=True):
-            for key in ("board_meter", "board_channel", "board_events", "misses", "checked" if name in ENERGY else "pins"):
+            for key in ("board_meter", "board_channel", "board_events", "misses", "checked" if name in cases else "pins"):
                 if x[key] != y[key]:
                     raise ValueError(f"{name} differs on {key}")
             for r in (x, y):
@@ -290,7 +331,7 @@ def compare(folder, series="pair"):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("folder", nargs="?", type=Path, default=ROOT/"study/results")
-    ap.add_argument("--series", choices=SERIES, default="pair", help="pair compares v19/v20, quad compares v20/v21")
+    ap.add_argument("--series", choices=SERIES, default="pair", help="pair compares v19/v20, quad compares v20/v21, burst compares v21/v22")
     ap.add_argument("--measure", type=int, choices=FLAGS)
     ap.add_argument("--part", choices=("timings", "energy", "both"), default="both")
     ap.add_argument("--board-meter", default="auto")
@@ -300,6 +341,8 @@ if __name__ == "__main__":
             ap.error(f"--series {args.series} expects versions {SERIES[args.series]}")
         from stage3.w7_memory_cases import generate
         generate(ROOT/MODELS)
+        if args.series == "burst":
+            coupled_egfr(ROOT/MODELS/"egfr5.net")
         args.folder.mkdir(exist_ok=True, parents=True)
         if args.part != "energy":
             timings(args.folder.resolve(), args.measure, args.series)

@@ -1399,9 +1399,12 @@ class BoardB(Engine):
     def _run_paged(self, p, n, seed, first, timeout, t0, programmed):
         from . import ddr, images, w7
 
+        uploads = []
+
         def stage():
             self.staged_link = None
             upload = ddr.upload(Board.link, self.program)
+            uploads.append(upload)
             self.staged_link = Board.link
             return upload["wall_s"]
 
@@ -1429,7 +1432,7 @@ class BoardB(Engine):
                      time.perf_counter()-t0, dict(path="10G", programmed=programmed, streams=len(samples),
                      image_id=self.image_id, active_lanes=[1]*len(rows), selector="DDR",
                      pinned=next(iter(rows[0].get("pins", self.program.pins)), None),
-                     blocks=len(self.program.sizes), upload_s=upload_s,
+                     blocks=len(self.program.sizes), upload_s=upload_s, uploads=uploads,
                      pins=rows[0].get("pins",self.program.pins),
                      pin_history=[r.get("pins",self.program.pins) for r in rows],
                      cache=self.program.cache_status, warm_tables=sum(r.get("warm_tables",0) for r in rows),

@@ -48,6 +48,10 @@ static void load_rx(u32 reg,u32 index,u32 j) {
 }
 
 #ifdef SSA_W7_DDR_AUTO
+// Prefix of the packed DDR table needing publication on the next run.
+#ifdef SSA_W7_BURST
+static u32 rate_end;
+#endif
 static u32 reusable,warm,refreshed,restored,changed[4],last_pin[CACHE];
 
 #ifdef SSA_W7_WIDE
@@ -76,7 +80,11 @@ static void load_repair_tables(void) {
         restored+=p.size;
         for (u32 k=0;k<p.size;k++) {
             u32 j=p.first+k;
-            if (!warm) {
+            int reload=!warm;
+#ifdef SSA_W7_BURST
+            reload |= j<rate_end;
+#endif
+            if (reload) {
                 // Four 14-bit factors, 32 coefficient bits and 19 tree address bits.
                 const u32 *r=channels+9*j;
                 u64 f=0;
@@ -94,7 +102,7 @@ static void load_repair_tables(void) {
             }
             emit(20,masses[j]);
             emit(21,masses[j]>>32);
-            emit(warm ? 27 : 24,j);
+            emit(reload ? 24 : 27,j);
         }
     }
     refreshed=0;
@@ -132,6 +140,9 @@ static u32 list_slots,list_mask[4],list_size,reused_list;
 static void publish_setup(u32 words) {
     // HP0 is noncoherent. Publish whole cache lines before the doorbell.
     if (!warm) Xil_DCacheFlushRange((INTPTR)packed,m*sizeof packed[0]);
+#ifdef SSA_W7_BURST
+    else if (rate_end) Xil_DCacheFlushRange((INTPTR)packed,32*((rate_end+1)/2));
+#endif
     Xil_DCacheFlushRange((INTPTR)commands,words*sizeof commands[0]);
     hp_barrier();
     REG[128]=(u32)(uintptr_t)packed;
@@ -183,7 +194,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_QUAD)
+#if defined(SSA_W7_BURST)
+    if (REG[0]!=0x55c20101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_QUAD)
     if (REG[0]!=0x55c10101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_PAIR)
     if (REG[0]!=0x55c00101u || (REG[1]&1)) fail(39,0);
@@ -230,6 +243,9 @@ static void load_pl(void) {
     // A cold list contains extra immutable tables. Build the smaller
     // restore list once before allowing prefix-only host updates.
     list_slots=warm ? slots : 0;
+#ifdef SSA_W7_BURST
+    if (rate_end) list_slots=0;
+#endif
     memcpy(list_mask,changed,sizeof changed);
 #endif
     for (u32 i=0;i<n;i++) {
@@ -258,6 +274,19 @@ static void load_pl(void) {
     publish_setup(used);
     wait_pl(ticks());
 #ifdef SSA_W7_MIG
+#ifdef SSA_W7_BURST
+    // The MIG writer starts at line zero in each region. Republish only
+    // through the last edited pair. The dependency edge array is unchanged.
+    if (warm && rate_end) {
+        transfer_lines(packed,0,(rate_end+1)/2);
+        if (rate_end>LOCAL_META) {
+            u32 lines=(rate_end-LOCAL_META+1)/2;
+            Xil_DCacheFlushRange((INTPTR)spill,32*lines);
+            transfer_lines(spill,2,lines);
+        }
+        rate_end=0;
+    }
+#endif
     if (!warm) {
         u32 ne=ptr[n];
         for (u32 e=0;e<ne;e++) edge_ids[e]=(uint16_t)edges[e];

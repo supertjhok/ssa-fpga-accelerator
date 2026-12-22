@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0) (
     output wire dram_req,dram_wr,
     output wire hold_reads,
     output wire [15:0] dram_line,
@@ -83,6 +83,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire [47:0] limits_new;
     wire [63:0] new_mass,delta,peek_mass,peek_odd;
     wire [127:0] peek_high;
+    wire [255:0] peek_upper;
     wire [18:0] leaf;
     wire [31:0] pauses,scans,updates,patches,cycles;
     wire [127:0] stale;
@@ -109,7 +110,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     // The group/leaf engines run independently of resident selection.
     // A credit covers a whole search, from initial pick to actual replay.
     // Hold checked responses at the clock crossing until the hot burst
-    // clears the population port. The four-credit limit still applies.
+    // clears the population port. Leave one slot free in each eight-entry CDC ring.
     assign hold_reads = WIDE && (state==ISSUE || state==DRAIN);
     wire early = (state==ISSUE || state==DRAIN || state==WAIT_HP) && more_reads;
     wire launch = HP && (WIDE ? early :
@@ -402,7 +403,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign table_word = op_data;
             assign table_data = data;
         end
-        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD)) repair (
+        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST)) repair (
             .peak_meta,.mixed_reads,.meta_stalls,
             .edge_req,.edge_line,.meta_req,.meta_line,.edge_valid(dram_ack && (!WIDE || state==SERVICE)),.edge_data(dram_result),.clk,.rst,.init,.load(table_we),.begin_rowset,.abort_job(fault),
             .bus_addr(table_addr),.bus_wdata(table_word),.hp_lookup,.data(table_data),.dirty,.done(done[15:0]),.cursor,.slots,
@@ -410,10 +411,10 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             .value(counts[23:0]),.species(auto_species),.range_we,.range_addr,.high(range_data[47:24]),
             .set_range(auto_range),.limits(limits_new),.restart(auto_restart),.total,
             .patch(auto_patch),.new_mass,.delta,.leaf,.error(auto_fault),
-            .pauses,.scans,.updates,.patches,.cycles,.stale,.peek_mass,.peek_odd,.peek_high);
+            .pauses,.scans,.updates,.patches,.cycles,.stale,.peek_mass,.peek_odd,.peek_high,.peek_upper);
     end else begin
         assign {auto_patch,auto_range,auto_restart,auto_fault,fetch,scan_slot,auto_species,limits_new,
-                new_mass,delta,leaf,pauses,scans,updates,patches,cycles,stale,peek_mass,peek_odd,peek_high} = '0;
+                new_mass,delta,leaf,pauses,scans,updates,patches,cycles,stale,peek_mass,peek_odd,peek_high,peek_upper} = '0;
     end
 
     if (HP) begin : direct_ddr
@@ -424,16 +425,17 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         wire [63:0] selected_mass;
         wire parity;
         if (PIPE) begin : queue
-            // At most one active mass search and four ordered descriptor
+            // Bound all searches plus ordered descriptor
             // reads. Only the actual replay retires the pending draw.
             logic [15:0] queued;
             logic searching;
-            logic [1:0] head,tail;
-            logic [68:0] records [4];
+            localparam integer Q = BURST ? 8 : 4;
+            logic [$clog2(Q)-1:0] head,tail;
+            logic [68:0] records [Q];
             assign {hp_slot,parity,hp_record[191:128]} = records[head];
             assign todo = missed & ~queued;
             logic [2:0] credits;
-            assign more_reads = WIDE ? (can_start && credits<4) : (!searching && outstanding<4);
+            assign more_reads = WIDE ? (can_start && credits<(BURST ? 7 : 4)) : (!searching && outstanding<4);
             always_ff @(posedge clk) begin
                 if (rst || init) credits <= 0;
                 else case ({launch,hp_replay})
@@ -467,9 +469,9 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign more_reads = 0;
             assign {hp_slot,parity,hp_record[191:128]} = {search_slot,rx[0],selected_mass};
         end
-        lane_b_ddr_cold #(.PIPE(PIPE),.WIDE(WIDE),.PAIR(PAIR),.QUAD(QUAD)) cold (.can_start,.reserve,.result_slot,.clk,.rst,.init,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
+        lane_b_ddr_cold #(.PIPE(PIPE),.WIDE(WIDE),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST)) cold (.can_start,.reserve,.result_slot,.clk,.rst,.init,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
             .patch(auto_patch),.leaf,.delta,.missed(todo),.slot(search_slot),.entry(requests[search_slot]),
-            .launch,.request,.rx,.lookup(hp_lookup),.mass(peek_mass),.mass_odd(peek_odd),.mass_high(peek_high),.selected(selected_mass),
+            .launch,.request,.rx,.lookup(hp_lookup),.mass(peek_mass),.mass_odd(peek_odd),.mass_high(peek_high),.mass_upper(peek_upper),.selected(selected_mass),
             .fault(cold_fault),.hist_addr(bus_addr[6:0]),.histogram);
         wire copying,ps_replay,ps_fault;
         wire [15:0] destination;

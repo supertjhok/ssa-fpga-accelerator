@@ -17,7 +17,7 @@ enum { D_M=32768, CACHE=1 };
 #endif
 enum { D_N=2048, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
        COEFF=3072, MODEL_WORDS=3+BLOCKS+D_N+9*D_M+COEFF,
-       STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128,
+       RATES=0x57474434, STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128,
 #ifdef SSA_W7_PREFETCH
        TAG=4, HEADER=33, THERMAL=0x57474433
 #elif defined(SSA_W7_WIDE)
@@ -359,7 +359,45 @@ static void run_program(const u32 *a,u32 words) {
         return;
     }
 #endif
+#ifdef SSA_W7_BURST
+    // [opcode, old ticket, length, old tag x4, new ticket, new tag x4,
+    //  (sorted packed reaction index, encoded rate)...]. A stale base is
+    // rejected before mutation. A failed update invalidates both tickets.
+    if (a[0]==RATES) {
+        if (words<14 || (words&1)) fail(42,words);
+        if (!reusable || refreshed || a[1]!=token || a[2]!=received ||
+            memcmp(identity,a+3,sizeof identity)) fail(43,words);
+        for (u32 i=12;i<words;i+=2) {
+            int s=(int8_t)(a[i+1]>>24);
+            if (a[i]>=m || (i>12 && a[i]<=a[i-2]) || s< -120 || s>63) fail(32,i);
+        }
+        received=reusable=list_slots=0;
+        // Remove old contributions first so simultaneous changes cannot
+        // overflow a partially updated root when the new sum fits.
+        u32 *rx=model+3+blocks+COEFF+n;
+        for (u32 i=12;i<words;i+=2) {
+            rx[9*a[i]]=0;
+            update(a[i],0);
+        }
+        for (u32 i=12;i<words;i+=2) {
+            u32 j=a[i], b=owner[j];
+            packed[j][3]=rx[9*j]=a[i+1];
+            update(j,0);
+            changed[b/32]|=1u<<(b%32);
+            if (j>=rate_end) rate_end=j+1;
+        }
+        token=a[7];
+        memcpy(identity,a+8,sizeof identity);
+        received=a[2];
+        reusable=1;
+        records=(words-12)/2;
+        return;
+    }
+#endif
     if (a[0]==STAGE) {
+#ifdef SSA_W7_BURST
+        rate_end=0;
+#endif
 #ifdef SSA_W7_DDR_AUTO
         reusable=0;
 #endif
@@ -404,6 +442,9 @@ static void run_program(const u32 *a,u32 words) {
     // Only a completed job on the same upload can leave reusable tables.
     // Invalidate before any path that can fail via longjmp.
     warm=reusable && mode==PROPOSALS;
+#ifdef SSA_W7_BURST
+    if (!warm) rate_end=0;
+#endif
     reusable=0;
     if (warm && !refreshed && !memcmp(pin,last_pin,sizeof pin)) {
         if (out_cap<HEADER+blocks+n*slots) fail(30,m);

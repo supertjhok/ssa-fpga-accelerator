@@ -16,7 +16,7 @@ from ssa_model.xoroshiro import stream_states
 STAGE, RUN = 0x57474431, 0x57474432
 NO_PIN, SOFTWARE, PROPOSALS = 128, 129, 130
 HEADER = 12
-THERMAL = 0x57474433
+THERMAL, RATES = 0x57474433, 0x57474434
 
 
 class StaleModel(net.NetError):
@@ -47,6 +47,60 @@ class Program:
     variant: str = images.W7_DDR
     cache_key: str | None = None
     cache_status: str = "disabled"
+    rate_request: tuple = ()
+
+    @cached_property
+    def positions(self):
+        return {original: packed for packed, original in enumerate(self.order)}
+
+    @cached_property
+    def payload(self):
+        return struct.pack(f"<{len(self.words)}I", *self.words)
+
+    def reprice(self, reactions):
+        """Update indexed stochastic rates in the existing permutation and numeric format."""
+        from ssa_model.lane_b import compile_channel, MAX_COUNT, MAX_RATE
+        words = self.words.copy()
+        channels = self.lane.channels.copy()
+        start = len(words)-9*len(channels)
+        pairs = []
+        for original, reaction in reactions.items():
+            j = self.positions[original]
+            old = channels[j]
+            new = compile_channel(reaction, self.lane.frac)
+            if (old.factors, old.changes) != (new.factors, new.changes):
+                raise ValueError("rate update changed topology")
+            if new != old:
+                channels[j] = new
+                words[start+9*j] = new.mantissa | ((new.shift & 255) << 24)
+                pairs.append((j, words[start+9*j]))
+        if not pairs:
+            return self
+        high = [min(MAX_COUNT, v+(v+9)//10) for v in self.lane.initial]
+        total = self.upper_total
+        payload = bytearray(self.payload)
+        for j, rate in pairs:
+            total += channels[j].propensity(high) - self.lane.channels[j].propensity(high)
+            struct.pack_into("<I", payload, 4*(start+9*j), rate)
+        if total > MAX_RATE:
+            raise OverflowError("W7 initial upper rate sum overflows")
+        program = replace(self, lane=replace(self.lane, channels=channels), words=words,
+                          ticket=zlib.crc32(payload), cache_key=None, cache_status="rates", rate_request=())
+        program.positions = self.positions
+        program.payload = bytes(payload)
+        program.upper_total = total
+        if self.cache_key:
+            program.cache_key = "rates-" + hashlib.sha256(payload).hexdigest()
+        if self.variant == images.W7_DDR_BURST and 12+2*len(pairs) <= net.PROG_MAX_W:
+            program.rate_request = (RATES, self.ticket, len(words), *self.identity, program.ticket,
+                                    *program.identity, *(x for pair in sorted(pairs) for x in pair))
+        return program
+
+    @cached_property
+    def upper_total(self):
+        from ssa_model.lane_b import MAX_COUNT
+        high = [min(MAX_COUNT, v+(v+9)//10) for v in self.lane.initial]
+        return sum(r.propensity(high) for r in self.lane.channels)
 
     def residency(self, slots):
         return ddr_cache.residency(self, slots)
@@ -70,8 +124,7 @@ class Program:
     def identity(self):
         if self.variant not in images.AUTO_DDR_IMAGES:
             return ()
-        payload = struct.pack(f"<{len(self.words)}I", *self.words)
-        return struct.unpack("<4I", hashlib.sha256(payload).digest()[:16])
+        return struct.unpack("<4I", hashlib.sha256(self.payload).digest()[:16])
 
     def chunks(self):
         step = net.PROG_MAX_W-3-len(self.identity)
@@ -161,7 +214,7 @@ def require_idle(link, variant=images.W7_DDR):
 
 def submit(link, words):
     result = net.run_job(link, words, cb=24, batches=1, poll=.002, timeout=135)
-    if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] == RUN:
+    if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] in (RUN, RATES):
         raise StaleModel("DDR model no longer staged")
     if result.status == net.ST_ERROR and result.err[0] == 51 and words[0] == RUN:
         raise ThermalDrift(result)
@@ -200,6 +253,17 @@ def upload(link, program):
     require_idle(link, program.variant)
     start = time.perf_counter()
     chunks = retries = 0
+    if program.rate_request:
+        try:
+            r = submit(link, list(program.rate_request))
+        except StaleModel:
+            pass  # No mutation or stream launch. Restore the complete target below.
+        else:
+            count = (len(program.rate_request)-12)//2
+            if r.records != count or r.out:
+                raise net.NetError("DDR rate acknowledgment mismatch")
+            return dict(words=len(program.rate_request), rates=count, chunks=1,
+                        retries=r.udp["retries"], wall_s=time.perf_counter()-start)
     for part in program.chunks():
         r = submit(link, part)
         if r.records != part[2]+len(part)-3-len(program.identity) or r.out:
@@ -245,7 +309,9 @@ def decode(program, command, out):
                     or (recalibrated and row["warm_tables"])):
                 raise net.NetError("invalid PL DDR calibration or restore state")
             max_lines = 64512 if program.variant in images.WIDE_IMAGES else 3*w7.ddr_limit(program.variant)//4
-            if row["warm_tables"] != (out[21] == 0) or out[21] > max_lines or out[20] > row["updates"]:
+            # v22 can reuse PS tables while refreshing a descriptor prefix.
+            partial = program.variant == images.W7_DDR_BURST and row["warm_tables"] and out[21]
+            if (not partial and row["warm_tables"] != (out[21] == 0)) or out[21] > max_lines or out[20] > row["updates"]:
                 raise net.NetError("invalid PL DDR traffic counters")
         if program.variant in images.PIPE_IMAGES:
             if program.variant in images.WIDE_IMAGES:
@@ -257,7 +323,7 @@ def decode(program, command, out):
                         or out[31] > out[20] + out[27] or (not out[27] and (out[31] or out[32]))):
                     raise net.NetError("invalid repair prefetch counters")
                 row.update(peak_metadata_reads=out[30], mixed_reads=out[31], metadata_stall_cycles=out[32])
-            if out[22]>4 or bool(out[22])!=bool(out[14] or out[20]):
+            if out[22] > (7 if program.variant == images.W7_DDR_BURST else 4) or bool(out[22])!=bool(out[14] or out[20]):
                 raise net.NetError("invalid outstanding PL DDR read count")
             row.update(peak_reads=out[22])
             if program.variant in images.FLOW_IMAGES:
@@ -294,5 +360,5 @@ def run(link, program, seed, slots, mode=None, first=0):
     row.update(events=r.events, run_s=r.drain_s, wall_s=r.wall_s, udp=r.udp,
                run_events_s=r.events/r.drain_s, wall_events_s=r.events/r.wall_s)
     if mode is None and program.variant in images.AUTO_DDR_IMAGES:
-        ddr_cache.learn(program, slots, row["selections"], row["pins"], row["cold_refreshes"])
+        ddr_cache.learn(program, slots, row["selections"], row["pins"], row["cold_refreshes"], row=row)
     return row, final

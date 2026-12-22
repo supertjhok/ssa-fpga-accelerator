@@ -26,7 +26,8 @@ trajectories and empty statistics. `result.at()` defaults to the last output tim
 ## Repeated ensembles
 
 `Session` loads a path once or copies a supplied `Model`. It keeps the model,
-time grid and preferences private. Create a new session to change them.
+time grid and preferences private. Create a new session for changes to
+the network structure, populations, grid or preferences.
 
 ```python
 from ssafpga import Session, Preferences
@@ -38,6 +39,31 @@ if __name__ == "__main__":
         result = job.run(seed=seed)
         print(result.profile["analysis_s"], result.profile["baseline"])
 ```
+
+For a parameter sweep on a plain BioNetGen `.net` file, call
+`job.update_rates({index: c})` between runs. Indices are zero-based in
+input order. Values are absolute stochastic constants multiplying
+combinations of reactants. Edits accumulate until changed again. This
+updates individual reactions, leaving named parameters and other
+reactions unchanged. Reusing a seed restarts the same random streams
+from the original counts.
+
+```python
+with Session("third_party/catalyst_models/BCR.net", 0.1,
+             Preferences(devices=("board",), n=16, order=2)) as job:
+    baseline = job.run(seed=73)
+    job.update_rates({0: 0.01})
+    point = job.run(seed=73)
+    print(point.chunks[0]["w7"]["uploads"])
+```
+
+A compiled v21 or v22 W7 session preserves the reaction permutation and
+the initial partition. v22 can send one indexed update per changed rate
+in a single mailbox job. An incompatible or missing base requires the
+full packed model. For fixed-size W7-only sweeps the previous point's
+event count may supply a latency estimate, labeled `previous W7 rate point`.
+Results always come from a fresh simulation. A new session recomputes
+the initial layout if the kinetic regime changes substantially.
 
 Use distinct seeds for independent ensembles. The session reuses model
 metadata, successful advisory MFK estimates and the compiled W7 program.
@@ -97,7 +123,7 @@ longest interval intersecting the window. `board_coarse` flags windows
 shorter than one second, fewer than ten in-window readings or gaps above
 20% of the window. A zero-event job returns `None` for energy per event.
 Energy is gross DC at CH1, including idle, independent of the planner's
-`energy_basis`. See [measured v20 and v21 results](w7_ddr_quad.md).
+`energy_basis`. See [measured v21 and v22 results](w7_ddr_burst.md).
 
 ## Inspect board resources offline
 
@@ -117,7 +143,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   to change the default sibling directory `SSA_ZC706_images`.
 - `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
-  compares predicted repair traffic and chooses up to five blocks for v16 through v21.
+  compares predicted repair traffic and chooses up to five blocks for v16 through v22.
   The earlier proposal engines can accept up to four.
   `order` lists original zero-based reaction indices in packed order, `sizes`
   gives the length of each block, and `pins` lists resident block indices.
@@ -142,7 +168,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   includes the rejected sample, discarded wall time and reset details.
   Use `ddr.temperature(link)`
   for a live sample or `ddr.temperature(link, recalibrate=True)` to
-  recalibrate an idle v15–v21 server. Its next job repopulates PL memory.
+  recalibrate an idle v15–v22 server. Its next job repopulates PL memory.
   From [v16](w7_ddr_pipe.md), `peak_reads` gives the largest number of
   outstanding reads between the lane and memory bridge in each group.
   [v17](w7_ddr_flow.md) adds `scheduler_cycles` to each group in `dram`.
