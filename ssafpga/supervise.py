@@ -43,6 +43,7 @@ import numpy as np
 from . import config, gpp
 from . import engines as E
 from .moments import STATS, Moments, jackknife_se, regroup, scale
+from .stopping import StopRule
 
 LOG = config.ROOT / "logs" / "supervisor_runs.jsonl"
 EXACT = ("lane_c", "rssa_cpu", "jump_cpu", "dm_gpu", "board", "board_b", "ir_ref")      # exact engines (jump_cpu counts no events)
@@ -97,6 +98,8 @@ class Preferences:
 
     metering: str = "cached"              # cached, fresh, or off (host counters only)
     board_meter: str | None = None        # GPP-3323 USB port or "auto", CH1
+    stopping: StopRule | None = None      # bounded exact means, n is the hard trajectory cap
+    mfk_ssa: bool = False                 # opt in to the adaptive CPU solver and independent check
 
     @property
     def stats(self) -> list[str]:
@@ -177,6 +180,17 @@ class Result:
     def report(self, top: int = 12) -> str:
         L = [f"{self.problem}, T = {self.T:g}: {self.n} trajectories in {self.wall_s:.1f} s",
              f"plan: {self.plan.label()}  (predicted {self.plan.time_s:.1f} s, {self.plan.energy_j:.0f} J)"]
+        if self.profile.get("stopping"):
+            stop = self.profile["stopping"]
+            L[1] = f"plan: {self.plan.label()} with up to {stop['cap']} trajectories"
+            if stop["looks"]:
+                L.append(f"mean precision {stop['status']} ({stop['reason']}) after {len(stop['looks'])} looks, "
+                         f"{stop['confidence']:.1%} simultaneous error bound {stop['max_error']:.5g}")
+        if self.profile.get("mfk_ssa"):
+            runs = self.profile["mfk_ssa"]
+            L.append(f"MFK–SSA: {sum(c['mfk_steps'] for c in runs)} fast steps, "
+                     f"{sum(c['repartitions'] for c in runs)} repartitions, "
+                     f"{sum(c['ssa_events'] for c in runs)} SSA events in {sum(c['wall_s'] for c in runs):.3g} s")
         if self.plan.approx:
             L.append(f"planned reference budget {self.plan.n_check} trajectories "
                      f"({self.plan.check_time_s:.3g} s and {self.plan.check_energy_j:.3g} J beyond production)")
@@ -250,6 +264,11 @@ class Result:
         if len(self.species) > top:
             L.append(f"... {len(self.species) - top} more species")
         return "\n".join(L)
+
+    def save(self, path):
+        """Save a completed ensemble to CSV or HDF5, selected by file extension."""
+        from .results import save_result
+        return save_result(self, path)
 
     def to_json(self) -> dict:
         d = dict(problem=self.problem, T=self.T, prefs=self.prefs, n=self.n, wall_s=self.wall_s,
@@ -519,6 +538,10 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
         cache["key"] = _key(p)
     key = cache["key"]
     outputs, idx = _outputs(p, prefs)
+    if prefs.mfk_ssa and (not math.isfinite(prefs.accuracy) or prefs.accuracy <= 0):
+        raise ValueError("mfk_ssa requires a positive accuracy for independent exact checks")
+    if prefs.stopping and (prefs.mfk_ssa or prefs.accuracy != 0 or prefs.precision is not None):
+        raise ValueError("stopping requires exact simulation, an explicit n cap and no fixed precision target")
     if idx is not None:
         key += "|outputs=" + json.dumps(outputs, separators=(",", ":"))
     if type(prefs.check_stages) is not int or prefs.check_stages not in (1, 2):
@@ -536,10 +559,19 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                 values=len(outputs), windowed=_windowed_lanes(p), split_schedules=schedules)
     if idx is not None:
         prof["outputs"] = outputs
+    if prefs.stopping:
+        prof["stopping"] = prefs.stopping.design(p, outputs, prefs.n)
     if p.lattice is not None:
         V = int(np.prod(p.lattice.shape))
         prof["lattice"] = dict(shape=list(p.lattice.shape), voxels=V)
     for eng in engines:
+        if eng.name == "mfk_ssa" and not prefs.mfk_ssa:
+            continue
+        if (prefs.stopping or prefs.mfk_ssa) and eng.name not in ("rssa_cpu", "ir_ref", "mfk_ssa"):
+            continue
+        if (prefs.stopping or prefs.mfk_ssa) and eng.name == "rssa_cpu" and not (E.STUDY / eng.exe).is_file():
+            prof["excluded"][eng.name] = "compiled RSSA unavailable"
+            continue
         # Avoid materializing the entire IR for devices the caller excluded.
         why = eng.capable(p) if eng.device in prefs.devices else f"device {eng.device} not allowed"
         why = why or eng.eligible(p)
@@ -561,10 +593,16 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
         del prof["eligible"]["ir_ref"]
         prof["excluded"]["ir_ref"] = "a faster exact engine covers this model"
     elig = {e.name: e for e in engines if e.name in prof["eligible"]}
+    if prefs.stopping:
+        # No pilot trajectories outside the cap. A single exact CPU backend
+        # serves every look, regardless of timing, logs or realized values.
+        if prefs.deadline_s is not None or prefs.energy_j is not None:
+            raise ValueError("use the trajectory cap alone for statistical stopping")
+        return prof, {}, {}
 
     # events per trajectory: MFK if cheap (it also says how far apart scales are), then an exact pilot
     ev_hint = None
-    if p.plain and p.N <= 400 and p.max_order <= 2:
+    if not prefs.mfk_ssa and p.plain and p.N <= 400 and p.max_order <= 2:
         try:
             # A session can already have a successful MFK estimate. For a
             # fresh model use the measured count only when the same logged
@@ -690,7 +728,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             rates[name] = Rate(name, eng.device, lr["traj_per_s"], fx_l, lr.get("events_per_traj"), "log")
             continue
         if eng.device == "cpu":
-            r, ch = _pilot(eng, p, prefs, ev_hint)
+            r, ch = (_pilot(eng, p, prefs, ev_hint, n0=1) if name == "mfk_ssa"
+                     else _pilot(eng, p, prefs, ev_hint))
             if r is None and name == last_resort:
                 # never refuse a model: the exact CPU engine stays, costed from MFK events (or a guess)
                 tps = prefs.threads * 3e6 / ev_hint if ev_hint else prefs.threads / 600.0
@@ -914,13 +953,18 @@ def cpu_threads(names: list[str], rates: dict, prefs: Preferences) -> int:
 
 
 def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
+    if prefs.stopping:
+        # No time/energy prediction without calibration. The cost contract
+        # here is the hard trajectory count, including every interim look.
+        return [Plan([x], None, None, n, 0, 0., 0., {}, {x: 1.},
+                     why="trajectory cap only, no cost prediction") for x in prof["eligible"]]
     learned = _learned(prof["key"])
     st = prefs.stats
     windowed = prof.get("windowed", ())
     numerical = "rate_rule" in prof.get("features", ())
     exact = [r for r in rates.values() if r.engine in EXACT and r.engine not in windowed
              and not (numerical and r.engine == "ir_ref")]
-    approx = [r for r in rates.values() if r.engine in BIAS_PRIOR or r.engine in windowed]
+    approx = [r for r in rates.values() if r.engine in BIAS_PRIOR or r.engine in windowed or r.engine == "mfk_ssa"]
     best_cpu_exact = max((r for r in exact if r.device == "cpu"), key=lambda r: r.traj_per_s, default=None)
     others = [r for r in exact if r.device != "cpu"]
     plans = []
@@ -948,7 +992,7 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
     values = prof.get("values") or prof.get("N") or 64
     for a in approx:
         b = _bias_of(a.engine, learned)
-        if prefs.accuracy <= 0 or any(b.get(s, 1.0) > prefs.accuracy for s in st):
+        if prefs.accuracy <= 0 or (a.engine != "mfk_ssa" and any(b.get(s, 1.0) > prefs.accuracy for s in st)):
             continue
         peers = [r for r in pool if r.device != a.device]
         for k in range(len(peers) + 1):
@@ -979,7 +1023,7 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
                         T += Tc
                         Ej += _energy([ex], shc, m, Tc, prefs)
                     check = ex.engine
-                bias = {s: share_a * b.get(s, 0.0) for s in st}
+                bias = {} if a.engine == "mfk_ssa" else {s: share_a * b.get(s, 0.0) for s in st}
                 plans.append(Plan([r.engine for r in grp], a.engine, check, n, n_check, T, Ej, bias, sh,
                                   check_time_s=T - production_s, check_energy_j=Ej - production_j))
     if not plans:
@@ -1109,7 +1153,9 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                 # as the plan did: an engine's first job lasts at least its smallest job, so it is not
                 # dropped at the start of a plan that counted on it (later the tail rule decides)
                 T = max([T] + [start[x] + _min_s(rates[x]) for x in xs[:i + 1] if state["free_at"][x] == 0.0])
-                share = r.traj_per_s * (T - start[name])
+                # Avoid truncating a single engine's 127.999... share to 127
+                # and assigning the last trajectory a different chunk seed.
+                share = left if len(act) == 1 else r.traj_per_s * (T - start[name])
                 job_s = max(unit / r.traj_per_s, _min_s(r))        # the smallest job's run time
                 if share < want and "tail" not in ABLATE:
                     # tail: take this engine's share; the smallest job (the board's whole slot round, a GPU
@@ -1283,6 +1329,14 @@ def _run(p, prefs, seed, plan_only, allow_board, verbose, force, board=None):
 
 def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, resources):
     T = p.times[-1]
+    if prefs.stopping or prefs.mfk_ssa:
+        if not isinstance(seed, (int, np.integer)) or not 0 <= seed < 2**32:
+            raise ValueError("use an unsigned 32-bit seed for stopping or MFK–SSA")
+        seed = int(seed)
+        if prefs.threads < 1:
+            raise ValueError("threads must be positive")
+        if prefs.mfk_ssa and prefs.n is not None and not 2 <= prefs.n < 2**31:
+            raise ValueError("MFK–SSA requires n in [2, 2**31)")
     if not hasattr(p, "_execution_metadata"):
         p._execution_metadata = {}
     engines = {c.name: c(allow_board) if c in (E.Board, E.BoardB, E.BoardVx) else c() for c in E.ALL}
@@ -1303,6 +1357,10 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
         say(f"  {r.engine:12s} {r.traj_per_s:12.4g} traj/s  fixed {r.fixed_s:5.2f} s  ({r.source})")
     n = _n_for(prefs, prof)
     plans = plan(prof, rates, prefs, n)
+    if prefs.mfk_ssa:
+        plans = [q for q in plans if q.approx == "mfk_ssa" and q.check]
+        if not plans:
+            raise ValueError("mfk_ssa needs an eligible model and CPU reference: " + str(prof["excluded"]))
     if not plans:
         raise RuntimeError("no engine can run this problem: " + json.dumps(prof["excluded"]))
     best = plans[0]
@@ -1312,7 +1370,8 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
             raise ValueError(f"no plan labelled {force!r}; plans: " + "; ".join(q.label() for q in plans))
         plans = pick + [q for q in plans if q is not pick[0]]
         best = plans[0]
-    say(f"plan for n = {n}: {best.label()} -> {best.time_s:.1f} s, {best.energy_j:.0f} J"
+    say(f"sequential plan with cap {n}: {best.label()}" if prefs.stopping else
+        f"plan for n = {n}: {best.label()} -> {best.time_s:.1f} s, {best.energy_j:.0f} J"
         + ("" if best.feasible else f" (no plan meets the limits: {best.why})"))
     for q in plans[1:6]:
         say(f"   alt: {q.label():45s} {q.time_s:9.1f} s {q.energy_j:9.0f} J  score {q.score:.3f}")
@@ -1344,7 +1403,26 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
                 c.parts = [q.select(idx) for q in c.parts]
         return result
 
-    chunks = dispatch(n, best.engines)
+    if prefs.stopping:
+        engine = engines[best.engines[0]]
+        design = prof["stopping"]
+        chunks, total = [], Moments.empty(design["cells"])
+        for look, target in enumerate(design["targets"]):
+            # One deterministic call per look. RSSA multiplies this seed by
+            # 1,000,003 then adds the trajectory index. Adjacent starts are
+            # more than 2**31 apart, even for the largest allowed batch.
+            cseed = seed * 1_000_003 + look * 7919 + 1
+            chunk = engine.run(p, target - int(total.n), cseed, threads=prefs.threads)
+            if idx is not None:
+                chunk.parts = [q.select(idx) for q in chunk.parts]
+            chunks.append(chunk)
+            total = total.merge(chunk.mom)
+            if prefs.stopping.observe(design, total):
+                break
+    else:
+        chunks = dispatch(n, best.engines)
+    if prefs.mfk_ssa:
+        prof["mfk_ssa"] = [dict(c.info, n=c.n, seed=c.seed, first=c.first, wall_s=c.wall_s) for c in chunks]
     discarded = []
     bc, notes = None, []
     if "rate_rule" in p.features:
@@ -1385,7 +1463,7 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
             if budget == n:
                 notes.append("Reference budget reached the ensemble size. The requested check power may be unattainable.")
         # Do not mix a data-dependent number of validation samples into production moments.
-        if prefs.check_stages == 1:
+        if prefs.check_stages == 1 and not prefs.mfk_ssa:
             chunks += checks
         else:
             discarded = checks
@@ -1446,9 +1524,12 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
                **({"drain_s": round(c.info["drain_s"], 3)} if "drain_s" in c.info else {}),
                **({"w7": c.info.copy()} if c.engine == "board_b" else {})) for c in chunks]
     prov = _provenance(p, chunks, engines)
+    positions = range(len(outputs)) if idx is None else idx[:len(outputs)]
+    prov.update(seed=int(seed), time_unit="model time",
+                units=["count" if i < p.N else "unspecified" for i in positions])
     res = Result(p.name, T, asdict(prefs), best, plans[1:], outputs, st, se, int(allm.n), cl, wall, energy, bc, prof,
                  notes, list(p.times), prov)
-    _log(prof, executed, bc, best, wall, energy, n, prov)
+    _log(prof, executed, bc, best, wall, energy, res.n if prefs.stopping else n, prov)
     return res
 
 
@@ -1552,6 +1633,9 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
                predicted_s=best.time_s, predicted_J=best.energy_j, wall_s=wall, energy=energy, rates=rates,
                bias_check=bc, features=prof.get("features"), grid=prof.get("grid", 1),
                provenance={k: dict(share=v["share"], features=v["features"]) for k, v in (prov or {}).get("engines", {}).items()})
+    if "stopping" in prof:
+        rec.update(predicted_s=None, predicted_J=None, stopping={k: prof["stopping"][k] for k in
+                   ("cap", "status", "confidence", "max_error", "looks")})
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a") as f:
         f.write(json.dumps(rec, default=float) + "\n")

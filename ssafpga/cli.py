@@ -143,6 +143,52 @@ def cmd_images(a) -> int:
     return int(any(row["status"] == "invalid" for row in rows))
 
 
+def cmd_fit(a) -> int:
+    from .forward import ForwardModel
+    with Path(a.measurements).open(encoding="utf-8-sig", newline="") as f:
+        rows = csv.reader(f)
+        header = next(rows, [])
+        if len(header) < 2 or header[0] != "time":
+            raise ValueError("measurement CSV needs time followed by output names")
+        data = [list(map(float, row)) for row in rows]
+    if not data or any(len(row) != len(header) for row in data):
+        raise ValueError("provide complete observation rows")
+    sim = ForwardModel(_load(a), a.parameters, [r[0] for r in data], header[1:],
+                       n=a.n, seed=a.seed, threads=a.threads)
+    fit = sim.fit([r[1:] for r in data], sigma=a.sigma, bounds=a.bounds, maxiter=a.maxiter)
+    print(json.dumps(dict(success=bool(fit.success), message=str(fit.message), engine=sim.engine,
+                          n=a.n, seed=a.seed, evaluations=int(fit.nfev), objective=float(fit.fun),
+                          parameters=dict(zip(sim.parameters, fit.x.tolist()))), indent=2))
+    return 0 if fit.success else 1
+
+
+def cmd_export_omex(a) -> int:
+    from .exchange import export_omex
+    print(export_omex(_load(a), a.archive, T=a.T, steps=a.steps))
+    return 0
+
+
+def cmd_run_omex(a) -> int:
+    from .exchange import load_omex
+    from .supervise import Preferences
+    if a.n < 1:
+        raise ValueError("specify a positive trajectory count")
+    prefs = Preferences(n=a.n, devices=("cpu",), threads=a.threads, metering=a.metering)
+    return _report(load_omex(a.archive).run(prefs, seed=a.seed), a)
+
+
+def _report(r, a):
+    if not getattr(a, "plan_only", False):
+        print(r.report(top=a.top))
+    if a.json:
+        Path(a.json).write_text(json.dumps(r.to_json(), indent=1, default=float))
+        print(f"results -> {a.json}")
+    for path in (a.csv, a.hdf5):
+        if path:
+            print(f"results -> {r.save(path)}")
+    return 0
+
+
 def cmd_supervise(a) -> int:
     from . import supervise as S
     devices = tuple(d for d in (a.devices or ("cpu", "gpu", "board")) if not getattr(a, f"no_{d}"))
@@ -150,19 +196,22 @@ def cmd_supervise(a) -> int:
         raise ValueError("select at least one device and list each device once")
     if a.top <= 0 or a.pilot_s <= 0:
         raise ValueError("--top and --pilot-s must be positive")
+    if a.plan_only and (a.csv or a.hdf5):
+        raise ValueError("CSV and HDF5 require a completed ensemble")
+    stopping = None
+    if a.stop_atol is not None:
+        stopping = S.StopRule(a.stop_atol, a.stop_batch, a.confidence, a.stop_bounds)
+    elif a.stop_bounds or a.stop_batch != 256 or a.confidence != .95:
+        raise ValueError("stopping options require --stop-atol")
     prefs = S.Preferences(accuracy=a.accuracy, weight=a.weight, order=a.order, n=a.n, precision=a.precision,
+                          stopping=stopping, mfk_ssa=a.mfk_ssa,
                           deadline_s=a.deadline, energy_j=a.energy, energy_basis=a.energy_basis, metering=a.metering,
                           board_meter=a.board_meter,
                           devices=devices, threads=a.threads or 20, fallback_exact=not a.no_fallback,
                           pilot_s=a.pilot_s, outputs=tuple(a.outputs) if a.outputs else None,
                           check_stages=a.check_stages, check_power=a.check_power)
     r = S.run(_load(a), a.T, prefs, seed=a.seed, plan_only=a.plan_only, force=a.force, times=a.times)
-    if not a.plan_only:
-        print(r.report(top=a.top))
-    if a.json:
-        Path(a.json).write_text(json.dumps(r.to_json(), indent=1, default=float))
-        print(f"results -> {a.json}")
-    return 0
+    return _report(r, a)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -255,6 +304,39 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", metavar="FILE", help="write the run's results as JSON")
     p.set_defaults(fn=cmd_board)
 
+    def result_args(p):
+        p.add_argument("--json", metavar="FILE", help="write the full result (plan, moments, errors, provenance)")
+        p.add_argument("--csv", metavar="FILE.csv", help="write a portable supervisor result")
+        p.add_argument("--hdf5", metavar="FILE.h5", help="write a portable supervisor result (requires h5py)")
+
+    p = sub.add_parser("fit", help="fit .net rates to a CSV of measured ensemble means")
+    model_args(p)
+    p.add_argument("measurements", help="CSV with time then one column per species or group")
+    p.add_argument("--parameters", nargs="+", required=True, help="names of .net rate parameters")
+    p.add_argument("--sigma", type=float, default=1., help="common measurement standard error")
+    p.add_argument("--bounds", type=float, nargs=2, default=(0., float("inf")), metavar=("LOW", "HIGH"))
+    p.add_argument("--maxiter", type=int, default=100)
+    p.add_argument("-n", type=int, default=1024)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--threads", type=int, default=1)
+    p.set_defaults(fn=cmd_fit)
+
+    p = sub.add_parser("export-omex", help="archive a uniform SSA time course in SBML and SED-ML")
+    model_args(p)
+    p.add_argument("T", type=float)
+    p.add_argument("archive")
+    p.add_argument("--steps", type=int, default=10)
+    p.set_defaults(fn=cmd_export_omex)
+
+    p = sub.add_parser("run-omex", help="execute an exported SSA experiment on the CPU")
+    p.add_argument("archive")
+    p.add_argument("-n", type=int, required=True)
+    p.add_argument("--threads", type=int, default=20)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--metering", choices=("cached", "fresh", "off"), default="cached")
+    result_args(p)
+    p.set_defaults(fn=cmd_run_omex, top=20)
+
     p = sub.add_parser("supervise", help="plan and run an ensemble across the board, GPU and CPU for your "
                                          "accuracy and speed/energy preferences (docs/supervisor_scope.md)")
     model_args(p)
@@ -266,6 +348,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--order", type=int, default=4, help="moments 1..ORDER (default 4)")
     p.add_argument("-n", type=int, help="trajectories (default: from --precision, else 10000)")
     p.add_argument("--precision", type=float, help="target standard error, in the units of --accuracy")
+    p.add_argument("--mfk-ssa", action="store_true", help="adaptive CPU MFK–SSA with exact validation")
+    p.add_argument("--stop-atol", type=float, help="stop at simultaneous absolute precision for bounded means, -n sets cap")
+    p.add_argument("--stop-batch", type=int, default=256, help="first look size, doubled until cap")
+    p.add_argument("--confidence", type=float, default=.95, help="joint mean coverage for --stop-atol")
+    p.add_argument("--stop-bounds", type=float, nargs=2, metavar=("LOW", "HIGH"), help="known trajectory support")
     p.add_argument("--deadline", type=float, metavar="S", help="hard limit on the run time")
     p.add_argument("--energy", type=float, metavar="J", help="hard limit on the energy")
     p.add_argument("--board-meter", metavar="PORT", help="measure board DC input on GPP-3323 CH1 (auto or USB port)")
@@ -287,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--threads", type=int)
     p.add_argument("--top", type=int, default=20, help="species shown (default 20)")
-    p.add_argument("--json", metavar="FILE", help="write the full result (plan, moments, errors, provenance)")
+    result_args(p)
     p.set_defaults(fn=cmd_supervise)
 
     a = ap.parse_args(argv)

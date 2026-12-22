@@ -120,6 +120,9 @@ def test_capabilities():
                       "lane_c", "board", "tauleap_gpu"):                                         # W5: timeline; W6
             assert e.capable(plain) is None and e.capable(grown) is None and e.capable(grid) is None
             continue
+        if e.name == "mfk_ssa":
+            assert e.capable(plain) is None and e.capable(grown) and e.capable(grid) is None
+            continue
         if e.name == "board_b":
             assert e.capable(plain) is None and e.capable(grown) and e.capable(grid)
             continue
@@ -140,7 +143,7 @@ def test_lattice_routing():
         why = e.capable(p)
         if e.name in ("ode_cpu", "ode_gpu"):
             assert "rate rules" in why
-        elif e.name in ("lane_c", "board", "board_b"):
+        elif e.name in ("lane_c", "board", "board_b", "mfk_ssa"):
             assert "lattice" in why
         else:
             assert why is None, (e.name, why)

@@ -14,6 +14,7 @@ from .model import IMAGES, Model, Reaction
 from .simulate import Ensemble, Trajectory, build_c, simulate, trajectories
 
 __all__ = ["Model", "Reaction", "Preferences", "Plan", "Result", "Session", "run", "partition", "image_inventory",
+           "StopRule", "ForwardModel", "load_result", "save_result", "export_omex", "load_omex", "Experiment",
            "IMAGES", "simulate", "trajectories", "Ensemble", "Trajectory",
            "build_c", "check_rtl", "check_top", "run_board", "LaneSpec", "CheckResult"]
 __version__ = "0.1.0"
@@ -21,7 +22,16 @@ __version__ = "0.1.0"
 
 def __getattr__(name):
     # Keep the lightweight direct-lane tools independent of supervisor imports.
-    if name in ("Preferences", "Plan", "Result", "Session", "run"):
+    if name == "ForwardModel":
+        from .forward import ForwardModel
+        return ForwardModel
+    if name in ("load_result", "save_result"):
+        from . import results
+        return getattr(results, name)
+    if name in ("export_omex", "load_omex", "Experiment"):
+        from . import exchange
+        return getattr(exchange, name)
+    if name in ("Preferences", "Plan", "Result", "Session", "run", "StopRule"):
         from . import supervise
         return getattr(supervise, name)
     raise AttributeError(name)

@@ -141,8 +141,10 @@ def jackknife_se(chunks: list[Moments], stats=STATS) -> dict[str, np.ndarray]:
     if C < 4:
         n = full.n
         out = {s: np.full_like(full.mean, np.nan) for s in stats}
-        out["mean"] = np.sqrt(full.var / n)
-        out["var"] = np.sqrt(np.maximum(full.mu4 - full.mu2 ** 2, 0) / n)
+        if "mean" in out:
+            out["mean"] = np.sqrt(full.var / n)
+        if "var" in out:
+            out["var"] = np.sqrt(np.maximum(full.mu4 - full.mu2 ** 2, 0) / n)
         return out
     # prefix/suffix merges give every leave-one-out estimate in O(C) merges
     pre = [Moments.empty(len(full.mean))]

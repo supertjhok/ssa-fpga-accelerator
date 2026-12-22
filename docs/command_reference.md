@@ -154,6 +154,11 @@ predicted and measured time and energy. Design: [supervisor_scope.md](supervisor
 | `--order K` | 4 | moments 1..K (mean, variance, skewness, excess kurtosis) |
 | `-n N` | from `--precision`, else 10000 | trajectories |
 | `--precision P` | accuracy / 2 | target standard error, in the units of `--accuracy` |
+| `--mfk-ssa` | off | Select [adaptive CPU MFK–SSA](mfk_hybrid.md). Requires `--accuracy` above zero. |
+| `--stop-atol A` | off | [Simultaneous absolute tolerance](stopping.md) for bounded exact CPU means. Requires a cap `-n N`. |
+| `--stop-batch B`, `--confidence P` | 256, 0.95 | First batch and joint coverage for stopping |
+| `--stop-bounds LOW HIGH` | inferred for non-increasing total populations | Known support for every requested count, including rare outcomes |
+| `--csv FILE.csv`, `--hdf5 FILE.h5` | unset | Write a completed [portable result](exchange.md#portable-results). HDF5 requires the `hdf5` extra. |
 | `--deadline S`, `--energy J` | | hard limits |
 | `--energy-basis` | marginal | `gross` also charges the idle power of every device used |
 | `--board-meter PORT` | disabled | Measure gross board DC energy on GPP-3323 CH1 via `auto` or e.g. `COM4`. Requires the `meter` extra. Independent of host `--metering`. |
@@ -173,6 +178,23 @@ predicted and measured time and energy. Design: [supervisor_scope.md](supervisor
 
 Measured rates and bias checks are appended to `logs/supervisor_runs.jsonl` and replace the pilots
 and tables for the same model and T next time.
+
+### `ssafpga fit MODEL MEASUREMENTS.csv --parameters NAME ...`
+
+[Fit .net rate parameters](forward.md) to ensemble means. The first
+column must be `time`, followed by species or group names. Options include
+`--sigma`, `--bounds LOW HIGH`, `--maxiter`, `-n`, `--seed` and `--threads`.
+The command writes a JSON fit summary to stdout.
+
+### `ssafpga export-omex MODEL T ARCHIVE --steps N`
+
+[Archive](exchange.md) a uniform SSA time course from 0 to T. The default
+10 intervals produce 11 time points.
+
+### `ssafpga run-omex ARCHIVE -n N`
+
+Run the archived task with the CPU supervisor. Options include `--seed`,
+`--threads`, `--metering`, `--json`, `--csv` and `--hdf5`.
 
 ## 2. Stage scripts
 

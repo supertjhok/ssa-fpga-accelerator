@@ -14,6 +14,7 @@ dependencies = ["numpy", "scipy", "sympy", "python-libsbml"]
 [project.optional-dependencies]
 test = ["pytest"]
 meter = ["pyserial>=3.5"]
+hdf5 = ["h5py>=3.8"]
 copasi = ["python-copasi", "copasi-basico"]
 
 [project.scripts]

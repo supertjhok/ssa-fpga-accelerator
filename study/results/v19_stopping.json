@@ -1,0 +1,69 @@
+[
+  {
+    "survival": [
+      0.75,
+      0.5,
+      0.25
+    ],
+    "truth": [
+      6.0,
+      4.0,
+      2.0
+    ],
+    "seed": 20,
+    "repeats": 500,
+    "confidence": 0.95,
+    "atol": 0.18,
+    "cap": 8192,
+    "reached": 500,
+    "unresolved": 0,
+    "covered_at_stop": 500,
+    "covered_all_looks": 500,
+    "mean_n": 4091.904,
+    "min_n": 2048,
+    "max_n": 4096,
+    "saved_fraction": 0.5005
+  },
+  {
+    "survival": [
+      0.001
+    ],
+    "truth": [
+      0.008
+    ],
+    "seed": 21,
+    "repeats": 500,
+    "confidence": 0.95,
+    "atol": 0.05,
+    "cap": 8192,
+    "reached": 500,
+    "unresolved": 0,
+    "covered_at_stop": 500,
+    "covered_all_looks": 500,
+    "mean_n": 4096.0,
+    "min_n": 4096,
+    "max_n": 4096,
+    "saved_fraction": 0.5
+  },
+  {
+    "survival": [
+      1e-05
+    ],
+    "truth": [
+      8e-05
+    ],
+    "seed": 22,
+    "repeats": 500,
+    "confidence": 0.95,
+    "atol": 0.005,
+    "cap": 2048,
+    "reached": 0,
+    "unresolved": 500,
+    "covered_at_stop": 500,
+    "covered_all_looks": 500,
+    "mean_n": 2048.0,
+    "min_n": 2048,
+    "max_n": 2048,
+    "saved_fraction": 0.0
+  }
+]

@@ -61,11 +61,21 @@ moments with standard errors. The result records the chosen methods and executio
 ## System roadmap
 
 The [release roadmap](docs/work_plan.md#release-roadmap-and-current-priorities)
-tracks adaptive hybrid MFK–SSA and statistical stopping under system v19,
-followed by large-scale spatial simulation and checkpointing under system
-v20. W8 covers scientific interoperability and the user interface in
-parallel. Those milestones remain open. The W7 version numbers below
-identify FPGA images and their matching ARM servers.
+tracks scientific features separately from W7 FPGA images and ARM servers.
+System v19 adds two opt-in CPU paths. [Adaptive MFK–SSA](docs/mfk_hybrid.md)
+checks its approximation against independent exact trajectories.
+[Statistical stopping](docs/stopping.md) ends an exact ensemble when the
+selected population means meet a simultaneous absolute error target or
+the trajectory cap is reached. System v20 covers large-scale spatial
+simulation and checkpointing.
+
+For W8, [fit rate constants to measured means](docs/forward.md) with
+`ForwardModel` or the `fit` command. [Exchange experiments and results](docs/exchange.md)
+with SED-ML/OMEX, COPASI, CSV and HDF5.
+
+```powershell
+ssafpga supervise stage1/tests/models/decay.net 1 --times .3 1 -n 8192 --stop-atol .3 --order 2 --csv decay.csv
+```
 
 ## ZC706 execution over 10G
 

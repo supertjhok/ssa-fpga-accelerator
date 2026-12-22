@@ -401,7 +401,7 @@ class RssaCpu(_IrStudyEngine):
     name, device, method, exact, exe = "rssa_cpu", "cpu", "RSSA (exact)", True, "hybrid.exe"
 
     def _args(self, p, n, seed, threads):
-        return [f"{p.T:g}", str(n), str(seed), "0", "100", "100", "1", "0.1", "0.005", "0.01", str(threads)]
+        return [repr(float(p.T)), str(n), str(seed), "0", "100", "100", "1", "0.1", "0.005", "0.01", str(threads)]
 
     def _work(self, d, n):
         return float(d.get("slow_events_per_traj", 0)) * n
@@ -1751,5 +1751,21 @@ def _ir_batch(js, times, n, seed, first):
     return Moments.from_samples(X).to_dict(), ev
 
 
-ALL = [LaneC, RssaCpu, OdeCpu, JumpCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, OdeGpu, SplitGpu, TauLeapGpu,
+class MfkSsa(Engine):
+    name, method = "mfk_ssa", "adaptive conditional MFK and SSA"
+    grid, exact, uses_streams = True, False, True
+    fixed_s = 0.0
+
+    def eligible(self, p):
+        from .mfk_hybrid import eligible
+        return eligible(p)
+
+    def run(self, p, n, seed, first=None, threads=20, timeout=None):
+        from .mfk_hybrid import run
+        start = time.perf_counter()
+        parts, work, info = run(p, n, seed, first or 0, timeout=timeout)
+        return Chunk(self.name, n, seed, first, parts, work, time.perf_counter() - start, info)
+
+
+ALL = [LaneC, RssaCpu, OdeCpu, JumpCpu, HybridCpu, TauLeapCpu, SplitCpu, DmGpu, OdeGpu, SplitGpu, TauLeapGpu, MfkSsa,
        Board, BoardB, BoardVx, IrRef]

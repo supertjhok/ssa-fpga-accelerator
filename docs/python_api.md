@@ -300,6 +300,8 @@ rates); `model` is then the expanded network (`study/spatial.py`).
 | `weight` | 0.5 | 0 fastest .. 1 least energy |
 | `order` | 4 | moments 1..order |
 | `n`, `precision` | None | trajectories, or the target standard error (then n is sized from it) |
+| `stopping` | None | [StopRule](stopping.md) for simultaneous exact mean precision. Supply `n` as the hard cap. |
+| `mfk_ssa` | False | Select [adaptive MFK–SSA](mfk_hybrid.md) with a positive accuracy limit and independent exact CPU validation. |
 | `deadline_s`, `energy_j` | None | hard limits |
 | `energy_basis` | "marginal" | or "gross" |
 | `board_meter` | None | GPP-3323 CH1, `"auto"` or a USB serial port |
@@ -316,6 +318,20 @@ rates); `model` is then the expanded network (`study/spatial.py`).
 `alternatives` (`Plan`: engines, predicted time and energy, predicted bias, shares, score), `chunks` (what ran where,
 with seeds and streams), `energy` (measured), `bias_check`, `profile` (the analysis), `notes`; `report()` and
 `to_json()`.
+
+### Fitting and exchanging experiments
+
+- [ForwardModel](forward.md) maps a vector of rate constants to ensemble
+  means and provides weighted residuals, a bounded fit and `model_at(theta)`
+  for independent supervisor runs.
+- [export_omex and load_omex](exchange.md) exchange a stochastic time course.
+  `Experiment.run(prefs, seed=...)` runs its report through the supervisor.
+- Use `result.save(path)` or `save_result(result, path)` and `load_result(path)`
+  for [portable CSV and HDF5 files](exchange.md#portable-results).
+- Inspect `result.profile["stopping"]` for the simultaneous mean intervals
+  and termination reason when using a stopping rule. For a hybrid run use
+  `result.profile["mfk_ssa"]` for work and `result.bias_check` for the
+  independent accuracy decision.
 
 ### Checking an approximation
 

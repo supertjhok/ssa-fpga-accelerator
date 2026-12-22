@@ -1,0 +1,572 @@
+[
+  {
+    "initial": 128,
+    "n": 4096,
+    "supervisor_s": 0.10482849999971222,
+    "production_and_check_s": 0.09717279999313178,
+    "plan": "rssa_cpu",
+    "returned": [
+      "rssa_cpu"
+    ],
+    "seed": 23,
+    "times": [
+      0.4,
+      1.0
+    ],
+    "means": [
+      82.236083984375,
+      41.423095703125,
+      2.1704101562499996,
+      43.60009765625,
+      77.76513671875001,
+      3.3173828124999996
+    ],
+    "variances": [
+      31.564519361931477,
+      28.453669144440624,
+      1.9396956559065937,
+      28.949196571657513,
+      32.40929463331806,
+      2.9302569826007328
+    ],
+    "stopping": {
+      "method": "empirical Bernstein",
+      "statistic": "mean",
+      "targets": [
+        256,
+        512,
+        1024,
+        2048,
+        4096,
+        8192,
+        16384,
+        32768
+      ],
+      "cap": 32768,
+      "confidence": 0.95,
+      "atol": 1.0,
+      "bounds": [
+        0.0,
+        128.0
+      ],
+      "support": "non-increasing population",
+      "cells": 6,
+      "looks": [
+        {
+          "n": 256,
+          "max_error": 11.13291198233965
+        },
+        {
+          "n": 512,
+          "max_error": 5.845175358194751
+        },
+        {
+          "n": 1024,
+          "max_error": 3.119487167044653
+        },
+        {
+          "n": 2048,
+          "max_error": 1.7146111795005936
+        },
+        {
+          "n": 4096,
+          "max_error": 0.9633394636606738
+        }
+      ],
+      "status": "reached",
+      "lower": [
+        81.27748564647963,
+        40.48252818980523,
+        1.480052835398507,
+        42.656594272437346,
+        76.80179725508933,
+        2.6067704754077385
+      ],
+      "upper": [
+        83.19468232227037,
+        42.36366321644477,
+        2.860767477101493,
+        44.543601040062654,
+        78.72847618241067,
+        4.027995149592261
+      ],
+      "max_error": 0.9633394636606738,
+      "reason": "absolute tolerance"
+    }
+  },
+  {
+    "initial": 128,
+    "n": 2048,
+    "supervisor_s": 2.6948651000057,
+    "production_and_check_s": 1.5692325000054552,
+    "plan": "mfk_ssa, then check on rssa_cpu",
+    "returned": [
+      "mfk_ssa"
+    ],
+    "seed": 23,
+    "times": [
+      0.4,
+      1.0
+    ],
+    "means": [
+      82.30615234375,
+      41.27099609375,
+      2.21142578125,
+      43.52343749999999,
+      77.77343749999997,
+      3.3515625
+    ],
+    "variances": [
+      32.94432949705361,
+      29.72965176744932,
+      1.969444375534318,
+      31.369259892525644,
+      33.71610893991207,
+      2.784013190034196
+    ],
+    "hybrid": [
+      {
+        "mfk_steps": 14246,
+        "mixed_steps": 14246,
+        "ssa_events": 33958,
+        "repartitions": 1981,
+        "max_fast_channels": 1,
+        "step_halvings": 11328,
+        "ssa_only_windows": 4571,
+        "numerical_fallbacks": 0,
+        "unit": "MFK steps + SSA events",
+        "t": [
+          0.0,
+          1.54
+        ],
+        "threads": 1,
+        "of_threads": 1,
+        "n": 2048,
+        "seed": 23,
+        "first": 0,
+        "wall_s": 1.539885599995614
+      }
+    ],
+    "validation": {
+      "engine": "mfk_ssa",
+      "exact_n": 1000,
+      "approx_n": 2048,
+      "tested_species": 6,
+      "untested_rare_species": 0,
+      "constant_outputs": 0,
+      "worst": {
+        "mean": 0.04399412655144744,
+        "var": 0.1310469905521018
+      },
+      "worst_upper": {
+        "mean": 0.20498501534567154,
+        "var": 0.3228483841849042
+      },
+      "worst_significant": {
+        "mean": 0.0,
+        "var": 0.0
+      },
+      "threshold_z": 3.7005268536118017,
+      "failed": [],
+      "limit": 0.4,
+      "detectable": {
+        "mean": 0.17516557284833362,
+        "var": 0.24772152878296577
+      },
+      "verified": [
+        "mean",
+        "var"
+      ],
+      "unresolved": [],
+      "status": "pass",
+      "decisions": {
+        "mean": [
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "var": [
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass"
+        ]
+      },
+      "times": [
+        0.4,
+        1.0
+      ],
+      "worst_per_time": {
+        "mean": [
+          0.04399412655144744,
+          0.03616102532008088
+        ],
+        "var": [
+          0.1310469905521018,
+          0.0736597512694337
+        ]
+      },
+      "pass": true,
+      "budget": 1000,
+      "in_plan_exact_n": 0,
+      "added_exact_n": 1000,
+      "added_wall_s": 0.02275530000042636,
+      "looks": [
+        {
+          "exact_n": 1000,
+          "status": "pass",
+          "threshold_z": 3.7005268536118017
+        }
+      ],
+      "alpha_per_look": 0.01,
+      "check_chunks": [
+        {
+          "engine": "rssa_cpu",
+          "n": 1000,
+          "seed": 23007989,
+          "first": null
+        }
+      ]
+    },
+    "direct_rssa_s": 0.03186230000574142,
+    "direct_seed": 49,
+    "direct_means": [
+      82.33056640625,
+      41.33544921875001,
+      2.1669921874999996,
+      43.63525390625,
+      77.80615234375001,
+      3.2792968750000004
+    ],
+    "direct_variances": [
+      31.173036904234852,
+      28.55620243611077,
+      2.0180208460552027,
+      29.84295782509465,
+      33.06108572568089,
+      2.9322140632633116
+    ]
+  },
+  {
+    "initial": 128,
+    "n": 128,
+    "supervisor_s": 0.12531940000189934,
+    "production_and_check_s": 0.11634919999778504,
+    "plan": "mfk_ssa, then check on rssa_cpu",
+    "returned": [
+      "rssa_cpu"
+    ],
+    "seed": 23,
+    "times": [
+      0.4,
+      1.0
+    ],
+    "means": [
+      82.26562500000001,
+      41.4375,
+      2.148437500000001,
+      43.16406250000001,
+      78.1640625,
+      3.3359375000000004
+    ],
+    "variances": [
+      29.928887795275582,
+      22.562992125984252,
+      1.828186515748032,
+      31.46106053149606,
+      31.949249507874015,
+      2.3508243110236218
+    ],
+    "hybrid": [
+      {
+        "mfk_steps": 899,
+        "mixed_steps": 899,
+        "ssa_events": 1985,
+        "repartitions": 125,
+        "max_fast_channels": 1,
+        "step_halvings": 711,
+        "ssa_only_windows": 274,
+        "numerical_fallbacks": 0,
+        "unit": "MFK steps + SSA events",
+        "t": [
+          0.0,
+          0.097
+        ],
+        "threads": 1,
+        "of_threads": 1,
+        "n": 128,
+        "seed": 23,
+        "first": 0,
+        "wall_s": 0.09694660000241129
+      }
+    ],
+    "validation": {
+      "engine": "mfk_ssa",
+      "exact_n": 128,
+      "approx_n": 128,
+      "tested_species": 6,
+      "untested_rare_species": 0,
+      "constant_outputs": 0,
+      "worst": {
+        "mean": 0.17833968205498457,
+        "var": 0.24347957006908016
+      },
+      "worst_upper": {
+        "mean": 0.685639149218364,
+        "var": 0.9142087100262725
+      },
+      "worst_significant": {
+        "mean": 0.0,
+        "var": 0.0
+      },
+      "threshold_z": 3.7005268536118017,
+      "failed": [],
+      "limit": 0.001,
+      "detectable": {
+        "mean": 0.5675658567014752,
+        "var": 0.8026593320871309
+      },
+      "verified": [],
+      "unresolved": [
+        "mean",
+        "var"
+      ],
+      "status": "unresolved",
+      "decisions": {
+        "mean": [
+          "unresolved",
+          "unresolved",
+          "unresolved",
+          "unresolved",
+          "unresolved",
+          "unresolved"
+        ],
+        "var": [
+          "unresolved",
+          "unresolved",
+          "unresolved",
+          "unresolved",
+          "unresolved",
+          "unresolved"
+        ]
+      },
+      "times": [
+        0.4,
+        1.0
+      ],
+      "worst_per_time": {
+        "mean": [
+          0.08089241762726512,
+          0.17833968205498457
+        ],
+        "var": [
+          0.15876101465712794,
+          0.24347957006908016
+        ]
+      },
+      "pass": false,
+      "budget": 128,
+      "in_plan_exact_n": 0,
+      "added_exact_n": 128,
+      "added_wall_s": 0.012925200004247017,
+      "looks": [
+        {
+          "exact_n": 128,
+          "status": "unresolved",
+          "threshold_z": 3.7005268536118017
+        }
+      ],
+      "alpha_per_look": 0.01,
+      "check_chunks": [
+        {
+          "engine": "rssa_cpu",
+          "n": 128,
+          "seed": 23007989,
+          "first": null
+        }
+      ],
+      "fallback_used": true
+    },
+    "direct_rssa_s": 0.011961499993049074,
+    "direct_seed": 49,
+    "direct_means": [
+      81.9296875,
+      41.52343749999999,
+      2.273437499999999,
+      42.828125,
+      78.45312500000004,
+      3.3593750000000004
+    ],
+    "direct_variances": [
+      33.84541092519685,
+      29.086060531496056,
+      2.2947219488188977,
+      31.954478346456696,
+      36.12376968503938,
+      2.987942913385826
+    ]
+  },
+  {
+    "initial": 100000,
+    "n": 2048,
+    "supervisor_s": 4.67932390000351,
+    "production_and_check_s": 4.32808759999898,
+    "plan": "mfk_ssa, then check on rssa_cpu",
+    "returned": [
+      "mfk_ssa"
+    ],
+    "seed": 23,
+    "times": [
+      0.4,
+      1.0
+    ],
+    "means": [
+      67032.12841796876,
+      32963.24755859375,
+      2.3120117187500004,
+      36784.72021484375,
+      63208.00244140625,
+      3.6386718749999996
+    ],
+    "variances": [
+      23715.56874747156,
+      23715.075470343407,
+      2.3163773872587936,
+      21846.276835908906,
+      21850.223247578404,
+      3.661268777479238
+    ],
+    "hybrid": [
+      {
+        "mfk_steps": 18432,
+        "mixed_steps": 18432,
+        "ssa_events": 7452,
+        "repartitions": 0,
+        "max_fast_channels": 1,
+        "step_halvings": 12288,
+        "ssa_only_windows": 0,
+        "numerical_fallbacks": 0,
+        "unit": "MFK steps + SSA events",
+        "t": [
+          0.0,
+          1.495
+        ],
+        "threads": 1,
+        "of_threads": 1,
+        "n": 2048,
+        "seed": 23,
+        "first": 0,
+        "wall_s": 1.4945208999997703
+      }
+    ],
+    "validation": {
+      "engine": "mfk_ssa",
+      "exact_n": 1000,
+      "approx_n": 2048,
+      "tested_species": 6,
+      "untested_rare_species": 0,
+      "constant_outputs": 0,
+      "worst": {
+        "mean": 0.07863064174752317,
+        "var": 0.08756855924262458
+      },
+      "worst_upper": {
+        "mean": 0.21600186856750103,
+        "var": 0.3014572469153707
+      },
+      "worst_significant": {
+        "mean": 0.0,
+        "var": 0.0
+      },
+      "threshold_z": 3.7005268536118017,
+      "failed": [],
+      "limit": 0.4,
+      "detectable": {
+        "mean": 0.17516557284833362,
+        "var": 0.24772152878296577
+      },
+      "verified": [
+        "mean",
+        "var"
+      ],
+      "unresolved": [],
+      "status": "pass",
+      "decisions": {
+        "mean": [
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "var": [
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass"
+        ]
+      },
+      "times": [
+        0.4,
+        1.0
+      ],
+      "worst_per_time": {
+        "mean": [
+          0.07863064174752317,
+          0.04572029112556222
+        ],
+        "var": [
+          0.08756855924262458,
+          0.004298877224674262
+        ]
+      },
+      "pass": true,
+      "budget": 1000,
+      "in_plan_exact_n": 0,
+      "added_exact_n": 1000,
+      "added_wall_s": 2.827088099998946,
+      "looks": [
+        {
+          "exact_n": 1000,
+          "status": "pass",
+          "threshold_z": 3.7005268536118017
+        }
+      ],
+      "alpha_per_look": 0.01,
+      "check_chunks": [
+        {
+          "engine": "rssa_cpu",
+          "n": 1000,
+          "seed": 23007989,
+          "first": null
+        }
+      ]
+    },
+    "direct_rssa_s": 5.786028400005307,
+    "direct_seed": 49,
+    "direct_means": [
+      67026.28955078125,
+      32969.15869140624,
+      2.275878906249999,
+      36782.89453125,
+      63210.0146484375,
+      3.5454101562499996
+    ],
+    "direct_variances": [
+      22153.88143448293,
+      22150.7129581305,
+      2.262397859291036,
+      23687.468108817924,
+      23669.724260159805,
+      3.554360945514777
+    ]
+  }
+]

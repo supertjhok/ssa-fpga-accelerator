@@ -21,11 +21,11 @@ reproducible. Record future FPGA changes under W7 separately.
 |---|---|---|
 | v17 | Supervisor latency and continuous FPGA scheduling | [Continuous scheduling and latency measurements](w7_ddr_flow.md) shipped. |
 | v18 | DDR-backed network capacity and adaptive residency | [Expanded capacity](w7_ddr_wide.md) and [measured residency](../ssafpga/ddr_cache.py) are available. |
-| **v19, next** | Adaptive hybrid MFK–SSA and statistical stopping | **Open.** The [supervisor](../ssafpga/supervise.py) estimates work with MFK. [Hybrid CPU](../study/hybrid.md) repartitions between RSSA and a Langevin solver. Neither advances a coupled MFK–SSA solution. Precision currently sizes the ensemble before production. [Staged checks](python_api.md) can stop exact reference collection only. |
+| **v19** | Adaptive hybrid MFK–SSA and statistical stopping | **Built on CPU within the tested scope.** [Conditional MFK–SSA](mfk_hybrid.md) repartitions linear fast channels, checks the entire grid and falls back to exact SSA. [Sequential stopping](stopping.md) covers bounded exact means. [Supervisor results](../study/results/v19_supervisor.json) and [coverage trials](../study/results/v19_stopping.json) record cost and unresolved outcomes. Nonlinear fast channels and sequential higher moments remain extensions. |
 | **v20, after v19** | Large-scale spatial simulation and checkpointing | **Open.** [Lattice engines](../ssafpga/engines.py) run on CPU, GPU and FPGA. Demonstrate scaling on a larger spatial workload and durable restart across processes. A Session snapshot or a cached model cannot restore an interrupted trajectory. |
-| **W8, in parallel** | Scientific interoperability and user interface | **Partial.** The CLI, Python API, SBML import/export, trajectory CSV, supervisor JSON and [COPASI checks](../compiler/copasi_check.py) exist. Finish portable supervisor results, HDF5, SED-ML/OMEX and a reproducible COPASI round trip. |
+| **W8, in parallel** | Scientific interoperability, user interface and forward simulation for optimization | **Built for the documented profiles.** [Portable CSV/HDF5 and SED-ML/OMEX](exchange.md) passed a [three-model COPASI round trip](../study/results/w8_exchange.json). [ForwardModel and fit](forward.md) support external optimizers and weighted rate fitting to measured means. The initial scope is fixed-grid CPU ensembles and one uniform SSA task per archive. |
 
-### Proposed acceptance checks
+### Acceptance checks
 
 1. **v19.** Separate Monte Carlo uncertainty from approximation bias.
    Start with an exact, batched ensemble and disjoint streams. Specify
@@ -37,7 +37,9 @@ reproducible. Record future FPGA changes under W7 separately.
    the stopping reason through the supervisor.
 2. **W8 alongside v19.** Give CLI and Python results the same portable
    representation for times, species, units, moments, uncertainty, seeds
-   and provenance. Verify round trips on the same test models.
+   and provenance. Verify round trips on the same test models. Expose a
+   repeatable parameter-to-prediction map. Recover a known rate from
+   synthetic measurements and validate it on independent trajectories.
 3. **v20.** Use a spatial scaling sweep and restart at a completed
    simulation barrier. Preserve time, populations, stochastic stream
    state, pending schedule and accumulated statistics. Compare resumed
@@ -103,7 +105,7 @@ Each phase ends with a check. Effort figures are estimates.
 | **W5b. Board tier 1b** — verified on all three revision 3 images for affine sources, count thresholds and count observables, ramps and thresholds verified in XSIM (supervisor_scope §5 tier 1 item 4, tier 2 item 9) | Continuous forcing by thinning (a null channel per lane, bound per window); state events by a threshold comparator per lane that pauses the slot for the ARM (W5's pause/resume); observables evaluated on the ARM at grid records. lane_c and XSIM kept bit-exact. Rebuild the three images. | R4 forcing, R5, R7 observables on the board | W5 | Forcing and state-event cases against hybrid.c's exact mode; bit-exact against lane_c; lane count per image reported. | 1–2 weeks |
 | **W6. Space and approximations off the CPU** — CPU and GPU parts done 2026-12-18; voxel-slot lanes bit-exact on the board 2026-12-19 (4-lane image, 200 MHz), with growth and division, ensembles and the supervisor's route; exit test passed 2026-12-19 (voxel_lane.md §6) | Lattice and transport in the IR (so voxels keep growth, events, rational laws); CPU splitting on the IR; tau-leap and splitting on the GPU (supervisor_scope S4); binomial/Poisson sampler and voxel-slot image on the board (S3). | R6 (IR, GPU, board), R8 off the CPU | W4, W5 | IR lattices match the expanded exact network; GPU and board beat the CPU on the same harness at the same accuracy. | 3–5 weeks |
 | **W7. Larger networks on the board** — [in progress](w7_design_b.md) | Five 200 MHz lanes service exits autonomously. The separate [W7 v21 DDR image](w7_ddr_quad.md) supports 61,440 reactions, five resident subtrees, four-way cold searches and repair prefetch. HP0 loads setup commands from PS DDR. The PL SODIMM supplies descriptors, dependency lists and overflow repair records with thermal recalibration. The ARM stages models and reads final populations. | R9, networks > 32 reactions | W5 | egfr_net class at the predicted rate ± 50 %. | in progress |
-| **W8. Scientific interoperability and user interface** | CLI as in model_interface §7; CSV/HDF5 results; SED-ML/OMEX. | usability | W2 | Round trip with COPASI on the test models. | 3–4 days, any time after W2 |
+| **W8. Scientific interoperability and user interface** | CLI as in model_interface §7; CSV/HDF5 results, SED-ML/OMEX and callable forward simulation for optimization. | usability | W2 | COPASI round trip and independent validation of a fitted synthetic rate. | 3–4 days, any time after W2 |
 
 Original phase order: W1 → W2 → W3 together (about two weeks), then W4 and W5 in parallel (W5 is the long pole),
 W8 alongside. Then W6 (with space in the IR) → W5b → W7, W3b alongside (decided 2026-12-18).

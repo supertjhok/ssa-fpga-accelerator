@@ -1,0 +1,79 @@
+{
+  "copasi": "4.49.313 (Source)",
+  "copasi_method": "direct",
+  "supervisor_engine": "rssa_cpu",
+  "trajectories": 128,
+  "seed": 23,
+  "results_verified": [
+    "CSV",
+    "HDF5"
+  ],
+  "times": [
+    0.0,
+    0.025,
+    0.05,
+    0.075,
+    0.1,
+    0.125
+  ],
+  "models": {
+    "stage1/tests/models/decay.net": {
+      "species": 1,
+      "reactions": 1,
+      "copasi_report_shape": [
+        6,
+        2
+      ],
+      "copasi_final_counts": [
+        6.0
+      ],
+      "mean_var_max_abs_difference": 0.0
+    },
+    "stage1/tests/models/chain15.net": {
+      "species": 15,
+      "reactions": 32,
+      "copasi_report_shape": [
+        6,
+        16
+      ],
+      "copasi_final_counts": [
+        9.0,
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mean_var_max_abs_difference": 0.0
+    },
+    "stage0/models/vilar_oscillator.net": {
+      "species": 9,
+      "reactions": 16,
+      "copasi_report_shape": [
+        6,
+        10
+      ],
+      "copasi_final_counts": [
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        5.0,
+        0.0,
+        13.0,
+        0.0,
+        0.0
+      ],
+      "mean_var_max_abs_difference": 0.0
+    }
+  }
+}
