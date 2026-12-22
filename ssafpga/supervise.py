@@ -486,6 +486,19 @@ def _outputs(p, prefs):
     return list(requested), [g * len(names) + i for g in range(len(p.times)) for i in positions]
 
 
+def _ddr_event_hint(eligible, learned):
+    """Reuse a measured count when only the matching DDR engine is eligible."""
+    if eligible.keys() != {"board_b"} or not eligible["board_b"].paged:
+        return None
+    rate = learned.get("board_b", {}).get("rate") or {}
+    if rate.get("image_id") != eligible["board_b"].image_id or rate.get("width", 1) != 1:
+        return None
+    value = rate.get("events_per_traj")
+    if isinstance(value, (float, int)) and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
 def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[dict, dict, dict]:
     """Structure, eligibility, pilots and rates. Returns (profile, rates, pilot moments)."""
     if prefs.metering not in ("cached", "fresh", "off"):
@@ -544,13 +557,21 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
     ev_hint = None
     if p.plain and p.N <= 400 and p.max_order <= 2:
         try:
+            # A session can already have a successful MFK estimate. For a
+            # fresh model use the measured count only when the same logged
+            # single-lane rate will be used below and no other engine needs MFK.
             if "events" not in cache:
+                ev_hint = _ddr_event_hint(elig, learned)
+            if ev_hint is not None:
+                prof["event_hint_source"] = "W7 log"
+            elif "events" not in cache:
                 r = _mfk_isolated(p.model, p.T, "full" if p.N <= 150 else "diag")
                 if r["success"]:
                     cache["events"] = r["events"]
             if "events" in cache:
                 ev_hint = cache["events"]
                 prof["mfk_events_per_traj"] = ev_hint
+                prof["event_hint_source"] = "MFK"
         except Exception as ex:                       # MFK is advisory
             prof["mfk_error"] = str(ex)[:200]
     rates, pilot_moms = {}, {}

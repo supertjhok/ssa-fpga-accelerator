@@ -16,6 +16,25 @@ from ssafpga import ddr, images, net, w7, Model
 from study.run_netstat import resolve
 
 
+def release_flags(parser, default):
+    """Use the same image names for board checks and timed benchmarks."""
+    parser.set_defaults(variant=default)
+    group = parser.add_mutually_exclusive_group()
+    for option, variant, desc in (
+        ("--prefetch", images.W7_DDR_PREFETCH, "concurrent repair prefetch"),
+        ("--wide", images.W7_DDR_WIDE, "extended DDR and concurrent cold search"),
+        ("--flow", images.W7_DDR_FLOW, "continuous issue"),
+        ("--pipe", images.W7_DDR_PIPE, "pipelined PL DDR3"),
+        ("--mig", images.W7_DDR_MIG, "PL DDR3"),
+        ("--hp", images.W7_DDR_HP, "direct DDR over HP0"),
+        ("--auto", images.W7_DDR_AUTO, "autonomous DDR repair"),
+    ):
+        group.add_argument(option, dest="variant", action="store_const", const=variant,
+                           help=f"v{images.W7_SERVERS[variant]} {desc}")
+    group.add_argument("--proposals", "--v12", dest="variant", action="store_const",
+                       const=images.W7_DDR_PL, help="v12 PL proposal and replay engine")
+
+
 def validate(row, final, ref, sizes):
     checks = dict(events=ref["events"], candidates=ref["candidates"], barriers=ref["update_barriers"],
                   updates=ref["updates"], scans=sum(v for _, _, v in ref["repair_origins"]))
@@ -119,9 +138,15 @@ def check_capacity(link, variant=images.W7_DDR):
             raise RuntimeError("capacity test did not traverse every dependency row")
         rows.append(row)
     if variant in images.PIPE_IMAGES:
-        wide = variant == images.W7_DDR_WIDE
+        wide = variant in images.WIDE_IMAGES
         if wide and not all(row["metadata_reads"] for row in rows[1:]):
             raise RuntimeError("capacity test missed external repair records")
+        if variant == images.W7_DDR_PREFETCH:
+            for row in rows[1:]:
+                if row["peak_metadata_reads"] != 4 or not row["mixed_reads"]:
+                    raise RuntimeError("repair prefetch failed to overlap reads")
+                if row["metadata_reads"] != (row["updates"]//limit)*((limit-24576)//2):
+                    raise RuntimeError("full dependency rows did not reuse paired repair records")
         if rows[1]["written_lines"]!=(64512 if wide else 30720) or rows[1]["peak_reads"]<2 or rows[-1]["misses"]:
             raise RuntimeError("maximum table, prefetch or fifth bank was not exercised")
     print(f"PASS 128 blocks, {limit} channels, 2048 species, 16 slots and {limit*4} edges")
@@ -186,20 +211,12 @@ def main():
     ap.add_argument("--load", action="store_true")
     ap.add_argument("--archive", action="store_true")
     ap.add_argument("--check-capacity", action="store_true")
-    group = ap.add_mutually_exclusive_group()
-    group.add_argument("--wide", action="store_true", help="v18 extended DDR and concurrent cold search")
-    group.add_argument("--flow", action="store_true", help="v17 continuous issue")
-    group.add_argument("--pipe", action="store_true", help="v16 pipelined PL DDR3")
-    group.add_argument("--mig", action="store_true", help="v15 PL DDR3")
-    group.add_argument("--hp", action="store_true", help="v14 direct DDR over HP0")
-    group.add_argument("--auto", action="store_true", help="v13 autonomous DDR repair")
-    group.add_argument("--proposals", action="store_true", help="v12 PL proposal and replay engine")
+    release_flags(ap, images.W7_DDR)
     ap.add_argument("--output", type=Path)
     args = ap.parse_args()
     if not 1 <= args.slots <= 16 or args.repeats<1 or (args.archive and not args.load):
         ap.error("expected 1..16 slots, positive repeats and --load with --archive")
-    name = (images.W7_DDR_WIDE if args.wide else images.W7_DDR_FLOW if args.flow else images.W7_DDR_PIPE if args.pipe else images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
-            images.W7_DDR_AUTO if args.auto else images.W7_DDR_PL if args.proposals else images.W7_DDR)
+    name = args.variant
     results = dict(transport="10G UDP", image_id=f"{images.RELEASES[name]:08X}",
                    server=images.W7_SERVERS[name], pl_hz=w7.PL_HZ)
     link = net.Link()

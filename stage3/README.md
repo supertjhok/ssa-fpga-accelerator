@@ -287,6 +287,7 @@ to a new computer. A Git clone contains the source and build instructions.
 | [W7 pipelined PL DDR3, five resident blocks](../docs/w7_ddr_pipe.md) | 55BC0101 | v16 |
 | [W7 overlapping proposal rounds](../docs/w7_ddr_flow.md) | 55BD0101 | v17 |
 | [W7 concurrent cold search and extended DDR](../docs/w7_ddr_wide.md) | 55BE0101 | v18 |
+| [W7 concurrent repair reads](../docs/w7_ddr_prefetch.md) | 55BF0101 | v19 |
 
 W7 uses the same 10G mailbox and separate handlers. For v10 use
 `stage3/arm/build_ssab.ps1 -Five auto` and
@@ -307,12 +308,15 @@ For v17 use `stage3/arm/build_ssab.ps1 -Flow` and
 `python stage3/run_w7_ddr.py --flow --slots 16 --check-capacity --load --archive`.
 For v18 use `stage3/arm/build_ssab.ps1 -Wide` and
 `python stage3/run_w7_ddr.py --wide --slots 16 --check-capacity --load --archive`.
+For v19 use `stage3/arm/build_ssab.ps1 -Prefetch` and
+`python stage3/run_w7_ddr.py --prefetch --slots 16 --check-capacity --load --archive`.
 The supervisor checks each saved bundle's hashes, image ID, geometry
 and server version. The five-lane image runs groups of 64 streams.
 The DDR images take groups of 16 for a larger coupled model. The supervisor
-prefers a verified v18 bundle. Models up to 40,960 reactions can use v17
+prefers a verified v19 bundle, with v18 supporting the same capacity.
+Models up to 40,960 reactions can use v17
 or v16. For models up to 32,768 reactions v15, v14 and v13 also qualify.
-All six support autonomous repair,
+All seven support autonomous repair,
 cached models and adaptive residency.
 Version 12 uses FPGA proposals with
 ARM repairs. Version 11 pins one block and uses ARM proposals.

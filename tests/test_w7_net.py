@@ -128,6 +128,24 @@ def test_group_streams_and_moments(monkeypatch):
     np.testing.assert_array_equal(chunk.mom.mean, [96, 0])
 
 
+def test_ddr_event_hint_only_when_rate_applies():
+    from ssafpga.supervise import _ddr_event_hint
+    board = E.BoardB()
+    board.variant = images.W7_DDR_PREFETCH
+    eligible = {"board_b": board}
+    rate = dict(traj_per_s=95., image_id=board.image_id, width=1, events_per_traj=513.)
+    learned = {"board_b": {"rate": rate}}
+    assert _ddr_event_hint(eligible, learned) == 513.
+    assert _ddr_event_hint(eligible, {}) is None
+    assert _ddr_event_hint(dict(eligible, lane_c=object()), learned) is None
+    for invalid in (dict(width=2), dict(image_id=images.RELEASES[images.W7_DDR_WIDE]),
+                    dict(events_per_traj=None), dict(events_per_traj=float("nan")), dict(events_per_traj=-1)):
+        assert _ddr_event_hint(eligible, {"board_b": {"rate": dict(rate, **invalid)}}) is None
+    board.variant = None
+    rate["image_id"] = board.image_id
+    assert _ddr_event_hint(eligible, learned) is None
+
+
 def test_learned_rate_depends_on_image(tmp_path, monkeypatch):
     from ssafpga import supervise
     log = tmp_path / "rates.jsonl"

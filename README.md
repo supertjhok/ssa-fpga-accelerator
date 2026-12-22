@@ -70,7 +70,7 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_wide.md) | 61,440 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_prefetch.md) | 61,440 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
@@ -114,6 +114,16 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [BCR](docs/w7_ddr_flow.md#zc706-results-over-10g) | Overlapping rounds, four reused blocks, v17 | **43.804 M/s** |
 | [BCR](docs/w7_ddr_wide.md#zc706-results-over-10g) | Concurrent cold search, four reused blocks, v18 | **43.749 M/s** |
 | [61,440-reaction decay](study/results/w7_wide_18_decay60.json) | Five resident blocks, v18 | 2.716 M/s |
+| [61,440-reaction decay](study/results/w7_prefetch_19_decay60.json) | Concurrent repair reads, v19 | **3.235 M/s** |
+
+In the [matched v18 and v19 tests](docs/w7_ddr_prefetch.md#zc706-results-over-10g),
+the 61,440-reaction decay model spent **27.00 ms on repairs with v18 and
+9.31 ms with v19**. Staged throughput increased 19.9% and repeat Python
+session time fell from 124 to 104 ms. Adaptive BCR already fits the local
+repair memory and stayed at 87.36 ms in the FPGA. A separate
+[supervisor change](docs/w7_ddr_prefetch.md#separate-supervisor-measurement)
+cut repeated file-to-JSON calls on the large decay model from 2.20 s to
+269 ms when a matching board measurement was available.
 
 The [matched v17 and v18 tests](docs/w7_ddr_wide.md#zc706-results-over-10g)
 show the benefit when selected blocks are outside the cache. With zero

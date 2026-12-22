@@ -21,6 +21,14 @@ def generate(folder):
         # Full-width decays exercise adjacent spill records and changing masses.
         ("decay40", ["1 A 40000"], ("1 0 0.0005" for _ in range(40960))),
         ("decay60", ["1 A 40000"], ("1 0 0.0005" for _ in range(61440))),
+        # Same total decay rate as decay60. Only the first block fires,
+        # while the other 14 blocks still participate in every repair.
+        ("repair60", ["1 A 40000"],
+         ("1 0 0.0075" if j<4096 else "1 0 0" for j in range(61440))),
+        # A reads every record. The B and C dependency rows take opposite
+        # halves of each external pair and cannot reuse adjacent reads.
+        ("stride60", ["1 A 4000", "2 B 4500", "3 C 4500"],
+         (f"1,{2+j%2} 0 1e-7" for j in range(61440))),
         # Odd length leaves half a line unused. Alternate reactants and rates
         # so a stale or swapped half-record changes the computed repair.
         ("mixed", ["1 A 4000", "2 B 5000", "3 C 6000"],
@@ -36,14 +44,15 @@ def generate(folder):
             print("end reactions", file=stream)
 
 
-def verify(folder, flow=False, sweep=False, wide=False):
+def verify(folder, flow=False, sweep=False, wide=False, prefetch=False):
     """Check changes in residency and stream state without re-uploading."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from ssafpga import Model, ddr, images, net
     from stage3.run_w7_ddr import validate
     from study.run_netstat import resolve
 
-    variant = images.W7_DDR_WIDE if wide else images.W7_DDR_FLOW if flow else images.W7_DDR_PIPE
+    variant = (images.W7_DDR_PREFETCH if prefetch else images.W7_DDR_WIDE if wide
+               else images.W7_DDR_FLOW if flow else images.W7_DDR_PIPE)
     link = net.Link()
     try:
         ddr.require_idle(link, variant)
@@ -65,8 +74,9 @@ def verify(folder, flow=False, sweep=False, wide=False):
             ddr.require_idle(link, variant)
             return report
         cases = [(resolve("BCR"), .1), (folder/"repair.net", .1), (folder/"five.net", .5)]
-        if wide:
+        if variant in images.WIDE_IMAGES:
             cases.extend([(folder/"mixed.net", .05), (folder/"decay60.net", .02)])
+            cases.append((folder/"stride60.net", .04))
         for path, horizon in cases:
             p = ddr.compile_model(Model.load(path), horizon, variant=variant)
             case = dict(model=path.stem, T=horizon, slots=16, ticket=p.ticket,
@@ -76,11 +86,15 @@ def verify(folder, flow=False, sweep=False, wide=False):
                 for pins in (p.pins[:4], p.pins, p.pins[:1], p.pins[:2], []):
                     row, counts = ddr.run(link, p, seed, 16, pins)
                     validate(row, counts, reference, p.sizes)
-                    if wide and bool(row["metadata_reads"]) != (path.stem in ("mixed", "decay60")):
-                        raise RuntimeError(f"unexpected external repair traffic for {path.stem}")
+                    if variant in images.WIDE_IMAGES:
+                        external = path.stem in ("mixed", "decay60", "stride60")
+                        if bool(row["metadata_reads"]) != external:
+                            raise RuntimeError(f"unexpected external repair traffic for {path.stem}")
+                        if prefetch and external and (row["peak_metadata_reads"] < 2 or not row["mixed_reads"]):
+                            raise RuntimeError(f"no concurrent repair reads for {path.stem}")
                     case["runs"].append(dict(seed=seed, **row))
                 print("PASS", path.stem, seed, "five consecutive launches", flush=True)
-            if wide and not all(any(r[k] for r in case["runs"]) for k in ("early_searches", "overlap_rounds")):
+            if variant in images.WIDE_IMAGES and not all(any(r[k] for r in case["runs"]) for k in ("early_searches", "overlap_rounds")):
                 raise RuntimeError(f"no concurrent cold selection for {path.stem}")
             report["cases"].append(case)
         ddr.require_idle(link, variant)
@@ -89,7 +103,7 @@ def verify(folder, flow=False, sweep=False, wide=False):
         link.close()
 
 
-async def verify_session(flow, wide=False):
+async def verify_session(flow, wide=False, prefetch=False):
     """Exercise two groups per call and force a stale-model retry between calls."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import numpy as np
@@ -97,7 +111,8 @@ async def verify_session(flow, wide=False):
     from stage3.bench_w7_ddr import moments
     from study.run_netstat import resolve
 
-    variant = images.W7_DDR_WIDE if wide else images.W7_DDR_FLOW if flow else images.W7_DDR_PIPE
+    variant = (images.W7_DDR_PREFETCH if prefetch else images.W7_DDR_WIDE if wide
+               else images.W7_DDR_FLOW if flow else images.W7_DDR_PIPE)
     link = net.Link()
     old = w7.DDR_IMAGES, supervise.LOG, os.environ.get("SSA_MODEL_CACHE")
     try:
@@ -150,6 +165,7 @@ async def verify_session(flow, wide=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     release = parser.add_mutually_exclusive_group()
+    release.add_argument("--prefetch", action="store_true", help="v19 concurrent repair prefetch")
     release.add_argument("--wide", action="store_true", help="target v18")
     release.add_argument("--flow", action="store_true", help="target v17 instead of v16")
     mode = parser.add_mutually_exclusive_group()
@@ -163,5 +179,5 @@ if __name__ == "__main__":
     folder = Path(__file__).resolve().parent/"build"/"w7_memory_cases"
     generate(folder)
     if args.verify:
-        report = asyncio.run(verify_session(args.flow, args.wide)) if args.session else verify(folder, args.flow, args.sweep, args.wide)
+        report = asyncio.run(verify_session(args.flow, args.wide, args.prefetch)) if args.session else verify(folder, args.flow, args.sweep, args.wide, args.prefetch)
         args.verify.write_text(json.dumps(report, indent=2, allow_nan=False)+"\n")

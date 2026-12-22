@@ -20,7 +20,7 @@ def descriptor(r):
     return data
 
 
-def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, wide=False):
+def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, wide=False, long_rows=False):
     def rx(a, b, c):
         return Reaction(a, b, c, c, str(c))
 
@@ -90,14 +90,24 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
     for key, value in nodes.items():
         load(6, key, value)
     if auto:
+        # Zero-rate dependencies leave the reference trajectory unchanged.
+        # Cross several CSR line boundaries with alternating paired and
+        # scattered reads, including a wrap of every response FIFO.
+        extra = [32000+4*k+i for k in range(14) for i in (0,1,3)] if long_rows else []
         edge = (245760-12 if wide else 163840-12 if pipe else 131072)-sum(len(dict(r.factors)) for r in lane.channels)
+        edge -= 4*len(extra)
         for i in (a,b,c,d):
             first = edge
+            for index in extra:
+                op(23, (edge & 65535) | (index << 16))
+                edge += 1
             for j,r in enumerate(lane.channels):
                 if i in dict(r.factors):
                     op(23, ((edge & 65535) | (flat[j] << 16)) if pipe else edge | (flat[j] << 17))
                     edge += 1
             load(22, i, first | (edge<<18))
+        for index in extra:
+            load(24, index, 0, 6)
         for j,r in enumerate(lane.channels):
             factors = sum((i | (dec<<11) | 8192) << (k*14) for k,(i,dec) in enumerate(r.factors))
             key = (j//2)<<12 | leaves[j]
@@ -127,7 +137,7 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
     if auto:
         op(5, len(pauses), 1)
         op(6, sum(v for _,_,v in ref["repair_origins"]), 1)
-        op(7, ref["updates"], 1)
+        op(7, ref["updates"] + len(extra)*sum(v for _,_,v in ref["repair_origins"]), 1)
         if hp:
             op(128, ref["selected"][-1], 1)
             op(260, ref["selected"][-1], 1)
@@ -156,13 +166,15 @@ if __name__ == "__main__":
     parser.add_argument("--pipe", action="store_true")
     parser.add_argument("--flow", action="store_true")
     parser.add_argument("--wide", action="store_true")
+    parser.add_argument("--prefetch", action="store_true")
     args = parser.parse_args()
+    args.wide |= args.prefetch
     args.flow |= args.wide
     args.pipe |= args.flow
     args.mig |= args.pipe
     hp = args.hp or args.mig
     auto = args.auto or hp
-    build = HERE / ("build/w7_ddr_wide_sim" if args.wide else "build/w7_ddr_flow_sim" if args.flow else "build/w7_ddr_pipe_sim" if args.pipe else "build/w7_ddr_mig_sim" if args.mig else "build/w7_ddr_hp_sim" if hp else "build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
+    build = HERE / ("build/w7_ddr_prefetch_sim" if args.prefetch else "build/w7_ddr_wide_sim" if args.wide else "build/w7_ddr_flow_sim" if args.flow else "build/w7_ddr_pipe_sim" if args.pipe else "build/w7_ddr_mig_sim" if args.mig else "build/w7_ddr_hp_sim" if hp else "build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
     build.mkdir(parents=True, exist_ok=True)
     model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
     (build / "lane_model_pkg.sv").write_text(package(model, LaneConfig(count_bits=17), 50., 64, 16, 16))
@@ -172,16 +184,23 @@ if __name__ == "__main__":
         if args.flow:
             for slots in (16, 13, 3):
                 generate(f, slots, 89, auto, hp, args.pipe, resident=True, wide=args.wide)
+        if args.prefetch:
+            # Corrupt a repair line with later reads outstanding. A fresh
+            # launch must start with both response queues empty.
+            print(f"5 {33792+32000//2+3:x} 0", file=f)
+            generate(f, 5, 79, auto, hp, args.pipe, wide=True, long_rows=True)
+            print("5 0 0", file=f)
+            generate(f, 5, 79, auto, hp, args.pipe, wide=True, long_rows=True)
         if args.mig:
             for line in ((30719, 46078, 64511) if args.wide else (20479, 30718) if args.pipe else (16383, 24575)):
                 print(f"5 {line:x} 0", file=f)
                 generate(f, 16, 73, auto, hp, args.pipe, wide=args.wide)
     rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr_repair", "lane_b_ddr_hp", "lane_b_ddr"]
-    run([tool("xvlog"), "-sv", *(["-d","DDR_WIDE"] if args.wide else []), *(["-d","DDR_FLOW"] if args.flow else []), *(["-d","DDR_PIPE"] if args.pipe else []), *(["-d", "DDR_MIG", str(HERE.parent/"stage3/rtl/ssa_mig_bridge.sv")] if args.mig else []),
+    run([tool("xvlog"), "-sv", *(["-d","DDR_PREFETCH"] if args.prefetch else []), *(["-d","DDR_WIDE"] if args.wide else []), *(["-d","DDR_FLOW"] if args.flow else []), *(["-d","DDR_PIPE"] if args.pipe else []), *(["-d", "DDR_MIG", str(HERE.parent/"stage3/rtl/ssa_mig_bridge.sv")] if args.mig else []),
          *(["-d", "DDR_HP"] if hp else []), *(["-d", "DDR_AUTO"] if auto else []), "lane_model_pkg.sv", *(str(HERE/f"rtl/{s}.sv") for s in rtl),
          str(HERE/"tb/tb_lane_b_ddr.sv")], build)
     run([tool("xelab"), "-O3", "tb_lane_b_ddr", "-s", "ddr"], build)
     out = run([tool("xsim"), "ddr", "--runall"], build)
-    if "PASS DDR proposal" not in out:
+    if "PASS DDR proposal" not in out or "Fatal:" in out:
         raise SystemExit(out[-2000:])
     print(next(line for line in out.splitlines() if "PASS DDR proposal" in line))

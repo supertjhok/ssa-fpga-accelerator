@@ -37,6 +37,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit FLOW=0;
 `endif
+`ifdef DDR_PREFETCH
+    localparam bit PREFETCH=1;
+`else
+    localparam bit PREFETCH=0;
+`endif
 `ifdef DDR_WIDE
     localparam bit WIDE=1;
 `else
@@ -48,7 +53,7 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
@@ -59,7 +64,14 @@ module tb_lane_b_ddr;
     bit collect=HP;
     int inject=0,flip=0,rejected=0;
     logic [255:0] edges=0,prior_edges=0;
+    logic [255:0] long_edges [16];
     int high_water=0;
+    bit mixed_seen,full_meta;
+    always @(posedge clk) if (PREFETCH && !rst) begin
+        if (dut.peak_meta==4) full_meta <= 1;
+        if (dut.mixed_reads) mixed_seen <= 1;
+        if (dut.outstanding>4) $fatal(1,"DDR credit overflow");
+    end
     logic [511:0] memory [64512];
     bit ui_clk;
     always #2.7 ui_clk = !ui_clk;
@@ -147,6 +159,21 @@ module tb_lane_b_ddr;
             $fatal(1,"missing v18 coverage early=%b across=%b tandem=%b external=%b",
                    early,across,tandem,external_record);
     end
+    if (PREFETCH) begin : check_tokens
+        wire [17:0] pos = dut.automatic_service.repair.pos;
+        wire [17:0] scan = dut.automatic_service.repair.stream.scan;
+        logic [15:0] index;
+        always @(posedge clk) if (!rst && !dut.init && !flip) begin
+            if (dut.automatic_service.repair.stream.scanning &&
+                    (scan<pos || scan-pos>8)) $fatal(1,"invalid CSR lookahead");
+            if (dut.automatic_service.repair.issue) begin
+                index = long_edges[pos[7:4]][pos[3:0]*16 +: 16];
+                if (index>=24576 && dut.automatic_service.repair.spill_data !==
+                        memory[33792+(index>>1)][128*index[0] +: 107])
+                    $fatal(1,"wrong repair metadata for reaction %d",index);
+            end
+        end
+    end
     if (PIPE) begin : check_retirement
         bit [2:0] recent;
         always @(posedge clk) begin
@@ -212,13 +239,18 @@ module tb_lane_b_ddr;
     end
     initial begin
         f=$fopen("program.txt","r");
+        for (int k=0;k<16;k++) long_edges[k]=0;
+        if (WIDE) for (int k=46080;k<64512;k++) memory[k]=0;
         repeat(5) @(negedge clk);
         rst=0;
         while ($fscanf(f,"%d %h %h",op,addr,expected)==3) begin
             line_no++;
             if (op==5) flip=addr;
             else if (op==0 && MIG && addr==23) begin
-                if (PIPE) begin
+                if (PREFETCH) begin
+                    if (expected[15:8]!=8'hbf) $fatal(1,"unexpected CSR range");
+                    long_edges[expected[7:4]][expected[3:0]*16 +: 16]=expected[31:16];
+                end else if (PIPE) begin
                     if (expected[4]) edges[expected[3:0]*16 +: 16]=expected[31:16];
                     else prior_edges[expected[3:0]*16 +: 16]=expected[31:16];
                 end else if (expected[16:4]!=8191) $fatal(1,"expected final CSR line");
@@ -228,7 +260,8 @@ module tb_lane_b_ddr;
                     // Same two immutable 128-bit repair records per line as firmware.
                     payload_meta={commands[ncommands-3][31:0],commands[ncommands-4][31:0],
                                   commands[ncommands-5][31:0],commands[ncommands-6][31:0]};
-                    put_line(33792+(expected>>1),expected[0] ? {payload_meta,128'd0} : {128'd0,payload_meta});
+                    put_line(33792+(expected>>1),expected[0] ?
+                        {payload_meta,memory[33792+(expected>>1)][127:0]} : {128'd0,payload_meta});
                 end
                 commands[ncommands++]={addr,expected};
             end
@@ -248,6 +281,7 @@ module tb_lane_b_ddr;
                     put_line(LAST,{payload[3],payload[2],payload[1],payload[0],128'd0});
                     put_line(WIDE ? 46079 : PIPE ? 30719 : 24575,edges);
                     if (PIPE) put_line(WIDE ? 46078 : 30718,prior_edges);
+                    if (PREFETCH) for (int k=0;k<16;k++) put_line(46064+k,long_edges[k]);
                     if (flip) memory[flip][25]=!memory[flip][25];
                 end
                 ncommands=0;
@@ -310,7 +344,9 @@ module tb_lane_b_ddr;
             end
         end
         if (PIPE && (high_water!=4)) $fatal(1,"outstanding %d",high_water);
-        if (MIG && rejected!=(WIDE ? 3 : 2)) $fatal(1,"incomplete corruption checks");
+        if (PREFETCH && (!mixed_seen || !full_meta))
+            $fatal(1,"missing prefetch coverage mixed=%b full=%b",mixed_seen,full_meta);
+        if (MIG && rejected!=(PREFETCH ? 4 : WIDE ? 3 : 2)) $fatal(1,"incomplete corruption checks");
         if (AUTO && !HP && !refreshes) $fatal(1,"no cold refreshes");
         if (!cold) $fatal(1,"no cold cases");
         $display("PASS DDR proposal transactions %d cold replays %d refreshes %d rejected %d peak %d",line_no,cold,refreshes,rejected,high_water);

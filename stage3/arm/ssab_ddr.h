@@ -18,7 +18,9 @@ enum { D_M=32768, CACHE=1 };
 enum { D_N=2048, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
        COEFF=3072, MODEL_WORDS=3+BLOCKS+D_N+9*D_M+COEFF,
        STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128,
-#ifdef SSA_W7_WIDE
+#ifdef SSA_W7_PREFETCH
+       TAG=4, HEADER=33, THERMAL=0x57474433
+#elif defined(SSA_W7_WIDE)
        TAG=4, HEADER=30, THERMAL=0x57474433
 #elif defined(SSA_W7_FLOW)
        TAG=4, HEADER=27, THERMAL=0x57474433
@@ -435,6 +437,9 @@ static void run_program(const u32 *a,u32 words) {
     for (u32 i=0;i<4;i++) out[23+i]=mode==PROPOSALS ? REG[138+i] : 0;
 #ifdef SSA_W7_WIDE
     for (u32 i=0;i<3;i++) out[27+i]=mode==PROPOSALS ? REG[142+i] : 0;
+#ifdef SSA_W7_PREFETCH
+    for (u32 i=0;i<3;i++) out[30+i]=mode==PROPOSALS ? REG[145+i] : 0;
+#endif
 #endif
 #endif
 #endif

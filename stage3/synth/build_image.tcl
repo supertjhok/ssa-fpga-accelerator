@@ -13,12 +13,12 @@
 # reaction count (16, 24 or 32), reported by the image over UDP. vxmask (decimal or 0x..): the lanes built
 # as voxel-slot lanes (lane_a + the diffusion unit; docs/voxel_lane.md); GEOM2 bits 31:16 report it.
 
-# Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair, 5 HP0, 6 PL DDR3, 7 pipelined PL DDR3, 8 continuous issue, 9 overlapped cold searches with repair spill.
+# Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair, 5 HP0, 6 PL DDR3, 7 pipelined PL DDR3, 8 continuous issue, 9 overlapped cold searches with repair spill, 10 concurrent repair prefetch.
 # Seventh argument 1 enables pairwise descriptor and dependency sharing on W7 x5.
 # Eighth argument 1 enables autonomous service on the paired five-lane array.
 set design_b [lindex $argv 5]
 if {$design_b eq ""} {set design_b 0}
-if {$design_b ni {0 1 2 3 4 5 6 7 8 9}} {error "Unknown W7 architecture"}
+if {$design_b ni {0 1 2 3 4 5 6 7 8 9 10}} {error "Unknown W7 architecture"}
 set share_tables [expr {[lindex $argv 6] eq "1"}]
 set auto_service [expr {[lindex $argv 7] eq "1"}]
 set lanes [lindex $argv 0]
@@ -33,7 +33,7 @@ if {$vxmask == ""} { set vxmask 0 }
 set vxmask [expr {$vxmask}]
 set nn 16
 if {$design_b >= 2} {
-    if {!$use_net || $lanes != 1 || $vxmask || $mm != ($design_b==9 ? 61440 : $design_b>=7 ? 40960 : 32768) || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3, 4, 5 or 6, or 1 2 1 40960 0 7 or 8, or 1 2 1 61440 0 9" }
+    if {!$use_net || $lanes != 1 || $vxmask || $mm != ($design_b>=9 ? 61440 : $design_b>=7 ? 40960 : 32768) || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3, 4, 5 or 6, or 1 2 1 40960 0 7 or 8, or 1 2 1 61440 0 9 or 10" }
     set nn 2048
 } elseif {$design_b} {
     if {!$use_net || $lanes ni {1 4 5} || $vxmask || $mm != 4096} { error "W7 requires -tclargs <1,4,5> 2 1 4096 0 1" }
@@ -44,6 +44,7 @@ set revision [expr {$vxmask ? 2 : 3}]
 set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$design_b} { set image_id "32'h55B30101" }
 if {$design_b == 2} { set image_id "32'h55B70101" }
+if {$design_b == 10} { set image_id "32'h55BF0101" }
 if {$design_b == 9} { set image_id "32'h55BE0101" }
 if {$design_b == 8} { set image_id "32'h55BD0101" }
 if {$design_b == 7} { set image_id "32'h55BC0101" }

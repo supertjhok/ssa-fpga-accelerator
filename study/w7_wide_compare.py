@@ -14,10 +14,10 @@ WORK = ("events", "hits", "misses", "pins", "barriers", "updates", "scans", "des
 DIRECT = ("candidates", "checked", "selections", "edge_reads")
 
 
-def read(folder, version, name):
-    path = folder / f"w7_wide_{version}_{name}.json"
+def read(folder, version, name, series="wide"):
+    path = folder / f"w7_{series}_{version}_{name}.json"
     data = json.loads(path.read_text())
-    variant = {17: "flow", 18: "wide"}[version]
+    variant = {17: "flow", 18: "wide", 19: "prefetch"}[version]
     if data["transport"] != "10G UDP" or data["image"] != f"img_w7_ddr_{variant}_net":
         raise ValueError(f"{path} has the wrong transport or release")
     if len(data["trials"]) < 2:
@@ -26,7 +26,7 @@ def read(folder, version, name):
         if row["descriptor_reads"] != row["misses"]:
             raise ValueError(f"{path} trial {i} has inconsistent descriptor traffic")
         if data["supervisor"]:
-            if row["programmed"] or row["image_id"] != {17: 0x55BD0101, 18: 0x55BE0101}[version]:
+            if row["programmed"] or row["image_id"] != {17: 0x55BD0101, 18: 0x55BE0101, 19: 0x55BF0101}[version]:
                 raise ValueError(f"{path} trial {i} did not use the resident release")
         elif not row["checked"] or bool(row["upload"]) != (i == 0):
             raise ValueError(f"{path} trial {i} requires C validation and first-trial upload only")

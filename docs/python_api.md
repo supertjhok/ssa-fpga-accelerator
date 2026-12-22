@@ -47,6 +47,12 @@ serializes calls. `await job.run_async(seed=79)` runs on a worker thread
 so an asyncio application can process the previous result. Cancelling a
 wait does not stop an active board command. Use one owner for the board.
 
+When W7 DDR is the only eligible engine, the supervisor can reuse a measured
+event count from a matching model, image and width for the advisory cost
+estimate. `result.profile["event_hint_source"]` identifies `"W7 log"` or
+`"MFK"` when this estimate is available. Partitioning and exact simulation
+still use the same compiled model. See the [v19 comparison](w7_ddr_prefetch.md#separate-supervisor-measurement).
+
 `Preferences(metering="cached")` is the default. CPU and GPU energy
 counters are read on every measured run. An idle sample lasts 1.5 s and
 can be reused for 60 s within the same process. `"fresh"` repeats the
@@ -73,7 +79,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   to change the default sibling directory `SSA_ZC706_images`.
 - `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
-  compares predicted repair traffic and chooses up to five blocks for v16 through v18.
+  compares predicted repair traffic and chooses up to five blocks for v16 through v19.
   The earlier proposal engines can accept up to four.
   `order` lists original zero-based reaction indices in packed order, `sizes`
   gives the length of each block, and `pins` lists resident block indices.
@@ -98,13 +104,16 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   includes the rejected sample, discarded wall time and reset details.
   Use `ddr.temperature(link)`
   for a live sample or `ddr.temperature(link, recalibrate=True)` to
-  recalibrate an idle v15–v18 server. Its next job repopulates PL memory.
+  recalibrate an idle v15–v19 server. Its next job repopulates PL memory.
   From [v16](w7_ddr_pipe.md), `peak_reads` gives the largest number of
   outstanding reads between the lane and memory bridge in each group.
   [v17](w7_ddr_flow.md) adds `scheduler_cycles` to each group in `dram`.
   [v18](w7_ddr_wide.md) adds `metadata_reads` for external repair records,
   `early_searches` for cold searches started during issue and `overlap_rounds`
   for rounds retiring slot zero while a previous miss is pending.
+  [v19](w7_ddr_prefetch.md#counters) adds `peak_metadata_reads`,
+  `mixed_reads` and `metadata_stall_cycles` to show concurrent repair
+  traffic and time waiting for external records.
   See [hardware measurements](w7_design_b.md#ddr-proposal-measurements).
 
 ## Models

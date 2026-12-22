@@ -2,7 +2,9 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0) (
+    output logic [31:0] mixed_reads,meta_stalls,
+    output logic [2:0] peak_meta,
     output wire edge_req,meta_req,
     output wire [15:0] meta_line,
     output wire [13:0] edge_line,
@@ -62,7 +64,138 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0) (
     wire [106:0] spill_data;
     wire issue = state==LAUNCH && gap==0 && edge_hit && record_ready;
     wire edge_reply;
-    if (WIDE) begin : spill
+    wire [17:0] ahead;
+    wire [255:0] ahead_data;
+    wire ahead_valid,read_credit;
+    if (PREFETCH) begin : stream
+        // Scan at most eight entries ahead of pos. This stays inside
+        // the current and next CSR lines, both retained until issue.
+        // One token per edge, one response per distinct external pair.
+        logic [17:0] scan;
+        logic scanning,sampled,decoded;
+        logic [63:0] section;
+        logic [1:0] part;
+        logic [15:0] id;
+        logic [14:0] prior_tag;
+        logic prior_valid;
+        logic [3:0] head,tail;
+        logic [1:0] tokens [8];
+        wire full = head[2:0]==tail[2:0] && head[3]!=tail[3];
+        wire external_id = id>=16'd24576;
+        wire distinct_pair = external_id && (!prior_valid || prior_tag!=id[15:1]);
+        wire advance = decoded && !full && (!distinct_pair || meta_req);
+        assign ahead = scan;
+
+        // Both read types share the same four bridge credits. MIG returns
+        // them in order. Give dependency lines priority on the request port.
+        logic [3:0] kind;
+        logic [1:0] send_ptr,recv_ptr;
+        logic [2:0] pending_reads,pending_meta;
+        assign read_credit = pending_reads<4;
+        assign meta_req = decoded && !full && distinct_pair && read_credit &&
+                          !edge_req && !abort_job && !error;
+        assign meta_line = 16'd33792+id[15:1];
+        assign edge_reply = edge_valid && !kind[recv_ptr];
+        wire meta_reply = edge_valid && kind[recv_ptr];
+        wire sending = edge_req || meta_req;
+        always_ff @(posedge clk) begin
+            if (rst || init || abort_job || error) begin
+                pending_reads <= 0;
+                pending_meta <= 0;
+                send_ptr <= 0;
+                recv_ptr <= 0;
+            end else begin
+                if (sending) begin
+                    kind[send_ptr] <= meta_req;
+                    send_ptr <= send_ptr+1'b1;
+                end
+                if (edge_valid) recv_ptr <= recv_ptr+1'b1;
+                case ({sending,edge_valid})
+                    2'b10: pending_reads <= pending_reads+1'b1;
+                    2'b01: pending_reads <= pending_reads-1'b1;
+                    default: ;
+                endcase
+                case ({meta_req,meta_reply})
+                    2'b10: pending_meta <= pending_meta+1'b1;
+                    2'b01: pending_meta <= pending_meta-1'b1;
+                    default: ;
+                endcase
+            end
+        end
+
+        always_ff @(posedge clk) begin
+            section <= ahead_data[64*scan[3:2] +: 64];
+            part <= scan[1:0];
+            id <= section[16*part +: 16];
+            if (rst || init || abort_job || error) begin
+                scanning <= 0;
+                sampled <= 0;
+                decoded <= 0;
+                prior_valid <= 0;
+                tail <= 0;
+            end else if (state==TEST) begin
+                scanning <= !marked[species[5:0]] && pos<limit;
+                scan <= pos;
+                sampled <= 0;
+                decoded <= 0;
+            end else begin
+                sampled <= scanning && ahead_valid && !advance && !full;
+                decoded <= sampled && !advance;
+                if (advance) begin
+                    tokens[tail[2:0]] <= {distinct_pair,id[0]};
+                    tail <= tail+1'b1;
+                    scan <= scan+1'b1;
+                    scanning <= scan+1'b1<limit;
+                    if (external_id) begin
+                        prior_valid <= 1;
+                        prior_tag <= id[15:1];
+                    end
+                end
+            end
+        end
+
+        // A response always has a reserved token until it is consumed.
+        // The next half of the same pair reuses the last retired line.
+        logic [3:0] produced,consumed;
+        (* ram_style="distributed" *) logic [255:0] replies [8];
+        logic [255:0] previous;
+        wire [1:0] token = tokens[head[2:0]];
+        wire [255:0] line = token[1] ? replies[consumed[2:0]] : previous;
+        assign spill_data = token[0] ? line[234:128] : line[106:0];
+        assign record_ready = head!=tail && (!token[1] || produced!=consumed);
+        always_ff @(posedge clk) begin
+            if (rst || init || abort_job || error) begin
+                head <= 0;
+                produced <= 0;
+                consumed <= 0;
+            end else begin
+                if (meta_reply) begin
+                    replies[produced[2:0]] <= edge_data;
+                    produced <= produced+1'b1;
+                end
+                if (issue) begin
+                    head <= head+1'b1;
+                    if (token[1]) begin
+                        previous <= line;
+                        consumed <= consumed+1'b1;
+                    end
+                end
+            end
+        end
+        always_ff @(posedge clk) begin
+            if (rst || init) begin
+                peak_meta <= 0;
+                mixed_reads <= 0;
+                meta_stalls <= 0;
+            end else begin
+                if (pending_meta>peak_meta) peak_meta <= pending_meta;
+                if ((meta_req && pending_reads!=pending_meta) || (edge_req && |pending_meta))
+                    mixed_reads <= mixed_reads+1'b1;
+                if (state==LAUNCH && gap==0 && head!=tail && token[1] && produced==consumed)
+                    meta_stalls <= meta_stalls+1'b1;
+            end
+        end
+    end else if (WIDE) begin : spill
         logic [1:0] inflight;
         logic pending_meta, cached, decoded, sampled;
         logic [15:0] id;
@@ -122,7 +255,9 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0) (
         logic [1:0] reserved,available;
         logic [13:0] next_line,last_line;
         logic returning,active;
-        assign edge_req = active && !reserved[next_line[0]] && !abort_job;
+        assign edge_req = active && !reserved[next_line[0]] && !abort_job && (!PREFETCH || read_credit);
+        assign ahead_data = lines[ahead[4]];
+        assign ahead_valid = available[ahead[4]];
         assign edge_line = next_line;
         assign edge_hit = available[pos[4]];
         assign edge_buffer = lines[pos[4]];

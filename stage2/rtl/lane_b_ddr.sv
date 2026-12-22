@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0) (
     output wire dram_req,dram_wr,
     output wire hold_reads,
     output wire [15:0] dram_line,
@@ -39,6 +39,8 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     logic [10:0] species;
     wire loading,cfg_we,hp_fault,cold_fault,hp_replay;
     wire edge_req,meta_req;
+    wire [2:0] peak_meta;
+    wire [31:0] mixed_reads,meta_stalls;
     wire [15:0] meta_line;
     logic [31:0] meta_reads,early_searches,across_rounds;
     wire [13:0] edge_line;
@@ -399,7 +401,8 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign table_word = op_data;
             assign table_data = data;
         end
-        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE)) repair (
+        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH)) repair (
+            .peak_meta,.mixed_reads,.meta_stalls,
             .edge_req,.edge_line,.meta_req,.meta_line,.edge_valid(dram_ack && (!WIDE || state==SERVICE)),.edge_data(dram_result),.clk,.rst,.init,.load(table_we),.begin_rowset,.abort_job(fault),
             .bus_addr(table_addr),.bus_wdata(table_word),.hp_lookup,.data(table_data),.dirty,.done(done[15:0]),.cursor,.slots,
             .log_slot,.entry(exits[log_slot]),.fetch,.scan_slot,.result,.returned,
@@ -566,6 +569,9 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         if (WIDE && bus_addr==142) bus_rdata <= meta_reads;
         if (WIDE && bus_addr==143) bus_rdata <= early_searches;
         if (WIDE && bus_addr==144) bus_rdata <= across_rounds;
+        if (PREFETCH && bus_addr==145) bus_rdata <= peak_meta;
+        if (PREFETCH && bus_addr==146) bus_rdata <= mixed_reads;
+        if (PREFETCH && bus_addr==147) bus_rdata <= meta_stalls;
         if (HP && bus_addr==128) bus_rdata <= hp_reads;
         if (HP && bus_addr[11:7]==2) bus_rdata <= histogram;
         if (result && !busy) begin

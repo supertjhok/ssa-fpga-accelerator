@@ -1,4 +1,5 @@
 """Exercise split uploads and the firmware's DDR selector with no board attached."""
+import argparse
 import shutil
 import struct
 import subprocess
@@ -8,9 +9,22 @@ from types import SimpleNamespace
 import pytest
 
 from ssafpga import config, ddr, engines as E, images, net, w7
-from stage3.run_w7_ddr import validate
+from stage3.run_w7_ddr import release_flags, validate
 from ssa_model.lane_b import EXE
 from bngnet import Network, Reaction
+
+
+def test_ddr_release_flags():
+    for default in (images.W7_DDR, images.W7_DDR_AUTO):
+        parser = argparse.ArgumentParser()
+        release_flags(parser, default)
+        assert parser.parse_args([]).variant == default
+        for flag, version in (("--v12", 12), ("--proposals", 12), ("--auto", 13),
+                              ("--hp", 14), ("--mig", 15), ("--pipe", 16),
+                              ("--flow", 17), ("--wide", 18), ("--prefetch", 19)):
+            assert images.W7_SERVERS[parser.parse_args([flag]).variant] == version
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--wide", "--prefetch"])
 
 
 def build(tmp_path_factory, *flags):
@@ -122,15 +136,16 @@ def test_mig_drift_and_restore(tmp_path_factory, model):
         ddr.decode(p, cmd, raw)
 
 
-@pytest.mark.parametrize("variant,header", [(images.W7_DDR_PIPE,23), (images.W7_DDR_FLOW,27), (images.W7_DDR_WIDE,30)])
+@pytest.mark.parametrize("variant,header", [(images.W7_DDR_PIPE,23), (images.W7_DDR_FLOW,27), (images.W7_DDR_WIDE,30), (images.W7_DDR_PREFETCH,33)])
 def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, variant, header):
     from ssafpga import ddr_cache
     monkeypatch.setenv("SSA_MODEL_CACHE", str(tmp_path))
     fw = build(tmp_path_factory, "-DSSA_W7_PROPOSALS", "-DSSA_W7_DDR_AUTO", "-DSSA_W7_DDR_HP",
                "-DSSA_W7_MIG", "-DSSA_W7_PIPE", *(["-DSSA_W7_FLOW"] if header>=27 else []),
-               *(["-DSSA_W7_WIDE"] if header==30 else []))
+               *(["-DSSA_W7_WIDE"] if header>=30 else []),
+               *(["-DSSA_W7_PREFETCH"] if header==33 else []))
     lhs = {0: 1, 1: 1, 2: 1, 3: 1}
-    limit = 61440 if header==30 else 40960
+    limit = 61440 if header>=30 else 40960
     nw = Network("large", list("abcd"), [1]*4, [Reaction(lhs, lhs, 0., 0., "0")]*limit, {})
     p = ddr.compile_model(SimpleNamespace(network=nw), 1., limit//128, variant)
     assert len(p.sizes)==128 and w7.ddr_limit(p.variant)==limit
@@ -140,11 +155,11 @@ def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, var
     result = fw(*p.chunks(), cmd)
     result.check_returncode()
     raw = list(struct.unpack(f"<{header}I", result.stdout))
-    assert raw[21]==(64512 if header==30 else 30720)
+    assert raw[21]==(64512 if header>=30 else 30720)
     row, _ = ddr.decode(p,cmd,raw+[0]*(128+64))
     if header>=27:
         assert row["scheduler_cycles"] == dict(issue=0, drain=0, cold=0, service=0)
-    if header==30:
+    if header>=30:
         assert ddr_cache.lookup(p.cache_key, images.W7_DDR_FLOW) is None
         assert row["metadata_reads"] == row["early_searches"] == row["overlap_rounds"] == 0
         for index in range(27, 30):
@@ -152,6 +167,21 @@ def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, var
             bad[index] = 1
             with pytest.raises(net.NetError, match="spill or overlap"):
                 ddr.decode(p, cmd, bad)
+    if header==33:
+        assert row["peak_metadata_reads"] == row["mixed_reads"] == row["metadata_stall_cycles"] == 0
+        for index in range(30, 33):
+            bad = raw + [0]*(128+64)
+            bad[index] = 1
+            with pytest.raises(net.NetError, match="repair prefetch"):
+                ddr.decode(p, cmd, bad)
+        traffic = raw + [0]*(128+64)
+        traffic[3], traffic[20], traffic[22] = 32, 2, 4
+        traffic[27], traffic[30:33] = 16, [4, 3, 17]
+        sample, _ = ddr.decode(p, cmd, traffic)
+        assert (sample["peak_metadata_reads"],sample["mixed_reads"],sample["metadata_stall_cycles"]) == (4,3,17)
+        traffic[30] = 5
+        with pytest.raises(net.NetError, match="repair prefetch"):
+            ddr.decode(p, cmd, traffic)
     assert row["pins"] == [0, 1, 2, 3, 127] and row["peak_reads"] == 0
     assert b"error 45" in fw(*p.chunks(), cmd[:-1]+[128]).stderr
     assert b"error 45" in fw(*p.chunks(), cmd[:-1]+[256]).stderr
@@ -219,7 +249,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:6] == (images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:7] == (images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())

@@ -19,7 +19,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from ssafpga import Model, Preferences, Session, ddr, images, net, run, supervise, w7
-from stage3.run_w7_ddr import validate
+from stage3.run_w7_ddr import release_flags, validate
 from study.run_netstat import resolve
 
 
@@ -103,6 +103,7 @@ def public_api(link, args, variant):
             np.testing.assert_allclose(measured, reference[name], atol=1e-7, rtol=1e-11)
             differences[name] = float(np.max(np.abs(measured-reference[name])))
         trials.append(dict(parse_s=parsed-start, meter_s=result.profile["meter_s"],
+                           event_hint_source=result.profile.get("event_hint_source"),
                            baseline=result.profile["baseline"], baseline_age_s=result.profile["baseline_age_s"],
                            analysis_s=result.profile["analysis_s"],
                            setup_s=result.profile["setup_s"], production_s=result.wall_s,
@@ -120,14 +121,10 @@ def main():
     ap.add_argument("--seed", type=int, default=73)
     ap.add_argument("--slots", type=int, default=16)
     ap.add_argument("--repeats", type=int, default=4)
-    releases = ap.add_mutually_exclusive_group()
-    releases.add_argument("--wide", action="store_true", help="v18 extended DDR and concurrent cold search")
-    releases.add_argument("--flow", action="store_true", help="v17 continuous issue")
-    releases.add_argument("--pipe", action="store_true", help="v16 pipelined PL DDR3")
-    releases.add_argument("--mig", action="store_true", help="v15 PL DDR3")
-    releases.add_argument("--hp", action="store_true", help="v14 direct DDR over HP0")
-    releases.add_argument("--v12", action="store_true")
+    release_flags(ap, images.W7_DDR_AUTO)
     ap.add_argument("--supervisor", action="store_true")
+    ap.add_argument("--repeat-mfk", action="store_true",
+                    help="benchmark the original per-call advisory estimate on the public path")
     ap.add_argument("--session", action="store_true", help="reuse a supervisor model snapshot")
     ap.add_argument("--metering", choices=("cached", "fresh", "off"), default="cached")
     residency = ap.add_mutually_exclusive_group()
@@ -136,22 +133,27 @@ def main():
     ap.add_argument("--output", required=True, type=Path)
     args = ap.parse_args()
     args.supervisor |= args.session
+    if args.repeat_mfk and (not args.supervisor or args.session):
+        ap.error("--repeat-mfk requires --supervisor without --session")
     if args.metering!="cached" and not args.supervisor:
         ap.error("--metering needs --supervisor or --session")
     if args.repeats<1 or not 2<=args.slots<=16:
         ap.error("expected repeats >= 1 and 2..16 slots")
-    if args.pin_count==5 and not (args.pipe or args.flow or args.wide):
-        ap.error("five resident blocks require --pipe, --flow or --wide")
+    if args.pin_count==5 and args.variant not in images.PIPE_IMAGES:
+        ap.error("five resident blocks require --pipe, --flow, --wide or --prefetch")
     if args.pin_count is not None:
         args.fixed = True
-    variant = (images.W7_DDR_WIDE if args.wide else images.W7_DDR_FLOW if args.flow else images.W7_DDR_PIPE if args.pipe else images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
-               images.W7_DDR_PL if args.v12 else images.W7_DDR_AUTO)
+    variant = args.variant
     link = net.Link()
     try:
         ddr.require_idle(link,variant)
         # Compare the requested resident release even if a newer one is
         # installed. Limit selection only in this benchmark process.
         w7.DDR_IMAGES = (variant,)
+        if args.repeat_mfk:
+            # Isolate the host change without affecting image selection,
+            # learned board rates or the production MFK partitioner.
+            supervise._ddr_event_hint = lambda eligible, learned: None
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["SSA_MODEL_CACHE"] = tmp
             supervise.LOG = Path(tmp)/"rates.jsonl"
