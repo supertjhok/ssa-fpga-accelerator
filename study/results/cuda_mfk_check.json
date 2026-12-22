@@ -1,0 +1,258 @@
+[
+  {
+    "initial": 128,
+    "times": [
+      0.4,
+      1.0
+    ],
+    "hybrid_seed": 23,
+    "exact_seed": 49,
+    "hybrid_mean": [
+      82.3689041137696,
+      41.29741668701171,
+      2.1668395996093754,
+      43.61130523681641,
+      77.77262115478516,
+      3.3080368041992205
+    ],
+    "hybrid_var": [
+      30.787064868559046,
+      28.311623511609916,
+      2.0231748566482453,
+      28.802253495434414,
+      32.463309414562055,
+      2.9871597380843684
+    ],
+    "exact_mean": [
+      82.3279495239258,
+      41.37979888916018,
+      2.146125793457031,
+      43.55648040771483,
+      77.87468719482419,
+      3.2844161987304696
+    ],
+    "exact_var": [
+      31.195017125939778,
+      28.572744783351915,
+      2.0033283691885884,
+      29.13974773627795,
+      32.57822658845196,
+      2.944299261678989
+    ],
+    "hybrid": {
+      "mode": "mfk_ssa",
+      "seed": 23,
+      "first": 0,
+      "trajectories": 131072,
+      "grid": 2,
+      "values": 3,
+      "mfk_steps": 911970,
+      "mixed_steps": 911970,
+      "ssa_events": 2144574,
+      "repartitions": 126956,
+      "max_fast_channels": 1,
+      "step_halvings": 724936,
+      "ssa_only_windows": 290090,
+      "represented_events": 10627404,
+      "device": "gpu",
+      "persistent": true,
+      "numerical_fallbacks": 0,
+      "unit": "MFK steps + SSA events"
+    },
+    "exact_events": 10637686.0,
+    "check": {
+      "engine": "mfk_ssa",
+      "exact_n": 131072,
+      "approx_n": 131072,
+      "tested_species": 6,
+      "untested_rare_species": 0,
+      "constant_outputs": 0,
+      "worst": {
+        "mean": 0.01788205990913728,
+        "var": 0.014557105985530167
+      },
+      "worst_upper": {
+        "mean": 0.03228883927193958,
+        "var": 0.03736593204188404
+      },
+      "worst_significant": {
+        "mean": 0.01788205990913728,
+        "var": 0.0
+      },
+      "threshold_z": 3.7005268536118017,
+      "failed": [],
+      "limit": 0.05,
+      "detectable": {
+        "mean": 0.0177364330219211,
+        "var": 0.02508310412772284
+      },
+      "verified": [
+        "mean",
+        "var"
+      ],
+      "unresolved": [],
+      "status": "pass",
+      "decisions": {
+        "mean": [
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "var": [
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass"
+        ]
+      },
+      "times": [
+        0.4,
+        1.0
+      ],
+      "worst_per_time": {
+        "mean": [
+          0.015411943770241236,
+          0.01788205990913728
+        ],
+        "var": [
+          0.013077481436658829,
+          0.014557105985530167
+        ]
+      },
+      "pass": true
+    }
+  },
+  {
+    "initial": 100000,
+    "times": [
+      0.4,
+      1.0
+    ],
+    "hybrid_seed": 23,
+    "exact_seed": 49,
+    "hybrid_mean": [
+      67028.54720306396,
+      32966.92334747314,
+      2.264724731445313,
+      36784.09786987304,
+      63208.776779174805,
+      3.5626754760742188
+    ],
+    "hybrid_var": [
+      22048.122025121032,
+      22046.204491245768,
+      2.2610537896888756,
+      23322.87774202741,
+      23332.752393779785,
+      3.556752607091197
+    ],
+    "exact_mean": [
+      67028.16119384766,
+      32967.33079528808,
+      2.254005432128906,
+      36783.75546264647,
+      63209.17175292968,
+      3.536392211914063
+    ],
+    "exact_var": [
+      22064.190677544204,
+      22064.388792165257,
+      2.2538349226612477,
+      23294.97599078918,
+      23297.733514645082,
+      3.525741080400468
+    ],
+    "hybrid": {
+      "mode": "mfk_ssa",
+      "seed": 23,
+      "first": 0,
+      "trajectories": 131072,
+      "grid": 2,
+      "values": 3,
+      "mfk_steps": 1179648,
+      "mixed_steps": 1179648,
+      "ssa_events": 466967,
+      "repartitions": 0,
+      "max_fast_channels": 1,
+      "step_halvings": 786432,
+      "ssa_only_windows": 0,
+      "represented_events": 8285367757,
+      "device": "gpu",
+      "persistent": true,
+      "numerical_fallbacks": 0,
+      "unit": "MFK steps + SSA events"
+    },
+    "exact_events": 8285416082.0,
+    "check": {
+      "engine": "mfk_ssa",
+      "exact_n": 131072,
+      "approx_n": 131072,
+      "tested_species": 6,
+      "untested_rare_species": 0,
+      "constant_outputs": 0,
+      "worst": {
+        "mean": 0.013997616540852197,
+        "var": 0.00879574704538607
+      },
+      "worst_upper": {
+        "mean": 0.02912513539608297,
+        "var": 0.03441762458047827
+      },
+      "worst_significant": {
+        "mean": 0.0,
+        "var": 0.0
+      },
+      "threshold_z": 3.7005268536118017,
+      "failed": [],
+      "limit": 0.05,
+      "detectable": {
+        "mean": 0.0177364330219211,
+        "var": 0.02508310412772284
+      },
+      "verified": [
+        "mean",
+        "var"
+      ],
+      "unresolved": [],
+      "status": "pass",
+      "decisions": {
+        "mean": [
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass"
+        ],
+        "var": [
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass",
+          "pass"
+        ]
+      },
+      "times": [
+        0.4,
+        1.0
+      ],
+      "worst_per_time": {
+        "mean": [
+          0.00714011729091976,
+          0.013997616540852197
+        ],
+        "var": [
+          0.003202926245860137,
+          0.00879574704538607
+        ]
+      },
+      "pass": true
+    }
+  }
+]

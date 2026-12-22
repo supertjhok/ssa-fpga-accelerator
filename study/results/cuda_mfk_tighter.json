@@ -1,0 +1,1503 @@
+{
+  "model": "v19_competition.net",
+  "T": 1.0,
+  "threads": 20,
+  "order": 2,
+  "hybrid_tolerance": [
+    0.1,
+    0.05
+  ],
+  "domains": {
+    "cpu": "RAPL package",
+    "gpu": "NVML card",
+    "board": "GPP-3323 CH1"
+  },
+  "fallback_max": 1000000.0,
+  "gpu_checked_32768_0.1": {
+    "first_file_to_json_s": 1.885882099995797,
+    "first": {
+      "seed": 73,
+      "mean": [
+        36785.673858642585,
+        63207.24435424805,
+        3.5408935546875013
+      ],
+      "var": [
+        23193.040666747558,
+        23195.591737282633,
+        3.588952380038415
+      ],
+      "execution_s": 1.4239529999977094,
+      "analysis_s": 0.3279910000055679,
+      "engine": "mfk_ssa, then check on dm_gpu",
+      "status": "unresolved",
+      "fallback": true,
+      "tolerance": 0.1,
+      "check_s": 0.2430741000061971,
+      "check_n": 4133,
+      "upper": {
+        "mean": 0.058717800489110544,
+        "var": 0.12033931570026467
+      },
+      "reference": "dm_gpu",
+      "production_s": 0.008998000004794449,
+      "steps": 294912,
+      "ssa": 115965,
+      "gpu": "NVIDIA GeForce RTX 4060 Ti",
+      "events": 2071291011
+    },
+    "repeats": 10,
+    "windows": [
+      {
+        "first_seed": 101,
+        "elapsed_s": 11.71838530000241,
+        "events": 20713344331,
+        "before_J": {
+          "cpu": 1180207.7817939972,
+          "gpu": 264870.018
+        },
+        "after_J": {
+          "cpu": 1180361.6922359988,
+          "gpu": 265602.802
+        },
+        "gross_J": {
+          "cpu": 153.91044200165197,
+          "gpu": 732.7840000000433
+        },
+        "W": 62.53284742223765,
+        "nJ_event": 35.377387074251665,
+        "Mevent_s": 1767.5937256471452,
+        "end_to_end_s": 1.171838530000241,
+        "execution_s": 1.161755409999023,
+        "calls": [
+          {
+            "seed": 101,
+            "mean": [
+              36784.142517089844,
+              63208.77575683594,
+              3.540863037109375
+            ],
+            "var": [
+              23718.85282281541,
+              23722.13593741364,
+              3.5279178561757427
+            ],
+            "execution_s": 1.3913675999938278,
+            "analysis_s": 0.006175500006065704,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.2192813000001479,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.07495658239217091,
+              "var": 0.10830575567220092
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008107200002996251,
+            "steps": 294912,
+            "ssa": 117067,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071341191
+          },
+          {
+            "seed": 102,
+            "mean": [
+              36784.47753906252,
+              63208.42889404296,
+              3.546783447265625
+            ],
+            "var": [
+              23344.034652813818,
+              23341.43328114017,
+              3.5108579050673465
+            ],
+            "execution_s": 1.400467799998296,
+            "analysis_s": 0.006480299998656847,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.2195586000016192,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.07420809686842855,
+              "var": 0.16129150387555102
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008270300000731368,
+            "steps": 294912,
+            "ssa": 117127,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071330019
+          },
+          {
+            "seed": 103,
+            "mean": [
+              36784.439819335945,
+              63208.45947265624,
+              3.5503540039062496
+            ],
+            "var": [
+              23212.857305329482,
+              23207.85034271334,
+              3.5208873529329705
+            ],
+            "execution_s": 1.3942771000001812,
+            "analysis_s": 0.007289399996807333,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.22188379999715835,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.08593259887533902,
+              "var": 0.10922041853614937
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008249800004705321,
+            "steps": 294912,
+            "ssa": 116697,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071331138
+          },
+          {
+            "seed": 104,
+            "mean": [
+              36783.3117980957,
+              63209.577178955085,
+              3.555511474609375
+            ],
+            "var": [
+              23189.986857474156,
+              23194.110318748222,
+              3.587848281126913
+            ],
+            "execution_s": 0.23493230000167387,
+            "analysis_s": 0.006601199995202478,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "pass",
+            "fallback": false,
+            "tolerance": 0.1,
+            "check_s": 0.21977099999639904,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.060974476995143856,
+              "var": 0.09387722432956809
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008071199998084921,
+            "steps": 294912,
+            "ssa": 116507,
+            "events": 2071367932
+          },
+          {
+            "seed": 105,
+            "mean": [
+              36784.2903442383,
+              63208.65167236328,
+              3.528991699218749
+            ],
+            "var": [
+              23268.770887323088,
+              23269.02524455559,
+              3.561157807725522
+            ],
+            "execution_s": 1.3816198999993503,
+            "analysis_s": 0.00632170000608312,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.2205684000000474,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.0766805089938972,
+              "var": 0.10736558484385963
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008172000001650304,
+            "steps": 294912,
+            "ssa": 116215,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071336736
+          },
+          {
+            "seed": 106,
+            "mean": [
+              36785.16946411131,
+              63207.73458862304,
+              3.5479736328125004
+            ],
+            "var": [
+              23361.31681160266,
+              23364.429661465863,
+              3.515017714444983
+            ],
+            "execution_s": 0.23149940000439528,
+            "analysis_s": 0.006565399999090005,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "pass",
+            "fallback": false,
+            "tolerance": 0.1,
+            "check_s": 0.2170780000014929,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.09486943811551893,
+              "var": 0.09635998681899824
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008169500004441943,
+            "steps": 294912,
+            "ssa": 116260,
+            "events": 2071307307
+          },
+          {
+            "seed": 107,
+            "mean": [
+              36783.506866455085,
+              63209.41445922851,
+              3.539337158203125
+            ],
+            "var": [
+              22979.782355877825,
+              22992.307084237727,
+              3.5624040773667454
+            ],
+            "execution_s": 1.385241699994367,
+            "analysis_s": 0.007115000000339933,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21895360000053188,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.06514951838753187,
+              "var": 0.10399253345826547
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008097300000372343,
+            "steps": 294912,
+            "ssa": 116692,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071362070
+          },
+          {
+            "seed": 108,
+            "mean": [
+              36785.076873779304,
+              63207.86044311523,
+              3.5313415527343754
+            ],
+            "var": [
+              22989.448022551678,
+              22998.837147323855,
+              3.568340471368809
+            ],
+            "execution_s": 1.399091799998132,
+            "analysis_s": 0.0067130000024917535,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21988169999531237,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.07959937375532819,
+              "var": 0.1524555382800795
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008292500002426095,
+            "steps": 294912,
+            "ssa": 116552,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071310886
+          },
+          {
+            "seed": 109,
+            "mean": [
+              36785.68353271485,
+              63207.252563476555,
+              3.5319519042968746
+            ],
+            "var": [
+              23344.947728942447,
+              23359.704024923376,
+              3.5492582890164233
+            ],
+            "execution_s": 1.4018851000000723,
+            "analysis_s": 0.005878100004338194,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21832719999656547,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.05522792297047072,
+              "var": 0.11853866291211065
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008191699998860713,
+            "steps": 294912,
+            "ssa": 117032,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071290987
+          },
+          {
+            "seed": 110,
+            "mean": [
+              36783.37631225585,
+              63209.527740478516,
+              3.5479736328125004
+            ],
+            "var": [
+              23364.81333944433,
+              23371.830218937,
+              3.484132982855273
+            ],
+            "execution_s": 1.3971713999999338,
+            "analysis_s": 0.00649899999552872,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.2187880999990739,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.08082402483987565,
+              "var": 0.10529984342316041
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008121300001221243,
+            "steps": 294912,
+            "ssa": 116879,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071366065
+          }
+        ],
+        "check_s": 0.21940916999883484,
+        "production_s": 0.00817428000154905,
+        "fallbacks": 8,
+        "worst_upper": {
+          "mean": 0.09486943811551893,
+          "var": 0.16129150387555102
+        },
+        "package_plus_card_nJ_event": 42.80788403032778
+      },
+      {
+        "first_seed": 117,
+        "elapsed_s": 10.627107100001012,
+        "events": 20713448335,
+        "before_J": {
+          "cpu": 1180361.6922359988,
+          "gpu": 265602.802
+        },
+        "after_J": {
+          "cpu": 1180490.901337998,
+          "gpu": 266265.82300000003
+        },
+        "gross_J": {
+          "cpu": 129.20910199917853,
+          "gpu": 663.0210000000079
+        },
+        "W": 62.38960365798372,
+        "nJ_event": 32.00920432353534,
+        "Mevent_s": 1949.11448055304,
+        "end_to_end_s": 1.0627107100001012,
+        "execution_s": 1.0526629399995726,
+        "calls": [
+          {
+            "seed": 117,
+            "mean": [
+              36784.26672363282,
+              63208.62872314453,
+              3.552276611328125
+            ],
+            "var": [
+              23136.312535033845,
+              23143.5158252441,
+              3.5483397981138016
+            ],
+            "execution_s": 1.4086236000002827,
+            "analysis_s": 0.005965200005448423,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21888720000424655,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.07393583862036567,
+              "var": 0.11187242218387372
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008148100001562852,
+            "steps": 294912,
+            "ssa": 116556,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071336747
+          },
+          {
+            "seed": 118,
+            "mean": [
+              36783.00561523439,
+              63209.909973144524,
+              3.5422058105468754
+            ],
+            "var": [
+              23254.30143030475,
+              23241.593140073168,
+              3.4983254299756963
+            ],
+            "execution_s": 1.4132332000008319,
+            "analysis_s": 0.0063585999960196204,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21799420000024838,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.06025372310321309,
+              "var": 0.10039561677633597
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008122600003844127,
+            "steps": 294912,
+            "ssa": 115397,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071378401
+          },
+          {
+            "seed": 119,
+            "mean": [
+              36782.30731201174,
+              63210.57165527344,
+              3.5605163574218754
+            ],
+            "var": [
+              23111.35652845969,
+              23107.54581601674,
+              3.5556503818852017
+            ],
+            "execution_s": 0.2329953000007663,
+            "analysis_s": 0.006661400002485607,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "pass",
+            "fallback": false,
+            "tolerance": 0.1,
+            "check_s": 0.21741219999967143,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.07210229755654385,
+              "var": 0.08281922767673547
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008317300002090633,
+            "steps": 294912,
+            "ssa": 116671,
+            "events": 2071400683
+          },
+          {
+            "seed": 120,
+            "mean": [
+              36785.29360961913,
+              63207.64761352539,
+              3.529388427734376
+            ],
+            "var": [
+              23268.919589277422,
+              23269.643543607337,
+              3.538550948945335
+            ],
+            "execution_s": 1.3935846999956993,
+            "analysis_s": 0.006663799998932518,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.2177114000005531,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.09731113836202548,
+              "var": 0.10621840709168538
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008017699998163152,
+            "steps": 294912,
+            "ssa": 116498,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071303848
+          },
+          {
+            "seed": 121,
+            "mean": [
+              36784.43566894532,
+              63208.46264648438,
+              3.5508422851562504
+            ],
+            "var": [
+              23458.954020512836,
+              23443.270982369388,
+              3.5723531831699495
+            ],
+            "execution_s": 0.23434640000050422,
+            "analysis_s": 0.007041299999400508,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "pass",
+            "fallback": false,
+            "tolerance": 0.1,
+            "check_s": 0.21928029999980936,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.06211728705300014,
+              "var": 0.08887682381315724
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008132300004945137,
+            "steps": 294912,
+            "ssa": 116354,
+            "events": 2071331258
+          },
+          {
+            "seed": 122,
+            "mean": [
+              36784.03399658202,
+              63208.90258789063,
+              3.531707763671875
+            ],
+            "var": [
+              23002.12073512393,
+              23006.280131246287,
+              3.5160086560730286
+            ],
+            "execution_s": 1.400835599997663,
+            "analysis_s": 0.007652000000234693,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21750929999689106,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.08951679479912152,
+              "var": 0.14771889811907873
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008033399994019419,
+            "steps": 294912,
+            "ssa": 116971,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071345047
+          },
+          {
+            "seed": 123,
+            "mean": [
+              36784.203430175774,
+              63208.69970703126,
+              3.548431396484374
+            ],
+            "var": [
+              23223.359170337426,
+              23226.82073785158,
+              3.5598357913076972
+            ],
+            "execution_s": 1.4006339000043226,
+            "analysis_s": 0.006156999996164814,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21755120000307215,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.08424059408628189,
+              "var": 0.12266500142708071
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008133600000292063,
+            "steps": 294912,
+            "ssa": 116391,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071338947
+          },
+          {
+            "seed": 124,
+            "mean": [
+              36783.91088867187,
+              63208.98657226561,
+              3.5512695312500004
+            ],
+            "var": [
+              23858.90352473289,
+              23858.749903616295,
+              3.526104531617175
+            ],
+            "execution_s": 0.23141889999533305,
+            "analysis_s": 0.006651199997577351,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "pass",
+            "fallback": false,
+            "tolerance": 0.1,
+            "check_s": 0.21664330000203336,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.08541558258821734,
+              "var": 0.09440647927120843
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.00811509999766713,
+            "steps": 294912,
+            "ssa": 116368,
+            "events": 2071348440
+          },
+          {
+            "seed": 125,
+            "mean": [
+              36784.6985168457,
+              63208.18759155273,
+              3.55694580078125
+            ],
+            "var": [
+              23166.52090969325,
+              23172.20221182058,
+              3.5788366080429133
+            ],
+            "execution_s": 1.3995594000007259,
+            "analysis_s": 0.0064598000026308,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21912049999809824,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.07731053274084392,
+              "var": 0.11657168119243821
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008279900001070928,
+            "steps": 294912,
+            "ssa": 116391,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071322445
+          },
+          {
+            "seed": 126,
+            "mean": [
+              36784.12347412111,
+              63208.83776855468,
+              3.519378662109375
+            ],
+            "var": [
+              23410.445705243208,
+              23412.4928000012,
+              3.4803825357695413
+            ],
+            "execution_s": 1.411398399999598,
+            "analysis_s": 0.006418699995265342,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21825099999841768,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.07070177910165572,
+              "var": 0.14732782083781668
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008333400000992697,
+            "steps": 294912,
+            "ssa": 116759,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071342519
+          }
+        ],
+        "check_s": 0.21803606000030412,
+        "production_s": 0.008163340000464814,
+        "fallbacks": 7,
+        "worst_upper": {
+          "mean": 0.09731113836202548,
+          "var": 0.14771889811907873
+        },
+        "package_plus_card_nJ_event": 38.24713727943293
+      },
+      {
+        "first_seed": 133,
+        "elapsed_s": 12.892755000000761,
+        "events": 20713367744,
+        "before_J": {
+          "cpu": 1180490.901337998,
+          "gpu": 266265.82300000003
+        },
+        "after_J": {
+          "cpu": 1180650.4326249985,
+          "gpu": 267089.746
+        },
+        "gross_J": {
+          "cpu": 159.53128700051457,
+          "gpu": 823.9229999999516
+        },
+        "W": 63.90589133198474,
+        "nJ_event": 39.777355869067485,
+        "Mevent_s": 1606.5897276415146,
+        "end_to_end_s": 1.2892755000000762,
+        "execution_s": 1.2788092199989478,
+        "calls": [
+          {
+            "seed": 133,
+            "mean": [
+              36784.83096313479,
+              63208.03982543946,
+              3.5646057128906246
+            ],
+            "var": [
+              23228.066246675146,
+              23239.105716965205,
+              3.5663084721155593
+            ],
+            "execution_s": 0.23261269999784417,
+            "analysis_s": 0.006994399998802692,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "pass",
+            "fallback": false,
+            "tolerance": 0.1,
+            "check_s": 0.2181909999999334,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.07145692876940497,
+              "var": 0.09497430630670393
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008050100004766136,
+            "steps": 294912,
+            "ssa": 116805,
+            "events": 2071317854
+          },
+          {
+            "seed": 134,
+            "mean": [
+              36783.806243896484,
+              63209.124420166016,
+              3.534667968749999
+            ],
+            "var": [
+              23093.83406605722,
+              23095.32156556851,
+              3.531193493072299
+            ],
+            "execution_s": 1.3916336999973282,
+            "analysis_s": 0.00597600000037346,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.22113250000256812,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.07199281472211627,
+              "var": 0.1074617600940985
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008088099995802622,
+            "steps": 294912,
+            "ssa": 116867,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071352413
+          },
+          {
+            "seed": 135,
+            "mean": [
+              36784.05615234376,
+              63208.85937500001,
+              3.5422363281250004
+            ],
+            "var": [
+              23386.246060966423,
+              23389.88543351549,
+              3.557284613235115
+            ],
+            "execution_s": 1.3953104999964125,
+            "analysis_s": 0.0070357000004150905,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21779270000115503,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.0829643062739864,
+              "var": 0.10059144324646214
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.00820450000173878,
+            "steps": 294912,
+            "ssa": 116886,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071343976
+          },
+          {
+            "seed": 136,
+            "mean": [
+              36784.02566528319,
+              63208.89559936525,
+              3.53936767578125
+            ],
+            "var": [
+              23554.227284020555,
+              23555.87316035722,
+              3.5540396038161015
+            ],
+            "execution_s": 1.3943893000032404,
+            "analysis_s": 0.006042000000888947,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21877800000220304,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.0636708384816776,
+              "var": 0.11285910903954291
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008130900001560804,
+            "steps": 294912,
+            "ssa": 116147,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071345069
+          },
+          {
+            "seed": 137,
+            "mean": [
+              36782.512847900405,
+              63210.379241943345,
+              3.5539550781249996
+            ],
+            "var": [
+              23319.16631339563,
+              23322.122994487454,
+              3.564763555463576
+            ],
+            "execution_s": 1.408891200000653,
+            "analysis_s": 0.007057900002109818,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21915720000106376,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.07249223291574221,
+              "var": 0.10829754290892889
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008266500000900123,
+            "steps": 294912,
+            "ssa": 117112,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071394163
+          },
+          {
+            "seed": 138,
+            "mean": [
+              36783.83309936523,
+              63209.028289794915,
+              3.5693054199218737
+            ],
+            "var": [
+              23286.109873361376,
+              23289.815081495497,
+              3.5803890313839344
+            ],
+            "execution_s": 1.388520000000426,
+            "analysis_s": 0.007168999996792991,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21736099999543512,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.08031428657678641,
+              "var": 0.11598005184189523
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008262000003014691,
+            "steps": 294912,
+            "ssa": 116951,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071350398
+          },
+          {
+            "seed": 139,
+            "mean": [
+              36785.14233398437,
+              63207.7553100586,
+              3.5511779785156254
+            ],
+            "var": [
+              23415.82281424304,
+              23416.53944749463,
+              3.575920118717896
+            ],
+            "execution_s": 1.4027141999977175,
+            "analysis_s": 0.007727399999566842,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21529629999713507,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.09491244763122816,
+              "var": 0.12769348954289986
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008031099998333957,
+            "steps": 294912,
+            "ssa": 116263,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071308091
+          },
+          {
+            "seed": 140,
+            "mean": [
+              36785.32736206055,
+              63207.61477661133,
+              3.5289306640625004
+            ],
+            "var": [
+              23497.97843522977,
+              23511.61028855752,
+              3.528140315880879
+            ],
+            "execution_s": 1.3994732999999542,
+            "analysis_s": 0.007375199995294679,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.2178135999929509,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.07634566852753258,
+              "var": 0.11022941437806841
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008332099998369813,
+            "steps": 294912,
+            "ssa": 116927,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071302757
+          },
+          {
+            "seed": 141,
+            "mean": [
+              36784.53390502929,
+              63208.35983276367,
+              3.5531311035156254
+            ],
+            "var": [
+              22988.70572013046,
+              22985.976079954948,
+              3.5649128314700547
+            ],
+            "execution_s": 1.3763772999955108,
+            "analysis_s": 0.008077799997408874,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.21807709999848157,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.0933084429319139,
+              "var": 0.10660810441913857
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008126799999445211,
+            "steps": 294912,
+            "ssa": 116495,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071327964
+          },
+          {
+            "seed": 142,
+            "mean": [
+              36784.63937377929,
+              63208.28799438477,
+              3.53631591796875
+            ],
+            "var": [
+              23332.29595263386,
+              23333.841340281204,
+              3.472236825391925
+            ],
+            "execution_s": 1.3981700000003912,
+            "analysis_s": 0.006656900004600175,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.1,
+            "check_s": 0.2190111000018078,
+            "check_n": 4133,
+            "upper": {
+              "mean": 0.09712991503885496,
+              "var": 0.1290816979555088
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008084100001724437,
+            "steps": 294912,
+            "ssa": 116222,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071325059
+          }
+        ],
+        "check_s": 0.21826104999927337,
+        "production_s": 0.008157620000565658,
+        "fallbacks": 9,
+        "worst_upper": {
+          "mean": 0.09712991503885496,
+          "var": 0.1290816979555088
+        },
+        "package_plus_card_nJ_event": 47.47920758976248
+      }
+    ],
+    "medians": {
+      "W": 62.53284742223765,
+      "Mevent_s": 1767.5937256471452,
+      "end_to_end_s": 1.171838530000241,
+      "execution_s": 1.161755409999023,
+      "nJ_event": 35.377387074251665,
+      "check_s": 0.21826104999927337,
+      "production_s": 0.008163340000464814,
+      "package_plus_card_nJ_event": 42.80788403032778
+    }
+  },
+  "gpu_checked_32768_0.05": {
+    "first_file_to_json_s": 1.6622642000002088,
+    "first": {
+      "seed": 73,
+      "mean": [
+        36785.17993164064,
+        63207.71813964842,
+        3.5509643554687496
+      ],
+      "var": [
+        23385.365188239677,
+        23377.48169615139,
+        3.5471935034140207
+      ],
+      "execution_s": 1.4348746999967261,
+      "analysis_s": 0.0069554000001517124,
+      "engine": "mfk_ssa, then check on dm_gpu",
+      "status": "unresolved",
+      "fallback": true,
+      "tolerance": 0.05,
+      "check_s": 1.1093756999980542,
+      "check_n": 26590,
+      "upper": {
+        "mean": 0.03896423482811144,
+        "var": 0.051827879818933324
+      },
+      "reference": "dm_gpu",
+      "production_s": 0.008195499998691957,
+      "steps": 294912,
+      "ssa": 115965,
+      "gpu": "NVIDIA GeForce RTX 4060 Ti",
+      "events": 2071306866
+    },
+    "repeats": 3,
+    "windows": [
+      {
+        "first_seed": 101,
+        "elapsed_s": 4.293262899998808,
+        "events": 6214000451,
+        "before_J": {
+          "cpu": 1180687.3376249988,
+          "gpu": 267208.337
+        },
+        "after_J": {
+          "cpu": 1180745.374428,
+          "gpu": 267481.05
+        },
+        "gross_J": {
+          "cpu": 58.03680300130509,
+          "gpu": 272.7129999999888
+        },
+        "W": 63.521150777900075,
+        "nJ_event": 43.88686517653888,
+        "Mevent_s": 1447.3840982348704,
+        "end_to_end_s": 1.431087633332936,
+        "execution_s": 1.4191175666661973,
+        "calls": [
+          {
+            "seed": 101,
+            "mean": [
+              36784.63198852538,
+              63208.30587768555,
+              3.53106689453125
+            ],
+            "var": [
+              23141.79714803405,
+              23150.52587017297,
+              3.587584273853792
+            ],
+            "execution_s": 1.4179394999955548,
+            "analysis_s": 0.006517199995869305,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.05,
+            "check_s": 1.0919263000032515,
+            "check_n": 26590,
+            "upper": {
+              "mean": 0.05723315627187783,
+              "var": 0.05326177742639236
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008224400000472087,
+            "steps": 294912,
+            "ssa": 117067,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071325473
+          },
+          {
+            "seed": 102,
+            "mean": [
+              36785.25158691406,
+              63207.63537597657,
+              3.5565185546874996
+            ],
+            "var": [
+              23185.545332727484,
+              23182.14390918213,
+              3.549404206571208
+            ],
+            "execution_s": 1.4192062000001897,
+            "analysis_s": 0.007893499998317566,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.05,
+            "check_s": 1.0923085999966133,
+            "check_n": 26590,
+            "upper": {
+              "mean": 0.0356075687547211,
+              "var": 0.0641122897540556
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.00813699999707751,
+            "steps": 294912,
+            "ssa": 117127,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071304336
+          },
+          {
+            "seed": 103,
+            "mean": [
+              36783.25463867187,
+              63209.68542480469,
+              3.5299682617187504
+            ],
+            "var": [
+              23262.077373422107,
+              23260.781742572875,
+              3.5852708873864603
+            ],
+            "execution_s": 1.420207000002847,
+            "analysis_s": 0.008283499999379274,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.05,
+            "check_s": 1.095400600002904,
+            "check_n": 26590,
+            "upper": {
+              "mean": 0.04946628359901419,
+              "var": 0.05158567973069837
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008076600002823398,
+            "steps": 294912,
+            "ssa": 116697,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071370642
+          }
+        ],
+        "check_s": 1.0932118333342562,
+        "production_s": 0.008146000000124332,
+        "fallbacks": 3,
+        "worst_upper": {
+          "mean": 0.05723315627187783,
+          "var": 0.0641122897540556
+        },
+        "package_plus_card_nJ_event": 53.226549564872876
+      },
+      {
+        "first_seed": 117,
+        "elapsed_s": 3.6743077999999514,
+        "events": 6214054960,
+        "before_J": {
+          "cpu": 1180745.374428,
+          "gpu": 267481.05
+        },
+        "after_J": {
+          "cpu": 1180787.8278659976,
+          "gpu": 267716.453
+        },
+        "gross_J": {
+          "cpu": 42.45343799749389,
+          "gpu": 235.40299999999115
+        },
+        "W": 64.06730541191847,
+        "nJ_event": 37.88234920921767,
+        "Mevent_s": 1691.2178560544335,
+        "end_to_end_s": 1.2247692666666505,
+        "execution_s": 1.2139267666667972,
+        "calls": [
+          {
+            "seed": 117,
+            "mean": [
+              36784.148132324226,
+              63208.73785400391,
+              3.557006835937501
+            ],
+            "var": [
+              23495.0107414687,
+              23507.891237094984,
+              3.5694909888140134
+            ],
+            "execution_s": 1.1155451000013272,
+            "analysis_s": 0.006715800001984462,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "pass",
+            "fallback": false,
+            "tolerance": 0.05,
+            "check_s": 1.0993679000021075,
+            "check_n": 26590,
+            "upper": {
+              "mean": 0.042976055345220955,
+              "var": 0.04685153596058907
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008077400001639035,
+            "steps": 294912,
+            "ssa": 116556,
+            "events": 2071340478
+          },
+          {
+            "seed": 118,
+            "mean": [
+              36784.60607910156,
+              63208.35064697265,
+              3.521636962890624
+            ],
+            "var": [
+              23367.036203163072,
+              23365.08447725715,
+              3.492985607266778
+            ],
+            "execution_s": 1.107812099995499,
+            "analysis_s": 0.008040699998673517,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "pass",
+            "fallback": false,
+            "tolerance": 0.05,
+            "check_s": 1.0931654000014532,
+            "check_n": 26590,
+            "upper": {
+              "mean": 0.03819123946965229,
+              "var": 0.04783605075491233
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008149300003424287,
+            "steps": 294912,
+            "ssa": 115397,
+            "events": 2071326631
+          },
+          {
+            "seed": 119,
+            "mean": [
+              36782.72369384765,
+              63210.20483398438,
+              3.5357360839843754
+            ],
+            "var": [
+              23376.078869719386,
+              23382.508717743414,
+              3.5358181415953314
+            ],
+            "execution_s": 1.4184231000035652,
+            "analysis_s": 0.0077558999983011745,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.05,
+            "check_s": 1.0925758000012138,
+            "check_n": 26590,
+            "upper": {
+              "mean": 0.038287841928634755,
+              "var": 0.050867658676117936
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008202700002584606,
+            "steps": 294912,
+            "ssa": 116671,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071387851
+          }
+        ],
+        "check_s": 1.095036366668258,
+        "production_s": 0.008143133335882643,
+        "fallbacks": 1,
+        "worst_upper": {
+          "mean": 0.042976055345220955,
+          "var": 0.050867658676117936
+        },
+        "package_plus_card_nJ_event": 44.71419061885559
+      },
+      {
+        "first_seed": 133,
+        "elapsed_s": 4.306808400004229,
+        "events": 6214065785,
+        "before_J": {
+          "cpu": 1180787.9072879988,
+          "gpu": 267716.453
+        },
+        "after_J": {
+          "cpu": 1180840.3352629992,
+          "gpu": 267986.058
+        },
+        "gross_J": {
+          "cpu": 52.42797500034794,
+          "gpu": 269.6050000000396
+        },
+        "W": 62.59972001535402,
+        "nJ_event": 43.386248122901,
+        "Mevent_s": 1442.8470477102946,
+        "end_to_end_s": 1.4356028000014096,
+        "execution_s": 1.4230005333350466,
+        "calls": [
+          {
+            "seed": 133,
+            "mean": [
+              36783.63198852539,
+              63209.308868408196,
+              3.529571533203125
+            ],
+            "var": [
+              23168.29844507058,
+              23173.21222397049,
+              3.535854523890688
+            ],
+            "execution_s": 1.4246348000015132,
+            "analysis_s": 0.007632100001501385,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.05,
+            "check_s": 1.096466100003454,
+            "check_n": 26590,
+            "upper": {
+              "mean": 0.05009957026109735,
+              "var": 0.04757322009103848
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008068499999353662,
+            "steps": 294912,
+            "ssa": 116805,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071358290
+          },
+          {
+            "seed": 134,
+            "mean": [
+              36783.30975341797,
+              63209.64233398437,
+              3.5239562988281246
+            ],
+            "var": [
+              23293.84032724407,
+              23303.371750672857,
+              3.533042216419566
+            ],
+            "execution_s": 1.4183099000001675,
+            "analysis_s": 0.009458399996219669,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.05,
+            "check_s": 1.0939601999998558,
+            "check_n": 26590,
+            "upper": {
+              "mean": 0.05319806225652811,
+              "var": 0.05506530857820922
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008216299997002352,
+            "steps": 294912,
+            "ssa": 116867,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071369033
+          },
+          {
+            "seed": 135,
+            "mean": [
+              36784.23608398438,
+              63208.70275878907,
+              3.5305786132812496
+            ],
+            "var": [
+              23109.011800112894,
+              23107.633560307746,
+              3.503993659153789
+            ],
+            "execution_s": 1.4260569000034593,
+            "analysis_s": 0.00819979999505449,
+            "engine": "mfk_ssa, then check on dm_gpu",
+            "status": "unresolved",
+            "fallback": true,
+            "tolerance": 0.05,
+            "check_s": 1.0975721999930101,
+            "check_n": 26590,
+            "upper": {
+              "mean": 0.05257639690015896,
+              "var": 0.06370606960568953
+            },
+            "reference": "dm_gpu",
+            "production_s": 0.008057699997152667,
+            "steps": 294912,
+            "ssa": 116886,
+            "gpu": "NVIDIA GeForce RTX 4060 Ti",
+            "events": 2071338462
+          }
+        ],
+        "check_s": 1.0959994999987732,
+        "production_s": 0.008114166664502894,
+        "fallbacks": 3,
+        "worst_upper": {
+          "mean": 0.05319806225652811,
+          "var": 0.06370606960568953
+        },
+        "package_plus_card_nJ_event": 51.82323234777076
+      }
+    ],
+    "medians": {
+      "W": 63.521150777900075,
+      "Mevent_s": 1447.3840982348704,
+      "end_to_end_s": 1.431087633332936,
+      "execution_s": 1.4191175666661973,
+      "nJ_event": 43.386248122901,
+      "check_s": 1.095036366668258,
+      "production_s": 0.008143133335882643,
+      "package_plus_card_nJ_event": 51.82323234777076
+    }
+  }
+}

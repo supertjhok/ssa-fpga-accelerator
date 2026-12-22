@@ -59,34 +59,13 @@ def _stop(proc, reader):
     proc.stdout.close()
 
 
-class PersistentGpu(E.DmGpu):
-    """Exact CUDA IR for both terminal and time-grid results.
+class Worker:
+    """Serialized line protocol, lifetime and timeout handling for CUDA processes."""
 
-    Fall back to the one-shot double solver on an older installation.
-    Failures after submitting work are propagated, never replayed.
-    """
-    method = "direct method, CUDA (float64 IR)"
-
-    def __init__(self, persistent=True):
-        self.persistent = bool(persistent and WORKER.is_file())
+    def __init__(self, executable, banner):
+        self.executable, self.banner = executable, banner
         self._lock = threading.RLock()
         self._proc = self._key = self._cleanup = None
-
-    @staticmethod
-    def _old(p):
-        return False
-
-    def capable(self, p):
-        if p.ir is None:
-            return "CUDA IR requires a model IR"
-        return super().capable(p)
-
-    def eligible(self, p):
-        if p.M > 5000:
-            return "more than 5000 reactions"
-        if not self.persistent and not E.GPU_IR_EXE.is_file():
-            return "build the CUDA IR solver with stage0/cuda/build.bat"
-        return _device_error()
 
     @property
     def ready(self):
@@ -109,10 +88,78 @@ class PersistentGpu(E.DmGpu):
             line = self._replies.get(timeout=timeout)
         except queue.Empty:
             self._proc.kill()
-            raise subprocess.TimeoutExpired(str(WORKER), timeout) from None
+            raise subprocess.TimeoutExpired(str(self.executable), timeout) from None
         if line is None:
             raise RuntimeError("CUDA worker exited before replying")
         return line
+
+    def _start(self, key):
+        if self.ready and self._key == key:
+            return
+        self.close()
+        env = E._env()
+        for name in ("SSA_IR_SPLIT", "SSA_IR_SPLIT_LEVELS", "SSA_IR_TAU", "SSA_IR_TWIN"):
+            env.pop(name, None)
+        path = Path(E._tmp(key[0]))
+        try:
+            self._proc = proc = subprocess.Popen(
+                [str(self.executable), str(path), repr(key[1])], env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self._replies = queue.Queue()
+            reader = threading.Thread(target=_read, args=(proc.stdout, self._replies), daemon=True)
+            reader.start()
+            self._cleanup = weakref.finalize(self, _stop, proc, reader)
+            message = self._receive(60.)
+            if message != self.banner:
+                raise RuntimeError("CUDA worker startup failed: " + message[:500])
+            self._key = key
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            path.unlink(missing_ok=True)
+
+    def _request(self, request, start, timeout):
+        self._proc.stdin.write(request + "\n")
+        self._proc.stdin.flush()
+        while True:
+            left = None if timeout is None else max(0., timeout - (time.perf_counter() - start))
+            line = self._receive(left)
+            if line.startswith("{"):
+                break
+            if not line.startswith(("@@ENERGY_", "batch at ")):
+                raise RuntimeError("CUDA worker failed: " + line[:500])
+        return json.loads(line)
+
+
+class PersistentGpu(Worker, E.DmGpu):
+    """Exact CUDA IR for both terminal and time-grid results.
+
+    Fall back to the one-shot double solver on an older installation.
+    Failures after submitting work are propagated, never replayed.
+    """
+    method = "direct method, CUDA (float64 IR)"
+
+    def __init__(self, persistent=True):
+        self.persistent = bool(persistent and WORKER.is_file())
+        super().__init__(WORKER, "@@SSA_IR_WORKER 1")
+
+    @staticmethod
+    def _old(p):
+        return False
+
+    def capable(self, p):
+        if p.ir is None:
+            return "CUDA IR requires a model IR"
+        return super().capable(p)
+
+    def eligible(self, p):
+        if p.M > 5000:
+            return "more than 5000 reactions"
+        if not self.persistent and not E.GPU_IR_EXE.is_file():
+            return "build the CUDA IR solver with stage0/cuda/build.bat"
+        return _device_error()
 
     def prepare(self, p, threads=20):
         if not self.persistent:
@@ -124,31 +171,7 @@ class PersistentGpu(E.DmGpu):
             if "cuda_ir" not in cache:
                 cache["cuda_ir"] = _ir.to_text(p.ir, p.times)
             key = (cache["cuda_ir"], float(p.T))
-            if self.ready and self._key == key:
-                return
-            self.close()
-            env = E._env()
-            for name in ("SSA_IR_SPLIT", "SSA_IR_SPLIT_LEVELS", "SSA_IR_TAU", "SSA_IR_TWIN"):
-                env.pop(name, None)
-            path = Path(E._tmp(key[0]))
-            try:
-                self._proc = proc = subprocess.Popen(
-                    [str(WORKER), str(path), repr(key[1])], env=env,
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                self._replies = queue.Queue()
-                reader = threading.Thread(target=_read, args=(proc.stdout, self._replies), daemon=True)
-                reader.start()
-                self._cleanup = weakref.finalize(self, _stop, proc, reader)
-                message = self._receive(60.)
-                if message != "@@SSA_IR_WORKER 1":
-                    raise RuntimeError("CUDA worker startup failed: " + message[:500])
-                self._key = key
-            except BaseException:
-                self.close()
-                raise
-            finally:
-                path.unlink(missing_ok=True)
+            self._start(key)
 
     def run(self, p, n, seed, first=None, threads=20, timeout=None):
         n, seed = operator.index(n), operator.index(seed)
@@ -162,16 +185,7 @@ class PersistentGpu(E.DmGpu):
             start = time.perf_counter()
             self.prepare(p, threads)
             try:
-                self._proc.stdin.write(f"{n} {seed}\n")
-                self._proc.stdin.flush()
-                while True:
-                    left = None if timeout is None else max(0., timeout - (time.perf_counter() - start))
-                    line = self._receive(left)
-                    if line.startswith("{"):
-                        break
-                    if not line.startswith(("@@ENERGY_", "batch at ")):
-                        raise RuntimeError("CUDA worker failed: " + line[:500])
-                d = json.loads(line)
+                d = self._request(f"{n} {seed}", start, timeout)
                 parts = E._parts(d)
                 if (d["mode"] != "exact" or d["unbounded"] or d["seed"] != seed
                         or d["trajectories"] != n or sum(q.n for q in parts) != n

@@ -63,7 +63,8 @@ moments with standard errors. The result records the chosen methods and executio
 The [release roadmap](docs/work_plan.md#release-roadmap-and-current-priorities)
 tracks scientific features separately from W7 FPGA images and ARM servers.
 System v19 adds two opt-in paths. [Adaptive MFK–SSA](docs/mfk_hybrid.md)
-runs on CPU and checks its approximation against independent exact trajectories.
+runs on CPU or the [CUDA prototype](docs/cuda_mfk.md) and checks its
+approximation against independent exact trajectories.
 [Statistical stopping](docs/stopping.md) ends an exact ensemble when the
 selected population means meet a simultaneous absolute error target or
 the trajectory cap is reached. [Exact batches on CPU, persistent CUDA

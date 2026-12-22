@@ -9,7 +9,9 @@ supervisor treats the engine as approximate.
 Set `Preferences(mfk_ssa=True, accuracy=0.1, devices=("cpu",), order=2, n=4096)`
 to let the supervisor evaluate this method with an independent exact check.
 Include `"gpu"` and `"board"` in `devices` to enable [cost-based exact
-validation and fallback](v19_execution.md). Keep `"cpu"` for hybrid production.
+validation and fallback](v19_execution.md). The CPU is the default production device.
+For small networks, `mfk_device="gpu"` selects the [CUDA prototype](cuda_mfk.md)
+with the same independent check.
 See [the supervisor API](python_api.md) for the meaning of accuracy and
 check budgets. To exercise the solver directly, without that check, use
 the following Python code in the checkout.

@@ -154,7 +154,8 @@ predicted and measured time and energy. Design: [supervisor_scope.md](supervisor
 | `--order K` | 4 | moments 1..K (mean, variance, skewness, excess kurtosis) |
 | `-n N` | from `--precision`, else 10000 | trajectories |
 | `--precision P` | accuracy / 2 | target standard error, in the units of `--accuracy` |
-| `--mfk-ssa` | off | Select [adaptive CPU MFK–SSA](mfk_hybrid.md). Requires `--accuracy` above zero. |
+| `--mfk-ssa` | off | Select [adaptive MFK–SSA](mfk_hybrid.md). Requires `--accuracy` above zero. |
+| `--mfk-device cpu/gpu` | cpu | Choose the production device for `--mfk-ssa`. The [CUDA prototype](cuda_mfk.md) requires a small mass-action model and GPU permission. |
 | `--stop-atol A` | off | [Simultaneous absolute tolerance](stopping.md) for bounded exact means on CPU, GPU or W7 DDR. Requires a cap `-n N`. |
 | `--no-persistent-cuda` | off | Start a separate double CUDA IR process for each v19 exact batch. See [worker setup](cuda_worker.md). |
 | `--stop-batch B`, `--confidence P` | 256, 0.95 | First batch and joint coverage for stopping |

@@ -99,8 +99,9 @@ class Preferences:
     metering: str = "cached"              # cached, fresh, or off (host counters only)
     board_meter: str | None = None        # GPP-3323 USB port or "auto", CH1
     stopping: StopRule | None = None      # bounded exact means, n is the hard trajectory cap
-    mfk_ssa: bool = False                 # opt in to the adaptive CPU solver and independent check
+    mfk_ssa: bool = False                 # opt in to the adaptive solver and independent check
     persistent_cuda: bool = True         # reuse the exact v19 CUDA worker when installed
+    mfk_device: str = "cpu"              # gpu selects the small-network CUDA prototype
 
     @property
     def stats(self) -> list[str]:
@@ -421,6 +422,8 @@ def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | Non
             break
         chunks.append(c)
         spent += c.wall_s
+        if eng.name == "mfk_ssa" and eng.device == "gpu":
+            break  # one representative batch, avoid scaling to millions of pilot trajectories
         if c.wall_s >= 1.0 or spent + 2.2 * c.wall_s > budget:
             break
         n *= 2
@@ -548,6 +551,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
         key += "|outputs=" + json.dumps(outputs, separators=(",", ":"))
     if prefs.stopping or prefs.mfk_ssa:
         key += "|v19"  # keep IR-only and repeated-call costs out of the legacy planner
+    if prefs.mfk_ssa and prefs.mfk_device == "gpu":
+        key += "|mfk-gpu"
     if type(prefs.check_stages) is not int or prefs.check_stages not in (1, 2):
         raise ValueError("check_stages must be 1 or 2")
     if prefs.check_power is not None and not 0 < prefs.check_power < 1:
@@ -753,6 +758,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
             # A tiny CUDA pilot mostly measures context creation. For ODEs
             # start with enough threads to cover several blocks per SM.
             initial = 16384 if name == "ode_gpu" else 1024
+            if name == "mfk_ssa":
+                initial = min(prefs.n or 4096, 4096)
             try:
                 r, ch = _pilot(eng, p, prefs, ev_hint, n0=initial, budget=4 * prefs.pilot_s)
             except RuntimeError as ex:
@@ -960,7 +967,7 @@ def _exact_plans(jobs, prof, rates, prefs, n, check):
     production_s = production_j = 0.
     if prefs.mfk_ssa:
         if "mfk_ssa" not in rates:
-            raise ValueError("mfk_ssa needs an eligible CPU and model: " + str(prof["excluded"]))
+            raise ValueError(f"mfk_ssa needs an eligible {prefs.mfk_device.upper()} and model: " + str(prof["excluded"]))
         hybrid = [rates["mfk_ssa"]]
         production_s, share = _schedule(hybrid, n)
         production_j = _energy(hybrid, share, n, production_s, prefs)
@@ -1329,6 +1336,9 @@ class Session:
         """Release any resident CUDA worker and board link after the last run."""
         with self._lock:
             self._closed = True
+            hybrid = self._problem._session_cache.pop("cuda_mfk", None)
+            if hybrid is not None:
+                hybrid.close()
             devices = self._problem._session_cache.pop("v19_devices", None)
             if devices is not None:
                 devices.close()
@@ -1378,6 +1388,17 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
     if not hasattr(p, "_execution_metadata"):
         p._execution_metadata = {}
     engines = {c.name: c(allow_board) if c in (E.Board, E.BoardB, E.BoardVx) else c() for c in E.ALL}
+    if prefs.mfk_device not in ("cpu", "gpu") or (prefs.mfk_device == "gpu" and not prefs.mfk_ssa):
+        raise ValueError("mfk_device must be cpu or gpu and gpu requires mfk_ssa=True")
+    if prefs.mfk_ssa and prefs.mfk_device == "gpu":
+        from .cuda_mfk import CudaMfk
+        cache = getattr(p, "_session_cache", None)
+        if cache is None:
+            engines["mfk_ssa"] = resources.enter_context(CudaMfk())
+        else:
+            if "cuda_mfk" not in cache:
+                cache["cuda_mfk"] = CudaMfk()
+            engines["mfk_ssa"] = cache["cuda_mfk"]
     if board is not None and board.name in engines:
         engines[board.name] = board
     if force == "ir_ref" and "rate_rule" in p.features:
@@ -1633,6 +1654,10 @@ def _provenance(p: E.Problem, chunks: list, engines: dict) -> dict:
 
 
 def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
+    devices = {c.name: c.device for c in E.ALL}
+    for chunk in chunks:
+        if chunk.engine == "mfk_ssa":
+            devices[chunk.engine] = chunk.info.get("device", "cpu")
     rates = {}
     for name in {c.engine for c in chunks}:
         cs = [c for c in chunks if c.engine == name]
@@ -1689,9 +1714,9 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
                 # never replaces a rate measured on all threads
                 tps *= f_thr
                 extra["scaled_threads"] = True
-        dev = next(c for c in E.ALL if c.name == name).device
+        dev = devices[name]
         ran = {c.engine for c in chunks}
-        on_dev = [x for x in ran if next(c for c in E.ALL if c.name == x).device == dev]
+        on_dev = [x for x in ran if devices[x] == dev]
         net_j = energy.get(f"{dev}_net_J")
         if (on_dev == [name] and dev in ("cpu", "gpu") and net_j and 0 < net_j < math.inf
                 and tot_w >= MIN_POWER_WALL_S):

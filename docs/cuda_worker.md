@@ -4,8 +4,8 @@ The v19 supervisor can share one CUDA process across stopping looks,
 validation batches and repeated calls on an immutable `Session`. This
 avoids loading the model and creating the device context for every batch.
 The worker executes the double-precision IR direct method even for a
-single observation. Its scope is exact SSA. Adaptive MFK–SSA still
-computes the hybrid trajectories on the CPU.
+single observation. Its scope is exact SSA. A separate [adaptive CUDA worker](cuda_mfk.md)
+can produce MFK–SSA trajectories before the independent exact check.
 
 ## Build and verify
 

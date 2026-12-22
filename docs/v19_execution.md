@@ -2,8 +2,8 @@
 
 The supervisor now routes exact batches for [statistical stopping](stopping.md)
 and [MFK–SSA validation](mfk_hybrid.md) to CPU RSSA, double-precision CUDA
-SSA or a compatible W7 DDR board running over 10G. The CPU still computes
-the adaptive hybrid trajectories. The host makes stopping, validation
+SSA or a compatible W7 DDR board running over 10G. Hybrid production defaults to CPU. A
+[CUDA prototype](cuda_mfk.md) is available for small networks. The host makes stopping, validation
 and fallback decisions.
 
 ## Measured throughput and energy
@@ -86,14 +86,14 @@ choice. The stopping trajectory cap is enforced independently.
 - Stopping prices the full predeclared schedule. One backend executes
   the entire ensemble without pilots, padding or a change of estimator.
   See `result.profile["exact_costs"]` for estimates and candidate order.
-- Hybrid production requires CPU permission. Its exact check uses the
+- Hybrid production requires the selected CPU or GPU in `devices`. Its exact check uses the
   predeclared validation budget and looks. If fallback is needed, the
   supervisor compares adding paths on that backend with starting an
   independent full ensemble elsewhere. Switching discards the reference
   from the returned moments. Work and time are retained in the report.
   The configured fallback cost limit still applies.
 - A GPU worker keeps the model and context across calls. Use a context
-  manager to bound its lifetime. With the worker unavailable, the solver
+  manager to bound its lifetime. With the exact worker unavailable, the exact solver
   can use the one-shot double IR executable. A failed submitted batch
   propagates an error. The [W7 adapter](v19_board.md) requires a compatible
   idle image and terminal counts. It never loads another image.
