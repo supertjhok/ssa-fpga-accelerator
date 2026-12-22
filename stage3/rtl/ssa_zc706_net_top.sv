@@ -153,7 +153,7 @@ module ssa_zc706_net_top #(
         .app_rd_data,.app_rd_data_valid,.app_rd_data_end,
         .app_sr_req(1'b0),.app_ref_req(1'b0),.app_zq_req(1'b0),
         .app_sr_active(),.app_ref_ack(),.app_zq_ack());
-    ssa_mig_bridge u_bridge (.clk,.rst,.ui_clk,.ui_rst,.calibrated,.temperature,.recal_count,
+    ssa_mig_bridge #(.PIPE(DESIGN_B==7)) u_bridge (.clk,.rst,.ui_clk,.ui_rst,.calibrated,.temperature,.recal_count,
         .req(dram_req),.wr(dram_wr),.line(dram_line),.payload(dram_payload),.result(dram_result),
         .ack(dram_ack),.bad(dram_bad),.ready(dram_ready),.thermal,
         .app_addr,.app_cmd,.app_en,.app_rdy,.app_wdf_data,.app_wdf_wren,.app_wdf_rdy,
@@ -163,7 +163,7 @@ module ssa_zc706_net_top #(
 `endif
     if (DESIGN_B) begin : g_b
         if (DESIGN_B >= 3) begin : g_ddr
-            lane_b_ddr #(.IMAGE_ID(IMAGE_ID), .AUTO(DESIGN_B>=4), .HP(DESIGN_B>=5),.MIG(DESIGN_B==6)) u_b (
+            lane_b_ddr #(.IMAGE_ID(IMAGE_ID), .AUTO(DESIGN_B>=4), .HP(DESIGN_B>=5),.MIG(DESIGN_B>=6),.PIPE(DESIGN_B==7)) u_b (
                 .dram_req,.dram_wr,.dram_line,.dram_payload,.dram_ack,.dram_result,.dram_bad,.dram_ready,.thermal,.recal,
                 .hp_araddr(s_dma_araddr),.hp_arlen(s_dma_arlen),.hp_arvalid(s_dma_arvalid),
                 .hp_arready(s_dma_arready),.hp_rdata(s_dma_rdata),.hp_rvalid(s_dma_rvalid),

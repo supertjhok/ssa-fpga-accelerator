@@ -177,7 +177,11 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
+#ifdef SSA_W7_PIPE
+    if (REG[0]!=0x55bc0101u || (REG[1]&1)) fail(39,0);
+#else
     if (REG[0]!=0x55bb0101u || (REG[1]&1)) fail(39,0);
+#endif
 #else
     if (REG[0]!=0x55ba0101u || (REG[1]&1)) fail(39,0);
 #endif
@@ -361,7 +365,7 @@ static void simulate_pl(void) {
     proposals=REG[3];
     events=REG[4];
     for (u32 b=0;b<CACHE;b++) if (pin[b]<blocks) {
-        selections[pin[b]]=REG[8+b];
+        selections[pin[b]]=REG[b<4 ? 8+b : 136];
         hits+=selections[pin[b]];
     }
     if (hits+misses!=proposals || events>proposals) fail(48,proposals);

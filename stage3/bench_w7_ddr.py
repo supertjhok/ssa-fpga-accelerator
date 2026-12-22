@@ -114,20 +114,23 @@ def main():
     ap.add_argument("--slots", type=int, default=16)
     ap.add_argument("--repeats", type=int, default=4)
     releases = ap.add_mutually_exclusive_group()
+    releases.add_argument("--pipe", action="store_true", help="v16 pipelined PL DDR3")
     releases.add_argument("--mig", action="store_true", help="v15 PL DDR3")
     releases.add_argument("--hp", action="store_true", help="v14 direct DDR over HP0")
     releases.add_argument("--v12", action="store_true")
     ap.add_argument("--supervisor", action="store_true")
     residency = ap.add_mutually_exclusive_group()
-    residency.add_argument("--pin-count", type=int, choices=range(5), help="force the top N resident blocks")
-    residency.add_argument("--fixed", action="store_true", help="use all four pins even after learning")
+    residency.add_argument("--pin-count", type=int, choices=range(6), help="force the top N resident blocks")
+    residency.add_argument("--fixed", action="store_true", help="use every available bank even after learning")
     ap.add_argument("--output", required=True, type=Path)
     args = ap.parse_args()
     if args.repeats<1 or not 2<=args.slots<=16:
         ap.error("expected repeats >= 1 and 2..16 slots")
+    if args.pin_count==5 and not args.pipe:
+        ap.error("five resident blocks require --pipe")
     if args.pin_count is not None:
         args.fixed = True
-    variant = (images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
+    variant = (images.W7_DDR_PIPE if args.pipe else images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
                images.W7_DDR_PL if args.v12 else images.W7_DDR_AUTO)
     link = net.Link()
     try:

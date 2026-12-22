@@ -2,7 +2,7 @@
 // setup writes or one 16-byte descriptor. Both are naturally aligned
 // and cannot straddle a 4 KiB AXI boundary. No PS writes during ownership.
 `default_nettype none
-module lane_b_ddr_hp #(parameter bit MIG=0) (
+module lane_b_ddr_hp #(parameter bit MIG=0,PIPE=0) (
     output wire copy,
     output logic [14:0] destination,
     output logic [255:0] buffer_data,
@@ -25,7 +25,7 @@ module lane_b_ddr_hp #(parameter bit MIG=0) (
     output wire loading,
     output logic error,
     input wire request,
-    input wire [14:0] rx,
+    input wire [15:0] rx,
     output wire replay,
     output logic [127:0] descriptor,
     output logic [31:0] reads
@@ -62,20 +62,20 @@ module lane_b_ddr_hp #(parameter bit MIG=0) (
             transfer <= 0;
         end else case (phase)
             IDLE: if (request) begin
-                araddr <= base+{13'd0,rx,4'd0};
+                araddr <= base+{12'd0,rx,4'd0};
                 setup <= 0;
                 phase <= ADDRESS;
             end else if (wr) case (addr)
                 128: base <= value;
                 129: commands <= value;
                 // v15 streams aligned 32-byte descriptor or CSR payloads.
-                // Bit 16 selects edges at line 16384.
+                // Bit 16 selects the edge region after the descriptor table.
                 131: if (MIG) commands <= value;
                 132: if (MIG && !error) begin
                     if (|commands[4:0] || !value[15:0] ||
-                        value[15:0]>(value[16] ? 8192 : 16384)) error <= 1;
+                        value[15:0]>(value[16] ? (PIPE ? 10240 : 8192) : (PIPE ? 20480 : 16384))) error <= 1;
                     else begin
-                        destination <= {value[16],14'd0};
+                        destination <= value[16] ? (PIPE ? 20480 : 16384) : 0;
                         transfer <= 1;
                         setup <= 1;
                         araddr <= commands;
@@ -140,7 +140,7 @@ endmodule
 // After drain, walk up to 64 group sums then up to 64 exact masses via
 // the repair RAM's idle read port. Signed deltas are applied modulo 2^64
 // under the repair engine's checked global sum. No stale DDR tree copies.
-module lane_b_ddr_cold (
+module lane_b_ddr_cold #(parameter bit PIPE=0) (
     input wire clk,rst,init,load,
     input wire [11:0] addr,
     input wire [31:0] value,
@@ -153,8 +153,8 @@ module lane_b_ddr_cold (
     input wire [70:0] entry,
     input wire launch,
     output logic request,
-    output logic [14:0] rx,
-    output logic [14:0] lookup,
+    output logic [15:0] rx,
+    output logic [15:0] lookup,
     input wire [63:0] mass,
     output logic [63:0] selected,
     output logic fault,
@@ -163,14 +163,14 @@ module lane_b_ddr_cold (
 );
     typedef enum logic [2:0] {IDLE,PICK,BEGIN_GROUP,GROUPS,LEAVES} phase_t;
     phase_t phase;
-    logic [14:0] first [128];
+    logic [15:0] first [128];
     logic [31:0] counts [128];
     logic [6:0] page;
     logic [5:0] group_idx;
     assign histogram = counts[hist_addr];
     wire map = load && addr==30;
     always_ff @(posedge clk) begin
-        if (map) first[value[22:16]] <= value[14:0];
+        if (map) first[value[22:16]] <= PIPE ? value[15:0] : {1'b0,value[14:0]};
         if (map || phase==BEGIN_GROUP)
             counts[map ? value[22:16] : page] <= map ? 0 : counts[page]+1;
     end
@@ -193,7 +193,7 @@ module lane_b_ddr_cold (
     // Align valid and index with two cycles of group RAM or four of mass RAM.
     logic [1:0] gv;
     logic [3:0] mv;
-    logic [14:0] row,start;
+    logic [15:0] row,start;
     logic [5:0] index;
     logic [63:0] residual,weight;
     logic valid;
@@ -222,6 +222,9 @@ module lane_b_ddr_cold (
                 phase <= BEGIN_GROUP;
             end
             BEGIN_GROUP: begin
+                // A new search may start while the previous leaf pipeline
+                // is draining. Ignore its final weight at the group boundary.
+                valid <= 0;
                 row <= first[page];
                 phase <= GROUPS;
             end

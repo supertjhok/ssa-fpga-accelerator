@@ -41,7 +41,8 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   to change the default sibling directory `SSA_ZC706_images`.
 - `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
-  compares predicted repair traffic and chooses up to four blocks for residency.
+  compares predicted repair traffic and chooses up to five blocks for v16.
+  The earlier proposal engines can accept up to four.
   `order` lists original zero-based reaction indices in packed order, `sizes`
   gives the length of each block, and `pins` lists resident block indices.
   `ticket` identifies the staged payload. Check `pilot` for an MFK estimate or
@@ -65,7 +66,9 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   includes the rejected sample, discarded wall time and reset details.
   Use `ddr.temperature(link)`
   for a live sample or `ddr.temperature(link, recalibrate=True)` to
-  recalibrate an idle v15 server. Its next job repopulates PL memory.
+  recalibrate an idle v15 or v16 server. Its next job repopulates PL memory.
+  On [v16](w7_ddr_pipe.md), `peak_reads` gives the largest number of
+  outstanding reads between the lane and memory bridge in each group.
   See [hardware measurements](w7_design_b.md#ddr-proposal-measurements).
 
 ## Models

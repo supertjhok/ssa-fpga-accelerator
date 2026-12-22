@@ -20,6 +20,10 @@ HEADER = 20
 PL_HZ = 200e6
 
 
+def ddr_limit(variant):
+    return 40960 if variant == images.W7_DDR_PIPE else 32768
+
+
 def release(width, private=False, variant=None):
     if variant is not None:
         if private or not ((width == 5 and variant == images.W7_AUTO) or
@@ -44,7 +48,7 @@ def image(width=1, private=False, variant=None):
 def serving(link, width=1, private=False, variant=None):
     name = release(width, private, variant)
     info = link.info()
-    geometry = (32768, 2048) if name in DDR_IMAGES else (4096, 512)
+    geometry = (ddr_limit(name), 2048) if name in DDR_IMAGES else (4096, 512)
     return (info["image_id"] == images.RELEASES[name] and info["lanes"] == width
             and (info["M"], info["N"]) == geometry and net.serving(link)
             and link.words(net.A_VERSION, 1) == [images.W7_SERVERS[name]])

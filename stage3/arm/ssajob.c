@@ -65,7 +65,9 @@
 #define OUT_ADDR    0x08000000u
 #define JOB_MAGIC   0x4A4F4231u          /* "JOB1" */
 #define BOOT_MAGIC  0x55A0B007u
-#if defined(SSA_W7_MIG)
+#if defined(SSA_W7_PIPE)
+#define VERSION     16u
+#elif defined(SSA_W7_MIG)
 #define VERSION     15u
 #elif defined(SSA_W7_DDR_HP)
 #define VERSION     14u

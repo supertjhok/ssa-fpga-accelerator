@@ -70,12 +70,14 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_mig.md) | 32,768 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and four resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_pipe.md) | 40,960 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
 pilot estimates activity and helps choose blocks. The FPGA generates proposals and random
-draws, selects reactions and tests acceptance. The [v15 image](docs/w7_ddr_mig.md)
+draws, selects reactions and tests acceptance. [Version 16](docs/w7_ddr_pipe.md)
+overlaps PL DRAM reads with reaction searches and prefetches dependency lines
+during population scans. The [v15 image](docs/w7_ddr_mig.md)
 reads cold descriptors and dependency lists from the PL DDR3 SODIMM. It
 monitors die temperature and restores the model from PS DDR after recalibration.
 The [v14 image](docs/w7_ddr_hp.md) fetches cold descriptors through HP0.
@@ -106,6 +108,14 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [BCR](docs/w7_ddr_auto.md#zc706-measurements) | Autonomous repair, four reused blocks, v13 | 19.107 M/s |
 | [BCR](docs/w7_ddr_hp.md#four-block-follow-up) | Direct HP0 reads, four reused blocks, v14 | **20.839 M/s** |
 | [BCR](docs/w7_ddr_mig.md#zc706-results-over-10g) | PL DDR3, four reused blocks, v15 | 20.677 M/s |
+| [BCR](docs/w7_ddr_pipe.md#zc706-results-over-10g) | Pipelined PL DDR3, four reused blocks, v16 | 20.770 M/s |
+
+In the [matched v15 and v16 tests](docs/w7_ddr_pipe.md#zc706-results-over-10g),
+repeated BCR file-to-JSON time fell from **602 to 285 ms**. The optimized
+Python path alone reached 289 ms on v15. With zero resident blocks,
+pipelined reads raised staged throughput from 2.392 to 5.302 M/s and
+file-to-JSON time fell from 2.250 to 0.905 s. The v16 image fits 40,960
+reactions and five resident blocks.
 
 The [matched v14 and v15 tests](docs/w7_ddr_mig.md#zc706-results-over-10g)
 show where PL DDR3 helps. With all 5.47 million descriptors fetched from

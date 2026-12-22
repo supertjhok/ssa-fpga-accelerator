@@ -27,11 +27,17 @@ module tb_lane_b_ddr;
 `else
     localparam bit MIG=0;
 `endif
+`ifdef DDR_PIPE
+    localparam bit PIPE=1;
+`else
+    localparam bit PIPE=0;
+`endif
+    localparam int LAST = PIPE ? 20479 : 16383;
     wire dram_req,dram_wr,dram_ack,dram_bad,dram_ready,recal;
     wire [14:0] dram_line;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
@@ -40,8 +46,9 @@ module tb_lane_b_ddr;
     int ncommands=0;
     bit collect=HP;
     int inject=0,flip=0,rejected=0;
-    logic [255:0] edges=0;
-    logic [511:0] memory [24576];
+    logic [255:0] edges=0,prior_edges=0;
+    int high_water=0;
+    logic [511:0] memory [30720];
     bit ui_clk;
     always #2.7 ui_clk = !ui_clk;
     if (MIG) begin : sodimm
@@ -52,29 +59,55 @@ module tb_lane_b_ddr;
         bit app_rdy,app_wdf_rdy,app_rd_data_valid;
         logic [511:0] app_rd_data,pending;
         integer cycle=0;
-        ssa_mig_bridge bridge (.clk,.rst,.ui_clk,.ui_rst(rst),.calibrated(!rst),.temperature(12'd2600),
+        ssa_mig_bridge #(.PIPE(PIPE)) bridge (.clk,.rst,.ui_clk,.ui_rst(rst),.calibrated(!rst),.temperature(12'd2600),
             .recal_count(8'd3),.req(dram_req),.wr(dram_wr),.line(dram_line),.payload(dram_payload),
             .result(dram_result),.ack(dram_ack),.bad(dram_bad),.ready(dram_ready),.thermal,
             .app_addr,.app_cmd,.app_en,.app_rdy,.app_wdf_data,.app_wdf_wren,.app_wdf_rdy,
             .app_rd_data,.app_rd_data_valid,.app_rd_data_end(1'b1));
+        // Long variable issue stalls, with enough return latency for
+        // multiple cold descriptors to remain in flight simultaneously.
+        localparam int LAT = PIPE ? 12 : 1;
+        integer burst_pairs=0;
+        bit previous_read;
+        always @(posedge ui_clk) begin
+            previous_read <= app_rd_data_valid;
+            if (app_rd_data_valid && previous_read) burst_pairs++;
+        end
+        bit [LAT-1:0] returning;
+        logic [511:0] responses [LAT];
+        always @(posedge clk) if (PIPE && !rst && dut.outstanding>high_water)
+            high_water <= dut.outstanding;
         always @(posedge ui_clk) begin
             cycle <= cycle+1;
-            app_rdy <= cycle%4==1;
+            // Model refresh stalls and consecutive returns from queued
+            // descriptors, including slots that share a counts bank.
+            app_rdy <= PIPE ? cycle%1024<16 : cycle%4==1;
             app_wdf_rdy <= cycle%3==2;
-            app_rd_data_valid <= 0;
+            app_rd_data_valid <= returning[LAT-1];
+            app_rd_data <= responses[cycle%LAT];
+            returning <= returning<<1;
             if (app_wdf_wren && app_wdf_rdy) pending <= app_wdf_data;
             if (app_en && app_rdy) begin
                 if (app_cmd==0) memory[app_addr>>3] <= pending;
                 else begin
-                    app_rd_data_valid <= 1;
-                    app_rd_data <= memory[app_addr>>3];
-                    if (app_addr[17]==0) begin
-                        if (app_addr>>3 != 16383) $fatal(1,"wrong PL descriptor address");
+                    returning[0] <= 1;
+                    responses[cycle%LAT] <= memory[app_addr>>3];
+                    if ((app_addr>>3)<=LAST) begin
+                        if (app_addr>>3 != LAST) $fatal(1,"wrong PL descriptor address");
                         cold++;
                     end
                 end
             end
         end
+    end
+    if (PIPE) begin : check_retirement
+        bit [2:0] recent;
+        always @(posedge clk) begin
+            if (dram_ack && !dut.loading && |recent)
+                $fatal(1,"back-to-back retirement violates population bank reuse");
+            recent <= {recent[1:0],dram_ack && !dut.loading};
+        end
+        final if (!sodimm.burst_pairs) $fatal(1,"no consecutive MIG read replies");
     end
     task automatic put_line(input logic [14:0] a,input logic [255:0] v);
         memory[a]={~{v[248:0],v[255:249]} ^ {241'd0,a},v};
@@ -138,8 +171,11 @@ module tb_lane_b_ddr;
             line_no++;
             if (op==5) flip=addr;
             else if (op==0 && MIG && addr==23) begin
-                if (expected[16:4]!=8191) $fatal(1,"expected final CSR line");
-                edges[expected[3:0]*16 +: 16]={1'b0,expected[31:17]};
+                if (PIPE) begin
+                    if (expected[4]) edges[expected[3:0]*16 +: 16]=expected[31:16];
+                    else prior_edges[expected[3:0]*16 +: 16]=expected[31:16];
+                end else if (expected[16:4]!=8191) $fatal(1,"expected final CSR line");
+                else edges[expected[3:0]*16 +: 16]={1'b0,expected[31:17]};
             end else if (op==0 && collect && addr!=13) commands[ncommands++]={addr,expected};
             else if (op==4) begin
                 while (ncommands%16) commands[ncommands++]=0;
@@ -154,8 +190,9 @@ module tb_lane_b_ddr;
                     if (memory[0][255:0]!=={commands[3],commands[2],commands[1],commands[0]})
                         $fatal(1,"PL DDR write");
                     if (!dram_ready || thermal!=={8'd3,12'd2600,12'd2600}) $fatal(1,"XADC");
-                    put_line(16383,{payload[3],payload[2],payload[1],payload[0],128'd0});
-                    put_line(24575,edges);
+                    put_line(LAST,{payload[3],payload[2],payload[1],payload[0],128'd0});
+                    put_line(PIPE ? 30719 : 24575,edges);
+                    if (PIPE) put_line(30718,prior_edges);
                     if (flip) memory[flip][25]=!memory[flip][25];
                 end
                 ncommands=0;
@@ -217,10 +254,11 @@ module tb_lane_b_ddr;
                 if (!status[2]) $fatal(1,"failed to reject HP read error %d",inject);
             end
         end
+        if (PIPE && (high_water!=4)) $fatal(1,"outstanding %d",high_water);
         if (MIG && rejected!=2) $fatal(1,"incomplete corruption checks");
         if (AUTO && !HP && !refreshes) $fatal(1,"no cold refreshes");
         if (!cold) $fatal(1,"no cold cases");
-        $display("PASS DDR proposal transactions %d cold replays %d refreshes %d rejected %d",line_no,cold,refreshes,rejected);
+        $display("PASS DDR proposal transactions %d cold replays %d refreshes %d rejected %d peak %d",line_no,cold,refreshes,rejected,high_water);
         $finish;
     end
 endmodule

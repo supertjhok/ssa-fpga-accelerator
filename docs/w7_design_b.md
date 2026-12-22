@@ -866,7 +866,8 @@ verified v10 archive, followed by v9 shared, v9 private, four lanes
 and finally the v7 single lane. A candidate array in a build directory
 alone cannot change supervisor dispatch. A warm array pilot uses the
 requested width up to the image's capacity. Larger models require the
-verified [v15 DDR bundle](w7_ddr_mig.md) with v14, v13, v12 and v11 fallbacks. The supervisor prices the MFK pilot and upload
+verified [v16 DDR bundle](w7_ddr_pipe.md) with v15 through v11 fallbacks
+within their smaller geometry. The supervisor prices the MFK pilot and upload
 once and skips the on-board timing pilot for that path.
 The supervisor ignores rates from other W7 image IDs and widths.
 Each `board_b` chunk reports its active lane counts and pauses under

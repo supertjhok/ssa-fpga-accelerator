@@ -23,6 +23,10 @@ def test_jacobian_matches_full():
     mfk = MFK(m)
     mu = np.array([6.7, 2.4, .3, 0.])
     np.testing.assert_allclose(mfk.jac_diag(mu), mfk.jac(mu).diagonal())
+    activity = mfk.prop(mu, np.ones(4))
+    diagonal = mfk.noise(activity, True)
+    assert mfk.oi is None
+    np.testing.assert_allclose(diagonal, mfk.noise(activity, False).diagonal())
     assert np.isfinite(mfk.rhs("diag")(0, np.r_[mu, np.ones(4)])).all()
 
 

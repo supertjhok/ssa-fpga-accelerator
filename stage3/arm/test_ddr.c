@@ -43,7 +43,11 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
+#ifdef SSA_W7_PIPE
+    REG[0]=0x55bc0101u;
+#else
     REG[0]=0x55bb0101u;
+#endif
     REG[134]=1;
     REG[133]=(2600<<12)|2600;
     unsigned runs=0;

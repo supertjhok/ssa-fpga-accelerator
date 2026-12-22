@@ -62,7 +62,10 @@ def check_server(link, *_, variant=images.W7_DDR):
         rejected.append((bad_tag, 43))
     if accelerated:
         cmd = p.command(29, 5)
-        rejected.extend([([*cmd[:-1], pin], 45) for pin in (0x8080, 0xff, 1)])
+        words = (p.pin_limit+3)//4
+        rejected.extend([([*cmd[:-words], pin, *([0]*(words-1))], 45) for pin in (0x8080, 0xff, 1)])
+        if words==2:
+            rejected.extend([([*cmd[:-2], 128, pin], 45) for pin in (128, 256)])
     for words, code in rejected:
         r = net.run_job(link, words, cb=24, batches=1, timeout=3)
         if r.status != net.ST_ERROR or r.err[0] != code or r.out:
@@ -71,9 +74,8 @@ def check_server(link, *_, variant=images.W7_DDR):
     return checks
 
 
-def check_recalibration(link):
+def check_recalibration(link, variant=images.W7_DDR_MIG):
     """Reset only MIG and prove the next job restores PL data from the same PS ticket."""
-    variant = images.W7_DDR_MIG
     p = ddr.compile_model(Model.load(resolve("multisite2")), 1., 64, variant)
     ddr.upload(link, p)
     ref = p.lane.run(8, 73, deferred=True)
@@ -98,21 +100,28 @@ def check_capacity(link, variant=images.W7_DDR):
     lhs = {0: 1, 1: 1, 2046: 1, 2047: 1}
     off = Reaction(lhs, lhs, 0., 0., "0")
     last = Reaction(lhs, {}, .5, .5, ".5")
-    network = Network("limit", list(map(str, range(2048))), [4]*2048, [off]*32767+[last], {})
-    program = ddr.compile_model(SimpleNamespace(network=network), .25, 256, variant)
-    if program.sizes != [256]*128 or program.order[-1] != 32767:
+    limit = w7.ddr_limit(variant)
+    size = limit//128
+    network = Network("limit", list(map(str, range(2048))), [4]*2048, [off]*(limit-1)+[last], {})
+    program = ddr.compile_model(SimpleNamespace(network=network), .25, size, variant)
+    if program.sizes != [size]*128 or program.order[-1] != limit-1:
         raise RuntimeError("capacity test requires 128 full blocks in input order")
     upload = ddr.upload(link, program)
     ref = program.lane.run(16, 73, deferred=True)
     rows = []
     modes = [ddr.SOFTWARE, [0], [0, 1, 2, 127]] if variant in w7.PROPOSAL_IMAGES else [ddr.SOFTWARE, 0, 127]
+    if variant == images.W7_DDR_PIPE:
+        modes.append([0, 1, 2, 3, 127])
     for mode in modes:
         row, final = ddr.run(link, program, 73, 16, mode)
         validate(row, final, ref, program.sizes)
-        if row["updates"] < 131072 or not row["events"] or row["selections"][127] != row["candidates"]:
+        if row["updates"] < limit*4 or not row["events"] or row["selections"][127] != row["candidates"]:
             raise RuntimeError("capacity test did not traverse every dependency row")
         rows.append(row)
-    print("PASS 128 blocks, 32768 channels, 2048 species, 16 slots and 131072 edges")
+    if variant == images.W7_DDR_PIPE:
+        if rows[1]["written_lines"]!=30720 or rows[1]["peak_reads"]<2 or rows[-1]["misses"]:
+            raise RuntimeError("v16 maximum table, prefetch or fifth bank was not exercised")
+    print(f"PASS 128 blocks, {limit} channels, 2048 species, 16 slots and {limit*4} edges")
     return dict(upload=upload, runs=rows)
 
 
@@ -175,6 +184,7 @@ def main():
     ap.add_argument("--archive", action="store_true")
     ap.add_argument("--check-capacity", action="store_true")
     group = ap.add_mutually_exclusive_group()
+    group.add_argument("--pipe", action="store_true", help="v16 pipelined PL DDR3")
     group.add_argument("--mig", action="store_true", help="v15 PL DDR3")
     group.add_argument("--hp", action="store_true", help="v14 direct DDR over HP0")
     group.add_argument("--auto", action="store_true", help="v13 autonomous DDR repair")
@@ -183,7 +193,7 @@ def main():
     args = ap.parse_args()
     if not 1 <= args.slots <= 16 or args.repeats<1 or (args.archive and not args.load):
         ap.error("expected 1..16 slots, positive repeats and --load with --archive")
-    name = (images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
+    name = (images.W7_DDR_PIPE if args.pipe else images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
             images.W7_DDR_AUTO if args.auto else images.W7_DDR_PL if args.proposals else images.W7_DDR)
     results = dict(transport="10G UDP", image_id=f"{images.RELEASES[name]:08X}",
                    server=images.W7_SERVERS[name], pl_hz=w7.PL_HZ)
@@ -192,8 +202,8 @@ def main():
         results["bringup_s"] = time.perf_counter()-before if args.load else 0.
         check_start = time.perf_counter()
         results["server_checks"] = check_server(*a, variant=name)
-        if args.mig and args.check_capacity:
-            results["calibration_checks"] = check_recalibration(link)
+        if name in images.MIG_IMAGES and args.check_capacity:
+            results["calibration_checks"] = check_recalibration(link, name)
         if args.check_capacity:
             results["capacity_checks"] = check_capacity(link, name)
         results["startup_checks_s"] = time.perf_counter()-check_start

@@ -1,6 +1,7 @@
 """Content-addressed, non-executable DDR program cache and residency feedback."""
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -62,6 +63,7 @@ def lookup(cache_key, variant):
 
 def _read(cache_key, variant):
     from .ddr import Program
+    from .w7 import ddr_limit
     path = directory() / (cache_key+".bin")
     if path.stat().st_size > 8*1024*1024:
         raise ValueError("oversized DDR cache entry")
@@ -73,7 +75,7 @@ def _read(cache_key, variant):
     meta = json.loads(body[4:4+size].tobytes())
     payload = body[4+size:]
     n,m,b = struct.unpack_from("<III", payload)
-    if (meta["key"] != cache_key or not 0 < n <= 2048 or not 0 < m <= 32768 or not 0 < b <= 128
+    if (meta["key"] != cache_key or not 0 < n <= 2048 or not 0 < m <= ddr_limit(variant) or not 0 < b <= 128
             or len(payload) != 4*(3+b+3072+n+9*m) or sorted(meta["order"]) != list(range(m))):
         raise ValueError("invalid cached geometry")
     words = list(struct.unpack(f"<{len(payload)//4}I", payload))
@@ -82,17 +84,26 @@ def _read(cache_key, variant):
         raise ValueError("invalid cached block layout")
     start = 3+b+3072
     initial = words[start:start+n]
+    channels = list(_channels(payload[4*(start+n):].tobytes()))
+    lane = LaneB(channels, initial, meta["frac"], meta["ft"], meta["end"], LaneConfig())
+    return Program(lane, meta["plan"], meta["order"], sizes, words, zlib.crc32(payload), variant,
+                   cache_key=cache_key, cache_status="hit")
+
+
+@lru_cache(maxsize=2)
+def _channels(encoded):
+    # Channel is frozen and its fields are immutable. Share the records,
+    # giving each caller its own editable list. Validate the file on every hit.
+    words = struct.unpack(f"<{len(encoded)//4}I", encoded)
     channels = []
     # Signed byte shift, unsigned multiplicity offsets and signed count changes.
-    for i in range(start+n, len(words), 9):
+    for i in range(0, len(words), 9):
         rate = words[i]
         factors = tuple((v & 65535, v>>16) for v in words[i+1:i+5] if v!=0xffffffff)
         changes = tuple((v & 65535, (v>>16)-(65536 if v>>31 else 0))
                         for v in words[i+5:i+9] if v!=0xffffffff)
         channels.append(Channel(rate & 0xffffff, (rate>>24)-(256 if rate>>31 else 0), factors, changes))
-    lane = LaneB(channels, initial, meta["frac"], meta["ft"], meta["end"], LaneConfig())
-    return Program(lane, meta["plan"], meta["order"], sizes, words, zlib.crc32(payload), variant,
-                   cache_key=cache_key, cache_status="hit")
+    return tuple(channels)
 
 
 def feedback_path(program, slots):
@@ -108,7 +119,7 @@ def observed(program, slots):
                     and isinstance(counts, list) and len(counts)==len(program.sizes)
                     and all(type(x) is int and 0<=x<2**32 for x in counts)
                     and type(data["cold_refreshes"]) is int and data["cold_refreshes"]>=0
-                    and isinstance(pins, list) and 0<len(pins)<=4
+                    and isinstance(pins, list) and 0<len(pins)<=program.pin_limit
                     and all(type(b) is int and 0<=b<len(counts) for b in pins)
                     and len(set(pins))==len(pins)):
                 return data
@@ -149,10 +160,12 @@ def residency(program, slots):
     savings = [2.1*x - (1500 + 0.8*size) for x,size in zip(predicted, program.sizes)]
     ranked = sorted(range(len(savings)), key=lambda i: (savings[i], weights[i]), reverse=True)
     if source == "mfk" and sum(predicted)*2.1 > 100*sum(1500+0.8*program.sizes[i] for i in program.pins):
-        pins = program.pins
+        # Keep the proven four-block policy. Fill the extra v16 bank
+        # only when its predicted traffic covers the setup cost.
+        pins = [b for i,b in enumerate(program.pins) if i<4 or savings[b]>0]
         source = "mfk-conservative"
     else:
-        pins = [i for i in ranked[:4] if savings[i]>0] or [program.hot]
+        pins = [i for i in ranked[:program.pin_limit] if savings[i]>0] or [program.hot]
     change_cost = 0.
     if previous is not None and not previous["cold_refreshes"]:
         # v13 can skip rebuilding PS tables only if the assignment is

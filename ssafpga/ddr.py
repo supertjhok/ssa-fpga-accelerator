@@ -56,10 +56,15 @@ class Program:
         return self.plan["residency"]["block"]
 
     @property
+    def pin_limit(self):
+        if self.variant == images.W7_DDR_PIPE:
+            return 5
+        return 4 if self.variant in w7.PROPOSAL_IMAGES else 1
+
+    @property
     def pins(self):
         weights = self.plan["residency"]["weights"]
-        count = 4 if self.variant in w7.PROPOSAL_IMAGES else 1
-        return sorted(range(len(weights)), key=weights.__getitem__, reverse=True)[:count]
+        return sorted(range(len(weights)), key=weights.__getitem__, reverse=True)[:self.pin_limit]
 
     @cached_property
     def identity(self):
@@ -80,10 +85,12 @@ class Program:
                 if mode is None and self.variant in images.AUTO_DDR_IMAGES:
                     mode = self.residency(slots)["pins"]
                 pins = self.pins if mode is None else mode
-                if (not isinstance(pins, (list, tuple)) or len(pins) > 4 or len(set(pins)) != len(pins)
+                if (not isinstance(pins, (list, tuple)) or len(pins) > self.pin_limit or len(set(pins)) != len(pins)
                         or any(not 0 <= b < len(self.sizes) for b in pins)):
-                    raise ValueError("expected up to four distinct resident blocks")
-                extra = [sum((128+b) << (8*i) for i,b in enumerate(pins))]
+                    raise ValueError(f"expected up to {self.pin_limit} distinct resident blocks")
+                extra = [0]*((self.pin_limit+3)//4)
+                for i, b in enumerate(pins):
+                    extra[i//4] |= (128+b) << (8*(i%4))
                 mode = PROPOSALS
         elif mode is None:
             mode = self.hot
@@ -121,8 +128,8 @@ def _compile(model, horizon, capacity, variant, lane):
     from study.w7_partition import plan
     lane = lane or LaneB.compile(model.network, horizon)
     n, m = len(lane.initial), len(lane.channels)
-    if n > 2048 or m > 32768:
-        raise ValueError("DDR image supports 2048 species and 32768 reactions")
+    if n > 2048 or m > w7.ddr_limit(variant):
+        raise ValueError(f"DDR image supports 2048 species and {w7.ddr_limit(variant)} reactions")
     report, layouts = plan(model, horizon, capacity)
     layout = layouts[report["chosen"]]
     if report["blocks"] > 128:
@@ -172,9 +179,14 @@ def _temperature(word):
                 drift_c=(code-cal)*step, recal_count=word >> 24)
 
 
-def temperature(link, *, recalibrate=False):
-    """Read v15 MIG telemetry or request an idle reset and invalidate the PL copy."""
-    require_idle(link, images.W7_DDR_MIG)
+def temperature(link, *, recalibrate=False, variant=None):
+    """Read v15/v16 MIG telemetry or request an idle reset and invalidate the PL copy."""
+    if variant is None:
+        variant = (images.W7_DDR_PIPE if link.info()["image_id"] == images.RELEASES[images.W7_DDR_PIPE]
+                   else images.W7_DDR_MIG)
+    if variant not in images.MIG_IMAGES:
+        raise ValueError("expected a PL DRAM image")
+    require_idle(link, variant)
     reply = submit(link, [THERMAL, int(recalibrate), 0, 0])
     if len(reply.out)!=2:
         raise net.NetError("invalid MIG temperature reply")
@@ -202,8 +214,9 @@ def decode(program, command, out):
     n, count = len(program.lane.initial), len(program.sizes)
     pins = [mode] if mode < count else []
     if mode == PROPOSALS:
-        pins = [v-128 for v in command[-1].to_bytes(4, "little") if v]
-    header = {images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16}.get(program.variant, HEADER)
+        words = (program.pin_limit+3)//4
+        pins = [v-128 for word in command[-words:] for v in word.to_bytes(4, "little") if v]
+    header = {images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16}.get(program.variant, HEADER)
     if (len(out) != header+count+n*slots or out[7] != mode or out[10:12] != [n, count]
             or sum(out[header:header+count]) != out[0] or out[4]+out[5] != out[0]
             or out[4] != sum(out[header+b] for b in pins)):
@@ -221,15 +234,19 @@ def decode(program, command, out):
                 raise net.NetError("invalid HP0 setup counters")
             row.update(cold_refreshes=0, descriptor_reads=out[14], setup_bytes=out[16],
                        reused_list=bool(out[17]))
-    if program.variant == images.W7_DDR_MIG:
+    if program.variant in images.MIG_IMAGES:
         before, after = map(_temperature, out[18:20])
         recalibrated = before["recal_count"] != after["recal_count"]
         if mode == PROPOSALS:
             if (abs(after["drift_c"]) > 3 or (abs(before["drift_c"]) > 3 and not recalibrated)
                     or (recalibrated and row["warm_tables"])):
                 raise net.NetError("invalid PL DDR calibration or restore state")
-            if row["warm_tables"] != (out[21] == 0) or out[21] > 24576 or out[20] > row["updates"]:
+            if row["warm_tables"] != (out[21] == 0) or out[21] > 3*w7.ddr_limit(program.variant)//4 or out[20] > row["updates"]:
                 raise net.NetError("invalid PL DDR traffic counters")
+        if program.variant == images.W7_DDR_PIPE:
+            if out[22]>4 or bool(out[22])!=bool(out[14] or out[20]):
+                raise net.NetError("invalid outstanding PL DDR read count")
+            row.update(peak_reads=out[22])
         row.update(memory="PL DDR3", thermal_before=before, thermal_after=after,
                    recalibrated=recalibrated, edge_reads=out[20], written_lines=out[21])
     return row, out[header+count:]
@@ -243,12 +260,12 @@ def run(link, program, seed, slots, mode=None, first=0):
     try:
         r = submit(link, cmd)
     except ThermalDrift as exc:
-        if program.variant != images.W7_DDR_MIG or cmd[3] != PROPOSALS:
+        if program.variant not in images.MIG_IMAGES or cmd[3] != PROPOSALS:
             raise
         # Only a confirmed discard permits replay. Keep the original ticket,
         # seeds, stream offset and pin list. A second failure propagates.
         recovery = dict(rejected_sample=exc.sample, discarded_s=exc.wall_s,
-                        reset=temperature(link, recalibrate=True))
+                        reset=temperature(link, recalibrate=True, variant=program.variant))
         require_idle(link, program.variant)
         r = submit(link, cmd)
     row, final = decode(program, cmd, r.out)

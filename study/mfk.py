@@ -60,17 +60,10 @@ class MFK:
             for s, d in r.net().items():
                 rows.append(s); cols.append(j); vals.append(d)
         self.S = sparse.csr_matrix((vals, (rows, cols)), shape=(N, M))      # stoichiometry nu
-        # nu nu^T weighted by E[a]: precompute the outer-product pattern per reaction
-        Sc = self.S.tocsc()
-        self.outer = []                                                      # (j, i, k, nu_i nu_k)
-        oi, ok, oj, ov = [], [], [], []
-        for j in range(M):
-            idx = Sc.indices[Sc.indptr[j]:Sc.indptr[j + 1]]
-            dv = Sc.data[Sc.indptr[j]:Sc.indptr[j + 1]]
-            for a, da in zip(idx, dv):
-                for b, db in zip(idx, dv):
-                    oi.append(a); ok.append(b); oj.append(j); ov.append(da * db)
-        self.oi, self.ok, self.oj, self.ov = (np.asarray(v, dtype=int) for v in (oi, ok, oj, ov))
+        # Diag(S diag(E[a]) S.T) needs only squared stoichiometric
+        # coefficients. Build the full outer-product pattern on demand.
+        self.squared = self.S.astype(float).power(2)
+        self.oi = None
         self.m1 = self.kind == 1
         self.m2 = self.kind == 2
         self.m3 = self.kind == 3
@@ -84,22 +77,35 @@ class MFK:
                 i = species[j]
                 weight = self.c[j] * np.asarray(self.S[i, j]).ravel()
                 self.diag_terms.append((i, weight, None if other is None else other[j], offset))
+        self.j1, self.j2, self.j3 = (np.flatnonzero(m) for m in (self.m1, self.m2, self.m3))
         self.nfev = 0
+
+    def _outer_pattern(self):
+        # nu nu^T weighted by E[a]: precompute the outer-product pattern per reaction
+        Sc = self.S.tocsc()
+        oi, ok, oj, ov = [], [], [], []
+        for j in range(self.M):
+            idx = Sc.indices[Sc.indptr[j]:Sc.indptr[j + 1]]
+            dv = Sc.data[Sc.indptr[j]:Sc.indptr[j + 1]]
+            for a, da in zip(idx, dv):
+                for b, db in zip(idx, dv):
+                    oi.append(a); ok.append(b); oj.append(j); ov.append(da * db)
+        self.oi, self.ok, self.oj, self.ov = (np.asarray(v, dtype=int) for v in (oi, ok, oj, ov))
 
     def prop(self, mu, C):
         """E[a_j] (C=None: a_j(mu)) and the gradient pieces."""
         a = self.c.copy()
         x = mu
-        a[self.m1] *= x[self.ra[self.m1]]
-        a[self.m2] *= x[self.ra[self.m2]] * x[self.rb[self.m2]]
-        xa3 = x[self.ra[self.m3]]
-        a[self.m3] *= xa3 * (xa3 - 1) / 2
+        a[self.j1] *= x[self.ra[self.j1]]
+        a[self.j2] *= x[self.ra[self.j2]] * x[self.rb[self.j2]]
+        xa3 = x[self.ra[self.j3]]
+        a[self.j3] *= xa3 * (xa3 - 1) / 2
         if C is not None:
             if C.ndim == 2:
-                a[self.m2] += self.c[self.m2] * C[self.ra[self.m2], self.rb[self.m2]]
-                a[self.m3] += self.c[self.m3] * C[self.ra[self.m3], self.ra[self.m3]] / 2
+                a[self.j2] += self.c[self.j2] * C[self.ra[self.j2], self.rb[self.j2]]
+                a[self.j3] += self.c[self.j3] * C[self.ra[self.j3], self.ra[self.j3]] / 2
             else:   # diag mode: only variances known; covariance terms of A+B dropped
-                a[self.m3] += self.c[self.m3] * C[self.ra[self.m3]] / 2
+                a[self.j3] += self.c[self.j3] * C[self.ra[self.j3]] / 2
         return a
 
     def jac(self, mu):
@@ -116,10 +122,11 @@ class MFK:
         return (self.S @ G).tocsr()
 
     def noise(self, Ea, diag: bool):
-        w = self.ov * Ea[self.oj]
         if diag:
-            m = self.oi == self.ok
-            return np.bincount(self.oi[m], w[m], minlength=self.N)
+            return self.squared @ Ea
+        if self.oi is None:
+            self._outer_pattern()
+        w = self.ov * Ea[self.oj]
         D = np.zeros((self.N, self.N))
         np.add.at(D, (self.oi, self.ok), w)
         return D

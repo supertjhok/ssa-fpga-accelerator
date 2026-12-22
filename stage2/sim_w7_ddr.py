@@ -20,7 +20,7 @@ def descriptor(r):
     return data
 
 
-def generate(f, slots, seed, auto=False, hp=False):
+def generate(f, slots, seed, auto=False, hp=False, pipe=False):
     def rx(a, b, c):
         return Reaction(a, b, c, c, str(c))
 
@@ -35,6 +35,8 @@ def generate(f, slots, seed, auto=False, hp=False):
     flat = [0, 4096, 8192, 12288, 16384, 20480, 24576, 28672, 32767]
     # Exercise a sibling pair, a middle level and both ends of the cache.
     leaves = [0, 4095, 0, 1, 0, 257, 0, 2048, 0]
+    if pipe:
+        flat[-1] = 40959
     if hp:
         leaves[-1] = 4095  # last leaf of the last 64-entry group
     x = [0]*2048
@@ -77,22 +79,23 @@ def generate(f, slots, seed, auto=False, hp=False):
             for i in range(6):
                 op(i, (payload >> (32*i)) & 0xffffffff, 3)
             break
-        op(9, bnk << 8 | 128 | bnk)
+        bank = 4 if pipe and bnk==0 else bnk
+        op(9, bank << 8 | 128 | bnk)
         pos = 4096 + leaves[j]
         while pos > 1:
-            key = (bnk << 12) | (pos >> 1)
+            key = (bank << 12) | (pos >> 1)
             nodes[key] = nodes.get(key, 0) + (0 if pos & 1 else masses[j])
             pos >>= 1
-        load(7, bnk << 12 | leaves[j], payload, 6)
+        load(7, bank << 12 | leaves[j], payload, 6)
     for key, value in nodes.items():
         load(6, key, value)
     if auto:
-        edge = 131072-sum(len(dict(r.factors)) for r in lane.channels)
+        edge = (163840-12 if pipe else 131072)-sum(len(dict(r.factors)) for r in lane.channels)
         for i in (a,b,c,d):
             first = edge
             for j,r in enumerate(lane.channels):
                 if i in dict(r.factors):
-                    op(23, edge | (flat[j] << 17))
+                    op(23, ((edge & 65535) | (flat[j] << 16)) if pipe else edge | (flat[j] << 17))
                     edge += 1
             load(22, i, first | (edge<<18))
         for j,r in enumerate(lane.channels):
@@ -101,10 +104,10 @@ def generate(f, slots, seed, auto=False, hp=False):
             coeff = r.mantissa | ((r.shift & 255)<<24)
             load(24, flat[j], factors | (coeff<<56) | (key<<88) | (masses[j]<<128), 6)
     if hp:
-        op(30, (4 << 16) | 28672)
+        op(30, (4 << 16) | (flat[-1]-4095))
         for g in range(64):
             load(31, 4*64+g, masses[-1] if g==63 else 0)
-        for j in range(32704,32767):
+        for j in range(flat[-1]-63,flat[-1]):
             load(27, j, 0, 6)
         op(0, 0, 4)  # issue the accumulated commands as HP0 bursts
     load(10, 0, sum(masses))
@@ -137,7 +140,7 @@ def generate(f, slots, seed, auto=False, hp=False):
     op(3, ref["candidates"], 1)
     op(4, ref["events"], 1)
     for j in range(4):
-        op(8+j, sum(ref["selected"][2*j:2*j+2]), 1)
+        op(136 if pipe and j==0 else 8+j, sum(ref["selected"][2*j:2*j+2]), 1)
     for i in (a,b,c,d):
         op(13, i)
         for k,row in enumerate(final):
@@ -150,22 +153,24 @@ if __name__ == "__main__":
     parser.add_argument("--auto",action="store_true")
     parser.add_argument("--hp", action="store_true")
     parser.add_argument("--mig", action="store_true")
+    parser.add_argument("--pipe", action="store_true")
     args = parser.parse_args()
+    args.mig |= args.pipe
     hp = args.hp or args.mig
     auto = args.auto or hp
-    build = HERE / ("build/w7_ddr_mig_sim" if args.mig else "build/w7_ddr_hp_sim" if hp else "build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
+    build = HERE / ("build/w7_ddr_pipe_sim" if args.pipe else "build/w7_ddr_mig_sim" if args.mig else "build/w7_ddr_hp_sim" if hp else "build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
     build.mkdir(parents=True, exist_ok=True)
     model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
     (build / "lane_model_pkg.sv").write_text(package(model, LaneConfig(count_bits=17), 50., 64, 16, 16))
     with (build / "program.txt").open("w") as f:
         for slots in (16, 5, 1):
-            generate(f, slots, 73, auto, hp)
+            generate(f, slots, 73, auto, hp, args.pipe)
         if args.mig:
-            for line in (16383, 24575):
+            for line in ((20479, 30718) if args.pipe else (16383, 24575)):
                 print(f"5 {line:x} 0", file=f)
-                generate(f, 16, 73, auto, hp)
+                generate(f, 16, 73, auto, hp, args.pipe)
     rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr_repair", "lane_b_ddr_hp", "lane_b_ddr"]
-    run([tool("xvlog"), "-sv", *(["-d", "DDR_MIG", str(HERE.parent/"stage3/rtl/ssa_mig_bridge.sv")] if args.mig else []),
+    run([tool("xvlog"), "-sv", *(["-d","DDR_PIPE"] if args.pipe else []), *(["-d", "DDR_MIG", str(HERE.parent/"stage3/rtl/ssa_mig_bridge.sv")] if args.mig else []),
          *(["-d", "DDR_HP"] if hp else []), *(["-d", "DDR_AUTO"] if auto else []), "lane_model_pkg.sv", *(str(HERE/f"rtl/{s}.sv") for s in rtl),
          str(HERE/"tb/tb_lane_b_ddr.sv")], build)
     run([tool("xelab"), "-O3", "tb_lane_b_ddr", "-s", "ddr"], build)

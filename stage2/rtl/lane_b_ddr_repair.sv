@@ -2,12 +2,12 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0) (
     output wire edge_req,
-    output wire [12:0] edge_line,
+    output wire [13:0] edge_line,
     input wire edge_valid,
     input wire [255:0] edge_data,
-    input wire [14:0] hp_lookup,
+    input wire [15:0] hp_lookup,
     input wire clk,rst,init,load,begin_rowset,abort_job,
     input wire [11:0] bus_addr,
     input wire [31:0] bus_wdata,
@@ -52,10 +52,56 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0) (
     logic [5:0] drain;
     // v15 fetches a full line of 16 CSR edges only on a line change.
     logic [255:0] edge_buffer;
-    logic [12:0] edge_tag;
+    logic [63:0] marked;
+    wire edge_hit;
+    wire issue = state==LAUNCH && gap==0 && edge_hit;
+    if (PIPE) begin : prefetch
+        // Reserve both ping-pong buffers during the population scan.
+        // Only request lines intersecting this CSR row. In-order replies
+        // alternate banks even when the row starts at an odd line.
+        logic [255:0] lines [2];
+        logic [1:0] reserved,available;
+        logic [13:0] next_line,last_line;
+        logic returning,active;
+        assign edge_req = active && !reserved[next_line[0]] && !abort_job;
+        assign edge_line = next_line;
+        assign edge_hit = available[pos[4]];
+        assign edge_buffer = lines[pos[4]];
+        wire [17:0] last_edge = limit-1'b1;
+        always_ff @(posedge clk) begin
+            if (rst || init || abort_job || error) begin
+                active <= 0;
+                reserved <= 0;
+                available <= 0;
+            end else if (state==TEST) begin
+                next_line <= pos[17:4];
+                last_line <= last_edge[17:4];
+                returning <= pos[4];
+                active <= !marked[species[5:0]] && pos<limit;
+                reserved <= 0;
+                available <= 0;
+            end else begin
+                if (edge_req) begin
+                    reserved[next_line[0]] <= 1;
+                    next_line <= next_line+1'b1;
+                    active <= next_line!=last_line;
+                end
+                if (edge_valid && state!=IDLE) begin
+                    available[returning] <= 1;
+                    lines[returning] <= edge_data;
+                    returning <= !returning;
+                end
+                if (issue && &pos[3:0]) begin
+                    reserved[pos[4]] <= 0;
+                    available[pos[4]] <= 0;
+                end
+            end
+        end
+    end else begin : demand
+    logic [13:0] edge_tag;
     logic edge_pending,edge_cached;
-    assign edge_line = pos[16:4];
-    wire edge_hit = !MIG || (edge_cached && edge_tag==edge_line);
+    assign edge_line = pos[17:4];
+    assign edge_hit = !MIG || (edge_cached && edge_tag==edge_line);
     assign edge_req = MIG && state==LAUNCH && !edge_hit && !edge_pending;
     always_ff @(posedge clk) begin
         if (rst || init || abort_job) begin
@@ -71,12 +117,11 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0) (
             edge_buffer <= edge_data;
         end
     end
-    wire issue = state==LAUNCH && gap==0 && edge_hit;
+    end
     logic [47:0] fields;
     logic [15:0] pending;
     logic [4:0] clear_idx;
     (* ram_style="distributed" *) logic [63:0] seen [32];
-    logic [63:0] marked;
     logic [23:0] minimum,maximum;
     logic [24:0] x [2];
     logic [35:0] p [2];
@@ -191,15 +236,15 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0) (
     end
 
     // Bank and pipeline both deep RAMs. Four stages from pos to rx.
-    wire [14:0] bank_edge [16];
-    logic [14:0] group_edge [4], rx, peek;
+    wire [15:0] bank_edge [16];
+    logic [15:0] group_edge [4], rx, peek;
     logic [3:0] sel1;
     logic [1:0] sel2;
     if (MIG) begin : external_edges
         for (genvar b=0;b<16;b++) begin : unpack
-            logic [14:0] first,held;
+            logic [15:0] first,held;
             always_ff @(posedge clk) begin
-                first <= edge_buffer[16*b +: 15];
+                first <= edge_buffer[16*b +: 16];
                 held <= first;
             end
             assign bank_edge[b] = held;
@@ -222,39 +267,42 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0) (
         for (int b=0;b<4;b++) group_edge[b] <= bank_edge[4*b+int'(sel1[1:0])];
         sel2 <= sel1[3:2];
         rx <= group_edge[sel2];
-        if (load && bus_addr==25) peek <= bus_wdata[14:0];
+        if (load && bus_addr==25) peek <= bus_wdata[15:0];
     end
     // 4 x (11-bit address, offset, present), coefficient, block/leaf.
     // RAM read during idle serves the v14 cold selector or v13 PS synchronization.
-    wire [14:0] lookup = state==IDLE ? (HP ? hp_lookup : peek) : rx;
-    logic [14:0] store_rx;
+    wire [15:0] lookup = state==IDLE ? (HP ? hp_lookup : peek) : rx;
+    logic [15:0] store_rx;
     wire fill = load && bus_addr==24;
-    wire [14:0] dest = patch ? store_rx : bus_wdata[14:0];
-    wire [170:0] bank_data [8];
-    for (genvar b=0;b<8;b++) begin : info
+    wire [15:0] dest = patch ? store_rx : bus_wdata[15:0];
+    localparam int BANKS = PIPE ? 10 : 8;
+    wire [170:0] bank_data [12];
+    for (genvar b=BANKS;b<12;b++) assign bank_data[b] = 0;
+    for (genvar b=0;b<BANKS;b++) begin : info
         (* ram_style="block" *) logic [106:0] meta [4096];
         (* ram_style="block" *) logic [63:0] mass [4096];
         logic [170:0] first,held;
         always_ff @(posedge clk) begin
-            if (fill && bus_wdata[14:12]==b) meta[bus_wdata[11:0]] <= data[106:0];
-            if ((patch || fill || (load && bus_addr==27)) && dest[14:12]==b)
+            if (fill && bus_wdata[15:12]==b) meta[bus_wdata[11:0]] <= data[106:0];
+            if ((patch || fill || (load && bus_addr==27)) && dest[15:12]==b)
                 mass[dest[11:0]] <= patch ? new_mass : data[191:128];
             first <= {mass[lookup[11:0]],meta[lookup[11:0]]};
             held <= first;
         end
         assign bank_data[b] = held;
     end
-    logic [2:0] b0;
-    (* max_fanout=48 *) logic [2:0] b1;
-    logic b2;
-    logic [170:0] half0,half1,record;
+    logic [3:0] b0;
+    (* max_fanout=48 *) logic [3:0] b1;
+    logic [1:0] b2;
+    logic [170:0] half0,half1,half2,record;
     always_ff @(posedge clk) begin
-        b0 <= lookup[14:12];
+        b0 <= lookup[15:12];
         b1 <= b0;
-        b2 <= b1[2];
+        b2 <= b1[3:2];
         half0 <= bank_data[{1'b0,b1[1:0]}];
         half1 <= bank_data[{1'b1,b1[1:0]}];
-        record <= b2 ? half1 : half0;
+        half2 <= bank_data[{2'b10,b1[1:0]}];
+        record <= PIPE && b2[1] ? half2 : b2[0] ? half1 : half0;
     end
     assign peek_mass = record[170:107];
     logic [95:0] operands;
@@ -280,16 +328,16 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0) (
     wire ready,bad;
     wire [63:0] next_mass,old_mass;
     wire [18:0] index;
-    wire [14:0] reaction;
+    wire [15:0] reaction;
     lane_b_rate rate (.clk,.reset(rst),.valid(valid[9]),.counts(operands),.offsets,
         .mantissa(coeff[23:0]),.rate_shift(coeff[31:24]),.out_valid(ready),
         .rate(next_mass),.range_error(bad));
     dly #(.W(83),.N(27)) md (.clk,.d(record[170:88]),.q({old_mass,index}));
-    dly #(.W(15),.N(31)) jd (.clk,.d(rx),.q(reaction));
+    dly #(.W(16),.N(31)) jd (.clk,.d(rx),.q(reaction));
     logic changed,apply_update;
     logic [63:0] removed,added,diff;
     logic [18:0] location;
-    logic [14:0] address;
+    logic [15:0] address;
     logic [64:0] revised;
     always_ff @(posedge clk) begin
         changed <= ready && next_mass!=old_mass;

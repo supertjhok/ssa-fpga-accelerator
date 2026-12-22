@@ -1,0 +1,342 @@
+{
+  "model": "multisite2",
+  "T": 1.0,
+  "slots": 8,
+  "seed": 73,
+  "capacity": 64,
+  "image": "img_w7_ddr_mig_net",
+  "transport": "10G UDP",
+  "supervisor": false,
+  "fixed": false,
+  "pin_count": null,
+  "first_s": 0.7222190001048148,
+  "repeat_median_s": 0.07790519995614886,
+  "repeat_events_s": 5357293.226060948,
+  "trials": [
+    {
+      "parse_s": 0.003292700042948127,
+      "compile_s": 0.5949722998775542,
+      "cache": "miss",
+      "decision": "mfk-conservative",
+      "upload": {
+        "words": 5738,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.003359900088980794
+      },
+      "end_to_end_s": 0.7222190001048148,
+      "end_to_end_events_s": 577887.039719848,
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 606052,
+      "misses": 15202,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "load_s": 0.0033186025,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "warm_tables": false,
+      "repair_s": 0.00271795,
+      "cold_refreshes": 0,
+      "restored": 288,
+      "descriptor_reads": 15202,
+      "setup_bytes": 435200,
+      "reused_list": false,
+      "memory": "PL DDR3",
+      "thermal_before": {
+        "die_c": 45.279516601562534,
+        "calibrated_c": 45.89472045898441,
+        "drift_c": -0.615203857421875,
+        "recal_count": 3
+      },
+      "thermal_after": {
+        "die_c": 45.279516601562534,
+        "calibrated_c": 45.89472045898441,
+        "drift_c": -0.615203857421875,
+        "recal_count": 3
+      },
+      "recalibrated": false,
+      "edge_reads": 3415,
+      "written_lines": 168,
+      "events": 417361,
+      "run_s": 0.0516046525,
+      "wall_s": 0.059344799956306815,
+      "udp": {
+        "requests": 37,
+        "retries": 0
+      },
+      "run_events_s": 8087662.250995683,
+      "wall_events_s": 7032815.011716041,
+      "checked": 528
+    },
+    {
+      "parse_s": 0.003430499928072095,
+      "compile_s": 0.020475100027397275,
+      "cache": "hit",
+      "decision": "proposals",
+      "upload": null,
+      "end_to_end_s": 0.08491169987246394,
+      "end_to_end_events_s": 4915235.481410333,
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 606052,
+      "misses": 15202,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "load_s": 0.00271112,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "warm_tables": true,
+      "repair_s": 0.00271772,
+      "cold_refreshes": 0,
+      "restored": 288,
+      "descriptor_reads": 15202,
+      "setup_bytes": 424320,
+      "reused_list": false,
+      "memory": "PL DDR3",
+      "thermal_before": {
+        "die_c": 45.279516601562534,
+        "calibrated_c": 45.89472045898441,
+        "drift_c": -0.615203857421875,
+        "recal_count": 3
+      },
+      "thermal_after": {
+        "die_c": 45.40255737304693,
+        "calibrated_c": 45.89472045898441,
+        "drift_c": -0.4921630859375,
+        "recal_count": 3
+      },
+      "recalibrated": false,
+      "edge_reads": 3415,
+      "written_lines": 0,
+      "events": 417361,
+      "run_s": 0.05160278,
+      "wall_s": 0.05834130011498928,
+      "udp": {
+        "requests": 37,
+        "retries": 0
+      },
+      "run_events_s": 8087955.72641629,
+      "wall_events_s": 7153782.983536391,
+      "checked": 528
+    },
+    {
+      "parse_s": 0.003165799891576171,
+      "compile_s": 0.015446400037035346,
+      "cache": "hit",
+      "decision": "proposals",
+      "upload": null,
+      "end_to_end_s": 0.07820859993807971,
+      "end_to_end_events_s": 5336510.31127572,
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 606052,
+      "misses": 15202,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "load_s": 0.0008117475,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "warm_tables": true,
+      "repair_s": 0.002718425,
+      "cold_refreshes": 0,
+      "restored": 288,
+      "descriptor_reads": 15202,
+      "setup_bytes": 424320,
+      "reused_list": true,
+      "memory": "PL DDR3",
+      "thermal_before": {
+        "die_c": 45.40255737304693,
+        "calibrated_c": 45.89472045898441,
+        "drift_c": -0.4921630859375,
+        "recal_count": 3
+      },
+      "thermal_after": {
+        "die_c": 45.156475830078136,
+        "calibrated_c": 45.89472045898441,
+        "drift_c": -0.7382446289062501,
+        "recal_count": 3
+      },
+      "recalibrated": false,
+      "edge_reads": 3415,
+      "written_lines": 0,
+      "events": 417361,
+      "run_s": 0.0516056675,
+      "wall_s": 0.056269400054588914,
+      "udp": {
+        "requests": 36,
+        "retries": 0
+      },
+      "run_events_s": 8087503.179762184,
+      "wall_events_s": 7417192.996461727,
+      "checked": 528
+    },
+    {
+      "parse_s": 0.003462200053036213,
+      "compile_s": 0.014810899971053004,
+      "cache": "hit",
+      "decision": "proposals",
+      "upload": null,
+      "end_to_end_s": 0.07760179997421801,
+      "end_to_end_events_s": 5378238.650890336,
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 606052,
+      "misses": 15202,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "load_s": 0.000811125,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "warm_tables": true,
+      "repair_s": 0.002717495,
+      "cold_refreshes": 0,
+      "restored": 288,
+      "descriptor_reads": 15202,
+      "setup_bytes": 424320,
+      "reused_list": true,
+      "memory": "PL DDR3",
+      "thermal_before": {
+        "die_c": 45.279516601562534,
+        "calibrated_c": 45.89472045898441,
+        "drift_c": -0.615203857421875,
+        "recal_count": 3
+      },
+      "thermal_after": {
+        "die_c": 45.156475830078136,
+        "calibrated_c": 45.89472045898441,
+        "drift_c": -0.7382446289062501,
+        "recal_count": 3
+      },
+      "recalibrated": false,
+      "edge_reads": 3415,
+      "written_lines": 0,
+      "events": 417361,
+      "run_s": 0.0516012725,
+      "wall_s": 0.056658799992874265,
+      "udp": {
+        "requests": 36,
+        "retries": 0
+      },
+      "run_events_s": 8088192.011156313,
+      "wall_events_s": 7366216.722777216,
+      "checked": 528
+    },
+    {
+      "parse_s": 0.0032337999437004328,
+      "compile_s": 0.01501490012742579,
+      "cache": "hit",
+      "decision": "proposals",
+      "upload": null,
+      "end_to_end_s": 0.07702570012770593,
+      "end_to_end_events_s": 5418464.217891301,
+      "candidates": 621254,
+      "barriers": 2780,
+      "scans": 2885,
+      "updates": 17780,
+      "hits": 606052,
+      "misses": 15202,
+      "patches": 16450,
+      "mode": 130,
+      "pins": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "load_s": 0.000811255,
+      "selections": [
+        284412,
+        143602,
+        104023,
+        74015,
+        15202
+      ],
+      "warm_tables": true,
+      "repair_s": 0.00271741,
+      "cold_refreshes": 0,
+      "restored": 288,
+      "descriptor_reads": 15202,
+      "setup_bytes": 424320,
+      "reused_list": true,
+      "memory": "PL DDR3",
+      "thermal_before": {
+        "die_c": 45.279516601562534,
+        "calibrated_c": 45.89472045898441,
+        "drift_c": -0.615203857421875,
+        "recal_count": 3
+      },
+      "thermal_after": {
+        "die_c": 45.52559814453127,
+        "calibrated_c": 45.89472045898441,
+        "drift_c": -0.36912231445312504,
+        "recal_count": 3
+      },
+      "recalibrated": false,
+      "edge_reads": 3415,
+      "written_lines": 0,
+      "events": 417361,
+      "run_s": 0.051601215,
+      "wall_s": 0.05626260000281036,
+      "udp": {
+        "requests": 33,
+        "retries": 0
+      },
+      "run_events_s": 8088201.023948758,
+      "wall_events_s": 7418089.45870174,
+      "checked": 528
+    }
+  ]
+}

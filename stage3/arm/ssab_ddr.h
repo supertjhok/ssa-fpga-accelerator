@@ -6,10 +6,19 @@
 typedef uint32_t u32;
 typedef uint64_t u64;
 typedef int64_t s64;
-enum { D_N=2048, D_M=32768, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
+#ifdef SSA_W7_PIPE
+enum { D_M=40960, CACHE=5 };
+#elif defined(SSA_W7_PROPOSALS)
+enum { D_M=32768, CACHE=4 };
+#else
+enum { D_M=32768, CACHE=1 };
+#endif
+enum { D_N=2048, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
        COEFF=3072, MODEL_WORDS=3+BLOCKS+D_N+9*D_M+COEFF,
        STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128,
-#ifdef SSA_W7_MIG
+#ifdef SSA_W7_PIPE
+       TAG=4, HEADER=23, THERMAL=0x57474433
+#elif defined(SSA_W7_MIG)
        TAG=4, HEADER=22, THERMAL=0x57474433
 #elif defined(SSA_W7_DDR_HP)
        TAG=4, HEADER=18
@@ -25,10 +34,8 @@ typedef struct { u32 first, size, base, offset; } Block;
 static u32 model[MODEL_WORDS], received, token, identity[4];
 static u32 n,m,blocks,mode,slots,scale;
 #ifdef SSA_W7_PROPOSALS
-enum { CACHE=4, PROPOSALS=130 };
+enum { PROPOSALS=130 };
 static u32 pin[CACHE], packed[D_M][4] __attribute__((aligned(128)));
-#else
-enum { CACHE=1 };
 #endif
 static u64 end, global[2*BLOCKS], sub[4*D_M+2*LEAVES*CACHE], masses[D_M];
 static u32 edges[4*D_M], ptr[D_N+1], cursor[D_N], counts[SLOTS][D_N], hi[D_N], lo[D_N];
@@ -362,9 +369,13 @@ static void run_program(const u32 *a,u32 words) {
     u32 extra=0;
 #ifdef SSA_W7_PROPOSALS
     if (mode!=SOFTWARE && mode!=PROPOSALS) fail(44,mode);
-    extra=mode==PROPOSALS;
+    extra=mode==PROPOSALS ? (CACHE+3)/4 : 0;
+    if (words!=8+TAG+4*slots+extra) fail(44,slots);
+#ifdef SSA_W7_PIPE
+    if (extra && (a[words-1]>>8)) fail(45,4);
+#endif
     for (u32 b=0;b<CACHE;b++) {
-        u32 v=extra ? (a[words-1]>>(8*b))&255 : 0;
+        u32 v=extra ? (a[words-extra+b/4]>>(8*(b%4)))&255 : 0;
         if (v && v<128) fail(45,b);
         pin[b]=v ? v-128 : BLOCKS;
         for (u32 i=0;i<b;i++) if (v && pin[i]==pin[b]) fail(45,b);
@@ -412,6 +423,9 @@ static void run_program(const u32 *a,u32 words) {
     out[19]=temperature_status();
     out[20]=mode==PROPOSALS ? REG[135] : 0;
     out[21]=written_lines;
+#ifdef SSA_W7_PIPE
+    out[22]=mode==PROPOSALS ? REG[137] : 0;
+#endif
     if (mode==PROPOSALS && drifted(out[19])) {
         // Never publish a result outside the calibration envelope.
         reusable=0;

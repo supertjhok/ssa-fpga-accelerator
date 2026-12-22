@@ -10,6 +10,7 @@ engine that does not understand growth, rate laws or events can never run it sil
 from __future__ import annotations
 
 import sys
+from functools import cached_property, lru_cache
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,6 +52,18 @@ class Reaction:
         return f"{side(self.reactants)} -> {side(self.products)}   c = {self.c:.6g}"
 
 
+# Retain only the last two parsed files. Read the actual text on every
+# load, including same-size edits with unchanged file timestamps.
+_net_template = lru_cache(maxsize=2)(bngnet.parse_net)
+
+
+def _copy_network(source):
+    return bngnet.Network(source.name, source.species.copy(), source.x0.copy(),
+                          [bngnet.Reaction(r.reactants.copy(), r.products.copy(), r.c,
+                                           r.k_bng, r.rate_expr, r.name) for r in source.reactions],
+                          source.params.copy(), {k: v.copy() for k,v in source.groups.items()})
+
+
 class Model:
     """A reaction network: species with initial counts, reactions, and (optionally) compartments
     whose volume changes, division, non-mass-action laws, events and observables.
@@ -63,12 +76,22 @@ class Model:
     ['division', 'mass_action', 'volume_exponential']
     """
 
-    def __init__(self, network: "bngnet.Network | None", path: Path, ir: "_ir.ModelIR | None" = None):
+    def __init__(self, network: "bngnet.Network | None", path: Path, ir: "_ir.ModelIR | None" = None,
+                 *, _snapshot=None):
         if network is None and ir is None:
             raise ValueError("a Model needs a network or an IR")
         self._network = network
         self.path = path
-        self.ir = ir if ir is not None else _ir.from_network(network)
+        if _snapshot is None:
+            self.ir = ir if ir is not None else _ir.from_network(network)
+        else:
+            self._snapshot = _snapshot
+
+    @cached_property
+    def ir(self):
+        # The DDR compiler needs only the network. If another consumer
+        # asks for the IR, construct it from the original unedited file.
+        return _ir.from_network(self._snapshot)
 
     @classmethod
     def load(cls, path: str | Path, **sbml_options) -> "Model":
@@ -89,7 +112,8 @@ class Model:
                 net = import_sbml(path, **sbml_options).lane_network() if m_ir.max_order() <= 2 \
                     else _network_of(m_ir)
             return cls(net, path, m_ir)
-        return cls(bngnet.read_net(path), path)
+        source = _net_template(path.stem, path.read_text())
+        return cls(_copy_network(source), path, _snapshot=source)
 
     # ---- the IR's view ----
     @property
@@ -189,7 +213,7 @@ class Model:
             return None
         if self.n_species <= 512 and self.n_reactions <= 4096:
             return "w7_array"
-        if self.n_species <= 2048 and self.n_reactions <= 32768:
+        if self.n_species <= 2048 and self.n_reactions <= 40960:
             return "w7_ddr"
         return None
 

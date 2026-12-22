@@ -185,7 +185,13 @@ def _blocks(text: str) -> dict[str, list[str]]:
 
 
 def read_net(path: Path) -> Network:
-    b = _blocks(path.read_text())
+    return parse_net(path.stem, path.read_text())
+
+
+def parse_net(name: str, text: str) -> Network:
+    """Parse a single snapshot so the cache key and parsed network agree."""
+    model_name = name
+    b = _blocks(text)
     params: dict[str, float] = {}
     for line in b.get("parameters", []):
         _, name, expr = line.split(None, 2)
@@ -203,12 +209,17 @@ def read_net(path: Path) -> Network:
         x0.append(int(v))
 
     reactions = []
+    rates = {}
     for line in b["reactions"]:
         parts = line.split()
         _, rs, ps, rate = parts[:4]
         reac = Counter(int(s) - 1 for s in rs.split(",") if s != "0")
         prod = Counter(int(s) - 1 for s in ps.split(",") if s != "0")
-        k = _eval(rate, params)
+        # Parameters are fixed by this point. Evaluate each expression
+        # once even for generated networks with thousands of uses.
+        if rate not in rates:
+            rates[rate] = _eval(rate, params)
+        k = rates[rate]
         c = k * math.prod(math.factorial(n) for n in reac.values())
         reactions.append(Reaction(dict(reac), dict(prod), c, k, rate))
 
@@ -222,7 +233,7 @@ def read_net(path: Path) -> Network:
             w, _, s = tok.rpartition("*")
             lst.append((int(s) - 1, float(w) if w else 1.0))
         groups[gname] = lst
-    return Network(path.stem, species, x0, reactions, params, groups)
+    return Network(model_name, species, x0, reactions, params, groups)
 
 
 def main() -> int:
