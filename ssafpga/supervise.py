@@ -101,7 +101,9 @@ class Preferences:
     stopping: StopRule | None = None      # bounded exact means, n is the hard trajectory cap
     mfk_ssa: bool = False                 # opt in to the adaptive solver and independent check
     persistent_cuda: bool = True         # reuse the exact v19 CUDA worker when installed
-    mfk_device: str = "cpu"              # gpu selects the small-network CUDA prototype
+    mfk_device: str = "cpu"              # cpu, gpu or gpu-auto (checked vs exact CUDA)
+    board_image: str = "auto"             # v19 10G image policy
+    board_runs: int = 1                   # planned reuse for image selection
 
     @property
     def stats(self) -> list[str]:
@@ -182,6 +184,13 @@ class Result:
     def report(self, top: int = 12) -> str:
         L = [f"{self.problem}, T = {self.T:g}: {self.n} trajectories in {self.wall_s:.1f} s",
              f"plan: {self.plan.label()}  (predicted {self.plan.time_s:.1f} s, {self.plan.energy_j:.0f} J)"]
+        if self.profile.get("gpu_policy"):
+            policy = self.profile["gpu_policy"]
+            L.append(f"GPU policy chose {policy['choice']} ({policy['reason']})")
+        if self.profile.get("board_images"):
+            candidate = self.profile["board_images"][0]
+            L.append(f"10G candidate {candidate['image']} ({candidate['lanes']} lanes, "
+                     f"estimated load {candidate['load_s']:.1f} s)")
         if self.profile.get("stopping"):
             stop = self.profile["stopping"]
             L[1] = (f"plan: {self.plan.label()} with up to {stop['cap']} trajectories "
@@ -530,7 +539,7 @@ def _ddr_event_hint(eligible, learned):
     return None
 
 
-def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[dict, dict, dict]:
+def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cuda=False) -> tuple[dict, dict, dict]:
     """Structure, eligibility, pilots and rates. Returns (profile, rates, pilot moments)."""
     if prefs.board_meter is not None and (not isinstance(prefs.board_meter, str) or not prefs.board_meter.strip()):
         raise ValueError("board_meter must be a USB serial port or auto")
@@ -549,7 +558,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
         raise ValueError("stopping requires exact simulation, an explicit n cap and no fixed precision target")
     if idx is not None:
         key += "|outputs=" + json.dumps(outputs, separators=(",", ":"))
-    if prefs.stopping or prefs.mfk_ssa:
+    if prefs.stopping or prefs.mfk_ssa or fixed_cuda:
         key += "|v19"  # keep IR-only and repeated-call costs out of the legacy planner
     if prefs.mfk_ssa and prefs.mfk_device == "gpu":
         key += "|mfk-gpu"
@@ -568,6 +577,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                 values=len(outputs), windowed=_windowed_lanes(p), split_schedules=schedules)
     if idx is not None:
         prof["outputs"] = outputs
+    if fixed_cuda:
+        return prof, {}, {}
     if prefs.stopping:
         prof["stopping"] = prefs.stopping.design(p, outputs, prefs.n)
     if p.lattice is not None:
@@ -1388,8 +1399,18 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
     if not hasattr(p, "_execution_metadata"):
         p._execution_metadata = {}
     engines = {c.name: c(allow_board) if c in (E.Board, E.BoardB, E.BoardVx) else c() for c in E.ALL}
-    if prefs.mfk_device not in ("cpu", "gpu") or (prefs.mfk_device == "gpu" and not prefs.mfk_ssa):
-        raise ValueError("mfk_device must be cpu or gpu and gpu requires mfk_ssa=True")
+    if prefs.board_image not in ("auto", "loaded", "direct", "array", "ddr") or (
+            type(prefs.board_runs) is not int or prefs.board_runs < 1):
+        raise ValueError("invalid v19 board image policy or reuse count")
+    if prefs.mfk_device not in ("cpu", "gpu", "gpu-auto") or (prefs.mfk_device != "cpu" and not prefs.mfk_ssa):
+        raise ValueError("mfk_device must be cpu, gpu or gpu-auto and GPU modes require mfk_ssa=True")
+    original = prefs
+    auto = None
+    if prefs.mfk_device == "gpu-auto":
+        from .gpu_policy import choose
+        worker = getattr(p, "_session_cache", {}).get("cuda_mfk")
+        prefs, auto = choose(p, prefs, len(_outputs(p, prefs)[0])*len(p.times), bool(worker and worker.ready))
+    fixed_cuda = auto is not None and not prefs.mfk_ssa
     if prefs.mfk_ssa and prefs.mfk_device == "gpu":
         from .cuda_mfk import CudaMfk
         cache = getattr(p, "_session_cache", None)
@@ -1406,11 +1427,13 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
         engines.pop("ode_gpu", None)
     say = print if verbose else (lambda *a, **k: None)
     t_an = time.perf_counter()
-    prof, rates, pilot = analyze(p, prefs, list(engines.values()))
+    prof, rates, pilot = analyze(p, prefs, list(engines.values()), fixed_cuda)
+    if auto:
+        prof["gpu_policy"] = auto
     outputs, idx = _outputs(p, prefs)
     n = _n_for(prefs, prof)
     jobs = None
-    if prefs.stopping or prefs.mfk_ssa:
+    if prefs.stopping or prefs.mfk_ssa or fixed_cuda:
         from .v19 import Devices, ExactJobs
         if not 2 <= n < 2**31:
             raise ValueError("v19 requires a trajectory count in [2, 2**31)")
@@ -1422,7 +1445,8 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
             devices = Devices()
             resources.callback(devices.close)
         check = _n_check(prefs, n, len(outputs) * len(p.times)) if prefs.mfk_ssa else 0
-        targets = _check_targets(check, prefs.check_stages) if check else prof["stopping"]["targets"]
+        targets = [n] if fixed_cuda else (_check_targets(check, prefs.check_stages)
+                                          if check else prof["stopping"]["targets"])
         jobs = ExactJobs(devices, engines, p, prefs, prof, _learned(prof["key"]), allow_board, n, targets)
         plans = _exact_plans(jobs, prof, rates, prefs, n, check)
     else:
@@ -1448,7 +1472,13 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
     for q in plans[1:6]:
         say(f"   alt: {q.label():45s} {q.time_s:9.1f} s {q.energy_j:9.0f} J  score {q.score:.3f}")
     if plan_only:
-        return Result(p.name, T, asdict(prefs), best, plans[1:], outputs, {}, {}, 0, [], 0.0, {}, None, prof,
+        if prof.get("board_images"):
+            candidate = prof["board_images"][0]
+            say(f"10G candidate {candidate['image']} ({candidate['lanes']} lanes, "
+                f"estimated load {candidate['load_s']:.1f} s)")
+        if auto:
+            say(f"GPU policy chose {auto['choice']} ({auto['reason']})")
+        return Result(p.name, T, asdict(original), best, plans[1:], outputs, {}, {}, 0, [], 0.0, {}, None, prof,
                       times=list(p.times))
     t_set = time.perf_counter()
     selected_engines = set(best.engines) | ({best.check} if best.check else set())
@@ -1613,12 +1643,13 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
                **({"cuda": c.info.copy()} if jobs and c.engine == "dm_gpu" else {}),
                **({"role": c.info["role"]} if "role" in c.info else {}), **({"t": c.info["t"]} if "t" in c.info else {}),
                **({"drain_s": round(c.info["drain_s"], 3)} if "drain_s" in c.info else {}),
+               **({"direct": c.info.copy()} if jobs and c.engine == "board" else {}),
                **({"w7": c.info.copy()} if c.engine == "board_b" else {})) for c in chunks]
     prov = _provenance(p, chunks, engines)
     positions = range(len(outputs)) if idx is None else idx[:len(outputs)]
     prov.update(seed=int(seed), time_unit="model time",
                 units=["count" if i < p.N else "unspecified" for i in positions])
-    res = Result(p.name, T, asdict(prefs), best, plans[1:], outputs, st, se, int(allm.n), cl, wall, energy, bc, prof,
+    res = Result(p.name, T, asdict(original), best, plans[1:], outputs, st, se, int(allm.n), cl, wall, energy, bc, prof,
                  notes, list(p.times), prov)
     _log(prof, executed, bc, best, wall, energy, res.n if prefs.stopping else n, prov)
     return res
@@ -1680,7 +1711,10 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
         if "exact_costs" in prof and "threads" in cs[0].info:
             extra["threads"] = cs[0].info["threads"]
         busy = max(tot_w - fx * len(cs), 0.2 * tot_w)
-        if name == "board":
+        if name == "board" and "exact_costs" in prof:
+            busy = tot_w
+            extra.update(path="10G", fresh_streams=True, image_id=cs[0].info["image_id"])
+        elif name == "board":
             # the lanes' own time: the ARM's drain on the 10G path; on the JTAG path the wall time less
             # the per-call overheads (and the image load, when the chunk did it)
             ten = all(c.info.get("path") == "10G" for c in cs)

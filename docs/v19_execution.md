@@ -2,7 +2,7 @@
 
 The supervisor now routes exact batches for [statistical stopping](stopping.md)
 and [MFK–SSA validation](mfk_hybrid.md) to CPU RSSA, double-precision CUDA
-SSA or a compatible W7 DDR board running over 10G. Hybrid production defaults to CPU. A
+SSA or a compatible ZC706 image running over 10G. Hybrid production defaults to CPU. A
 [CUDA prototype](cuda_mfk.md) is available for small networks. The host makes stopping, validation
 and fallback decisions.
 
@@ -95,8 +95,8 @@ choice. The stopping trajectory cap is enforced independently.
 - A GPU worker keeps the model and context across calls. Use a context
   manager to bound its lifetime. With the exact worker unavailable, the exact solver
   can use the one-shot double IR executable. A failed submitted batch
-  propagates an error. The [W7 adapter](v19_board.md) requires a compatible
-  idle image and terminal counts. It never loads another image.
+  propagates an error. The [10G adapter](v19_board.md) requires an idle supported server and
+  terminal counts. Its image policy accounts for the cost of switching releases.
 
 The [live routing study](../study/v19_routing.py) used time-only scoring
 and seed 23. [Recorded decisions](../study/results/v19_routing.json) show

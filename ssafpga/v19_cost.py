@@ -121,7 +121,7 @@ def _estimate(name, p, prefs, batches, events, warm, persistent, lanes, history)
 
 
 def rank(p, prefs, names, batches, *, learned=None, persistent=False, warm=(), events=None,
-         extra_s=0., extra_j=0., board_image_id=None, lanes=1):
+         extra_s=0., extra_j=0., board_image_id=None, lanes=1, board_choice=None):
     """Rank the caller's compatible engines for an exact schedule.
 
     Supply incremental batch counts or a mapping of names to such counts.
@@ -156,6 +156,14 @@ def rank(p, prefs, names, batches, *, learned=None, persistent=False, warm=(), e
         entry = learned.get(name, {})
         history = _history(name, entry, p, board_image_id, prefs.threads)
         setup, calls = _estimate(name, p, prefs, sizes, events, name in warm, persistent, lanes, history)
+        if device == "board" and board_choice:
+            if board_choice["family"] != "ddr":
+                from .resident import costs
+                history = None  # fresh-stream issue cost includes the partial final lane group
+                calls = costs(board_choice["image"], sizes, events)
+                setup = 0.
+            if name not in warm:
+                setup += board_choice["load_s"]
         setup = float(setup) if sizes else 0.
         calls = list(map(float, calls))
         elapsed = setup + sum(calls)

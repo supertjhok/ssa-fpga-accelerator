@@ -1,25 +1,51 @@
 # Exact batches on the ZC706 for system v19
 
-The [v19 board adapter](../ssafpga/v19_board.py) runs exact RSSA batches
-on an idle W7 DDR image with a matching ARM server over 10G. The
-supervisor decides when to stop or whether to accept an approximation.
-No new bitstream is required. The board path never reprograms the ZC706.
+The [v19 board adapter](../ssafpga/v19_board.py) supports exact stopping,
+independent checks and fallback on an idle 10G server. Inputs must be
+plain, static mass action with a single terminal observation. All jobs,
+model transfers, polling and results use 10G. See the
+[W7 DDR3 measurements](w7_ddr_quad.md) for method and timing details.
 
-## Supported jobs
+## Image choice
 
-- Use a W7 DDR release from server version 13 through 21. The adapter
-  checks live identity, geometry, server version and idle status. It uses
-  the W7 model compiler and the reaction and species limits of the loaded
-  release. A static, nonspatial mass-action problem with only the final
-  observation time is required.
-- Arbitrary positive batch sizes are allowed. Every job carries 1 to 16
-  independent stream starts. A 75-path cap with an initial batch of 32
-  produces looks at 32, 64 and 75. The last job uses 11 slots. No extra
-  trajectories are launched to complete a group.
-- Use a Design A timeline image through the ordinary supervisor for
-  fixed-size grid work. Its ordinary refill path continues slot RNG
-  states and rounds the number of paths to lane groups. The v19 adapter
-  excludes those images. Select CPU or GPU for multi-time v19 jobs.
+The adapter reads the installed release catalog and the live image ID,
+geometry, server version and idle state. `board_image="auto"` ranks
+compatible 10G bundles by estimated execution time plus image load time
+divided by `board_runs` (default 1). This number expresses expected
+reuse. It does not submit extra ensembles. The device comparison still
+charges the first call for the full load. Estimates are priors for this
+board, including a conservative 100 seconds per switch. Actual load
+times depend on tool startup.
+
+- `loaded` restricts execution to the live image and prevents switching.
+- `direct` selects a saved Design A variant with 5–9 lanes. Each lane
+  accepts 64 fresh trajectories. This path requires at most 32 reactions,
+  16 species, order two, positive rates and 17-bit starting populations.
+  The image-specific reaction limit can be lower. The record DMA mode
+  emits one result per slot with a refill budget of zero. Every job
+  reloads the RNG starts. The ARM returns grouped moments plus a record
+  count per slot. Any flag or missing or duplicate record rejects the job.
+- `array` selects a resident W7 array with four or five lanes. Up to
+  4,096 reactions, 512 species and order four can fit. Each active lane
+  runs 64 fresh paths. The ARM returns one page per group.
+- `ddr` selects W7 DDR versions 13–21, with capacity determined by
+  the release. Every job accepts 1–16 fresh streams including partial
+  tails. This family covers unaligned schedules.
+
+Every incremental look and possible fallback size must fit the chosen
+family. The supervisor never pads an ensemble. A 4,096-path direct run
+uses seven full nine-lane jobs and one lane for the final 64. A 1,000-path
+check requires DDR or another device. The ordinary fixed-ensemble refill
+path remains separate.
+
+Planning alone never switches images. On dispatch the supervisor checks
+the old and target archives, verifies idle status again and uses the
+existing one-time programming and ARM bootstrap over JTAG for an image
+change. It verifies the new server over 10G and attempts rollback on
+failure. There is no JTAG job or data-transfer fallback. Use
+`--board-image loaded` for exclusively 10G operation with no bootstrap.
+Inspect `result.profile["board_images"]` for candidates and
+`result.chunks` for `direct` or `w7` telemetry.
 
 ## Reproducibility and checks
 
@@ -38,7 +64,7 @@ rejects its identity before sampling. The existing DDR transport handles
 a confirmed thermal discard and replay. Ambiguous execution failures
 propagate to the caller.
 
-Each returned W7 chunk records its exact trajectory count, seed, first
+Each returned DDR chunk records its exact trajectory count, seed, first
 stream, accepted events, job count, last group size, model upload time,
 table reuse, retries and recalibrations. Use accepted events for throughput
 and energy per event. The statistical intervals describe sampling error

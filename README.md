@@ -68,7 +68,9 @@ approximation against independent exact trajectories.
 [Statistical stopping](docs/stopping.md) ends an exact ensemble when the
 selected population means meet a simultaneous absolute error target or
 the trajectory cap is reached. [Exact batches on CPU, persistent CUDA
-and W7 over 10G](docs/v19_execution.md) support both paths. System v20 covers large-scale spatial
+and ZC706 over 10G](docs/v19_execution.md) support both paths.
+The [programmable W7 PL DDR3 release](docs/w7_ddr_quad.md) supports up to
+61,440 reactions and 2,048 species. System v20 covers large-scale spatial
 simulation and checkpointing.
 
 For W8, [fit rate constants to measured means](docs/forward.md) with

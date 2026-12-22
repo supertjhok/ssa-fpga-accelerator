@@ -302,7 +302,9 @@ rates); `model` is then the expanded network (`study/spatial.py`).
 | `n`, `precision` | None | trajectories, or the target standard error (then n is sized from it) |
 | `stopping` | None | [StopRule](stopping.md) for simultaneous exact mean precision. Supply `n` as the hard cap. |
 | `mfk_ssa` | False | Select [adaptive MFK–SSA](mfk_hybrid.md) with a positive accuracy limit and [cost-based exact validation](v19_execution.md). |
-| `mfk_device` | "cpu" | Set `"gpu"` with `mfk_ssa=True` for [CUDA hybrid production](cuda_mfk.md). Include the selected device in `devices`. |
+| `mfk_device` | "cpu" | Set `"gpu"` with `mfk_ssa=True` for [CUDA hybrid production](cuda_mfk.md) or `"gpu-auto"` for a [CUDA-only exact versus checked decision](../ssafpga/gpu_policy.py). Include the selected device in `devices`. |
+| `board_image` | "auto" | [v19 image choice](v19_board.md) for exact batches. Options are `auto`, `loaded`, `direct`, `array` and `ddr`. |
+| `board_runs` | 1 | Number of calls expected to share a board load when ranking v19 images. |
 | `persistent_cuda` | True | Reuse a [double CUDA IR worker](cuda_worker.md) for v19 exact calls. Use `with Session(...) as session:` or `session.close()` to release resources. |
 | `deadline_s`, `energy_j` | None | hard limits |
 | `energy_basis` | "marginal" | or "gross" |

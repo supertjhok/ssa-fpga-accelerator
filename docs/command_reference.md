@@ -155,8 +155,10 @@ predicted and measured time and energy. Design: [supervisor_scope.md](supervisor
 | `-n N` | from `--precision`, else 10000 | trajectories |
 | `--precision P` | accuracy / 2 | target standard error, in the units of `--accuracy` |
 | `--mfk-ssa` | off | Select [adaptive MFK–SSA](mfk_hybrid.md). Requires `--accuracy` above zero. |
-| `--mfk-device cpu/gpu` | cpu | Choose the production device for `--mfk-ssa`. The [CUDA prototype](cuda_mfk.md) requires a small mass-action model and GPU permission. |
-| `--stop-atol A` | off | [Simultaneous absolute tolerance](stopping.md) for bounded exact means on CPU, GPU or W7 DDR. Requires a cap `-n N`. |
+| `--mfk-device cpu/gpu/gpu-auto` | cpu | Choose the production device for `--mfk-ssa`. The [CUDA prototype](cuda_mfk.md) requires a small mass-action model and GPU permission. [gpu-auto](../ssafpga/gpu_policy.py) selects between exact and checked CUDA for fixed n. |
+| `--board-image` | auto | [v19 board family](v19_board.md). Choose auto, loaded, direct, array or ddr. |
+| `--board-runs` | 1 | Expected calls sharing one load when ranking v19 images. |
+| `--stop-atol A` | off | [Simultaneous absolute tolerance](stopping.md) for bounded exact means on CPU, GPU or ZC706. Requires a cap `-n N`. |
 | `--no-persistent-cuda` | off | Start a separate double CUDA IR process for each v19 exact batch. See [worker setup](cuda_worker.md). |
 | `--stop-batch B`, `--confidence P` | 256, 0.95 | First batch and joint coverage for stopping |
 | `--stop-bounds LOW HIGH` | inferred for non-increasing total populations | Known support for every requested count, including rare outcomes |

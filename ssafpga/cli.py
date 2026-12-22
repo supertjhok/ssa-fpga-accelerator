@@ -205,6 +205,7 @@ def cmd_supervise(a) -> int:
         raise ValueError("stopping options require --stop-atol")
     prefs = S.Preferences(accuracy=a.accuracy, weight=a.weight, order=a.order, n=a.n, precision=a.precision,
                           stopping=stopping, mfk_ssa=a.mfk_ssa, mfk_device=a.mfk_device,
+                          board_image=a.board_image, board_runs=a.board_runs,
                           persistent_cuda=not a.no_persistent_cuda,
                           deadline_s=a.deadline, energy_j=a.energy, energy_basis=a.energy_basis, metering=a.metering,
                           board_meter=a.board_meter,
@@ -350,8 +351,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", type=int, help="trajectories (default: from --precision, else 10000)")
     p.add_argument("--precision", type=float, help="target standard error, in the units of --accuracy")
     p.add_argument("--mfk-ssa", action="store_true", help="adaptive MFK–SSA with exact validation")
-    p.add_argument("--mfk-device", choices=("cpu", "gpu"), default="cpu",
-                   help="production device for --mfk-ssa (gpu selects the CUDA prototype)")
+    p.add_argument("--mfk-device", choices=("cpu", "gpu", "gpu-auto"), default="cpu",
+                   help="production for --mfk-ssa (gpu-auto compares checked and exact CUDA)")
+    p.add_argument("--board-image", choices=("auto", "loaded", "direct", "array", "ddr"), default="auto",
+                   help="image policy for v19 exact 10G batches")
+    p.add_argument("--board-runs", type=int, default=1, help="expected calls sharing the selected image")
     p.add_argument("--no-persistent-cuda", action="store_true", help="use a separate double CUDA process for each v19 batch")
     p.add_argument("--stop-atol", type=float, help="stop at simultaneous absolute precision for bounded means, -n sets cap")
     p.add_argument("--stop-batch", type=int, default=256, help="first look size, doubled until cap")

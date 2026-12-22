@@ -43,6 +43,9 @@ def supervised(session, n, seed, hybrid):
                execution_s=r.wall_s, analysis_s=r.profile["analysis_s"], engine=r.plan.label())
     if r.n != n:
         raise RuntimeError("ensemble size changed")
+    if "gpu_policy" in r.profile:
+        row["policy"] = r.profile["gpu_policy"]
+        hybrid = row["policy"]["choice"] == "mfk_ssa"
     fallback = False
     if hybrid:
         check = r.bias_check
@@ -62,15 +65,18 @@ def supervised(session, n, seed, hybrid):
             if not cuda["persistent"]:
                 raise RuntimeError("missing exact CUDA worker")
             row.update(gpu=cuda["gpu"])
+        if "direct" in r.chunks[0]:
+            row.update(direct=r.chunks[0]["direct"])
         if "w7" in r.chunks[0]:
             w7 = r.chunks[0]["w7"]
             row.update({k: w7[k] for k in ("jobs", "run_s", "retries", "image_id", "warm_tables",
-                                           "candidates", "hits", "misses", "recalibrations")})
+                                           "candidates", "hits", "misses", "recalibrations", "active_lanes",
+                                           "load_s", "selector") if k in w7})
     row["events"] = audit(n, row["mean"], counter)
     return row
 
 
-def measure(folder, device, mode, n, repeats, meters, supply=None, tolerance=.4, power=None):
+def measure(folder, device, mode, n, repeats, meters, supply=None, tolerance=.4, power=None, board_image="auto"):
     tag = f"{device}_{mode}_{n}"
     supervise.LOG = folder / (tag + ".jsonl")
     with ExitStack() as stack:
@@ -83,11 +89,12 @@ def measure(folder, device, mode, n, repeats, meters, supply=None, tolerance=.4,
             def call(seed):
                 return direct(engine, p, n, seed)
         else:
-            hybrid = mode == "checked"
+            hybrid = mode in ("checked", "auto")
             prefs = Preferences(n=n, threads=20, order=2, metering="off", devices=(device,),
-                                mfk_ssa=hybrid, mfk_device=device if hybrid else "cpu",
+                                board_image=board_image,
+                                mfk_ssa=hybrid, mfk_device="gpu-auto" if mode == "auto" else device if hybrid else "cpu",
                                 accuracy=tolerance if hybrid else 0., pilot_s=.25,
-                                check_power=power, fallback_max=1e6 if tolerance < .4 else 5.,
+                                check_power=power, fallback_max=1e6 if mode == "checked" and tolerance < .4 else 5.,
                                 stopping=None if hybrid else StopRule(500., batch=n))
             session = stack.enter_context(Session(MODEL, 1., prefs))
 
@@ -124,7 +131,7 @@ def measure(folder, device, mode, n, repeats, meters, supply=None, tolerance=.4,
             if supply:
                 window.update(samples=[[v.t-start, v.volts, v.amps, v.watts] for v in samples[left:right+1]],
                               max_gap_s=reading["board_max_gap_s"])
-            if mode == "checked":
+            if mode == "checked" or (mode == "auto" and all("check_s" in x for x in rows)):
                 for key in ("check_s", "production_s"):
                     window[key] = sum(q[key] for q in rows)/repeats
                 window["fallbacks"] = sum(q["fallback"] for q in rows)

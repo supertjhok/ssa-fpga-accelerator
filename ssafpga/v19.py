@@ -53,16 +53,18 @@ class ExactJobs:
             if devices.board is None:
                 devices.board = ExactBoard()
             e = devices.board
+            e.policy, e.reuse = prefs.board_image, prefs.board_runs
             previous = e.image_id
             counts = self.batches.copy()
             if prefs.mfk_ssa:
                 # A two-stage check can fall back after either look.
                 counts.extend([n] + [n-t for t in targets if n > t])
-            why = e.probe(p, counts)
-            if why or e.image_id != previous:
+            why = e.probe(p, counts, scheduled=self.batches)
+            if why or e.image_id != previous or e.loaded != e.variant:
                 devices.warm.discard(e.name)
             if not why:
                 self.board_id, self.lanes = e.image_id, e.width
+                prof["board_images"] = e.choices
             self._register(e, why)
 
     def _register(self, engine, why):
@@ -76,7 +78,7 @@ class ExactJobs:
     def rank(self, batches, **extra):
         return v19_cost.rank(self.p, self.prefs, self.names, batches, learned=self.learned,
                              persistent=self.persistent, warm=self.devices.warm, board_image_id=self.board_id,
-                             lanes=self.lanes, **extra)
+                             lanes=self.lanes, board_choice=self.prof.get("board_images", [None])[0], **extra)
 
     def prepare(self, name):
         self.engines[name].prepare(self.p, self.prefs.threads)
