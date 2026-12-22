@@ -25,6 +25,11 @@ reproducible. Record future FPGA changes under W7 separately.
 | **v20, after v19** | Large-scale spatial simulation and checkpointing | **Open.** [Lattice engines](../ssafpga/engines.py) run on CPU, GPU and FPGA. Demonstrate scaling on a larger spatial workload and durable restart across processes. A Session snapshot or a cached model cannot restore an interrupted trajectory. |
 | **W8, in parallel** | Scientific interoperability, user interface and forward simulation for optimization | **Built for the documented profiles.** [Portable CSV/HDF5 and SED-ML/OMEX](exchange.md) passed a [three-model COPASI round trip](../study/results/w8_exchange.json). [ForwardModel and fit](forward.md) support external optimizers and weighted rate fitting to measured means. The initial scope is fixed-grid CPU ensembles and one uniform SSA task per archive. |
 
+The [v19 accelerator assessment](v19_accelerators.md) compares 20-thread
+CPU RSSA, double-precision CUDA SSA and W7 v21 on the ZC706 over 10G.
+It identifies existing interfaces for exact batches and the changes
+needed for adaptive execution. Production v19 routing remains CPU-only.
+
 ### Acceptance checks
 
 1. **v19.** Separate Monte Carlo uncertainty from approximation bias.

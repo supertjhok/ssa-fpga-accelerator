@@ -1,0 +1,224 @@
+{
+  "image": "0x55c10101",
+  "server": 21,
+  "transport": "10G",
+  "decay_seed": 23,
+  "exact_seed": 49,
+  "hybrid_seed": 23,
+  "hybrid_n": 2048,
+  "experiments": [
+    {
+      "initial": [
+        8
+      ],
+      "upload": {
+        "words": 3086,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.00244609999936074
+      },
+      "jobs": 69,
+      "events": 5602,
+      "retries": 0,
+      "recalibrations": 0,
+      "tail_sizes": [
+        11
+      ],
+      "stopping": [
+        {
+          "method": "empirical Bernstein",
+          "statistic": "mean",
+          "targets": [
+            256,
+            512,
+            1024,
+            2048,
+            4096,
+            8192
+          ],
+          "cap": 8192,
+          "confidence": 0.95,
+          "atol": 0.3,
+          "bounds": [
+            0.0,
+            8.0
+          ],
+          "support": "non-increasing population",
+          "cells": 1,
+          "looks": [
+            {
+              "n": 256,
+              "max_error": 0.7577264544998501
+            },
+            {
+              "n": 512,
+              "max_error": 0.43947692849614883
+            },
+            {
+              "n": 1024,
+              "max_error": 0.26629351042716776
+            }
+          ],
+          "status": "reached",
+          "lower": [
+            2.6614408645728322
+          ],
+          "upper": [
+            3.1940278854271678
+          ],
+          "max_error": 0.26629351042716776,
+          "reason": "absolute tolerance",
+          "elapsed_s": 0.19328719999612076,
+          "n": 1024,
+          "mean": [
+            2.927734375
+          ]
+        },
+        {
+          "method": "empirical Bernstein",
+          "statistic": "mean",
+          "targets": [
+            32,
+            64,
+            75
+          ],
+          "cap": 75,
+          "confidence": 0.95,
+          "atol": 0.001,
+          "bounds": [
+            0.0,
+            8.0
+          ],
+          "support": "non-increasing population",
+          "cells": 1,
+          "looks": [
+            {
+              "n": 32,
+              "max_error": 4.090081915724219
+            },
+            {
+              "n": 64,
+              "max_error": 2.1657469213940903
+            },
+            {
+              "n": 75,
+              "max_error": 1.8940195576004537
+            }
+          ],
+          "status": "unresolved",
+          "lower": [
+            0.6659804423995463
+          ],
+          "upper": [
+            4.4540195576004535
+          ],
+          "max_error": 1.8940195576004537,
+          "reason": "trajectory cap",
+          "elapsed_s": 0.010373199998866767,
+          "n": 75,
+          "mean": [
+            2.56
+          ]
+        }
+      ]
+    },
+    {
+      "initial": [
+        128,
+        0,
+        0
+      ],
+      "upload": {
+        "words": 3097,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0022810999944340438
+      },
+      "jobs": 189,
+      "events": 243705,
+      "retries": 0,
+      "recalibrations": 0,
+      "tail_sizes": [
+        8,
+        8,
+        8
+      ],
+      "n": 1000,
+      "calls_s": [
+        0.13583590000052936,
+        0.13199509999685688,
+        0.12883659999351948
+      ],
+      "median_s": 0.13199509999685688,
+      "mean": [
+        43.46600000000001,
+        77.93599999999998,
+        3.2989999999999995
+      ],
+      "var": [
+        26.16701101101102,
+        30.75666066066065,
+        2.8024014014014016
+      ],
+      "validation": "unresolved",
+      "worst": {
+        "mean": 0.03139864035707898,
+        "var": 0.19880944290219196
+      },
+      "upper": {
+        "mean": 0.16935794693863243,
+        "var": 0.4229793480933648
+      }
+    },
+    {
+      "initial": [
+        100000,
+        0,
+        0
+      ],
+      "upload": {
+        "words": 3097,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0025129999994533136
+      },
+      "jobs": 189,
+      "events": 189635250,
+      "retries": 0,
+      "recalibrations": 0,
+      "tail_sizes": [
+        8,
+        8,
+        8
+      ],
+      "n": 1000,
+      "calls_s": [
+        1.27140320000035,
+        1.263578400001279,
+        1.2708500999942771
+      ],
+      "median_s": 1.2708500999942771,
+      "mean": [
+        36784.594000000005,
+        63208.094,
+        3.6559999999999997
+      ],
+      "var": [
+        22470.11327727732,
+        22475.134298298282,
+        3.7494134134134143
+      ],
+      "validation": "pass",
+      "worst": {
+        "mean": 0.008948905207873972,
+        "var": 0.02780455246343929
+      },
+      "upper": {
+        "mean": 0.135740483748971,
+        "var": 0.24597005804398125
+      }
+    }
+  ],
+  "checked_jobs": 447,
+  "checked_trajectories": 7099
+}
