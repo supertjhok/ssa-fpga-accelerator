@@ -43,7 +43,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_II2)
+#if defined(SSA_W7_WINDOW)
+    REG[0]=0x55c40101u;
+#elif defined(SSA_W7_II2)
     REG[0]=0x55c30101u;
 #elif defined(SSA_W7_BURST)
     REG[0]=0x55c20101u;
@@ -77,7 +79,20 @@ int main(void) {
             REG[133]=(REG[133]&0xfffff000)|(2600+drift[runs++%6]);
         }
         run_program(buf,size);
+#ifdef W7_ACTIVITY
+        // Capture the native firmware's actual cold setup and PL DDR
+        // payloads for a full-size XSim run, before any synthetic replay.
+        if (buf[0]==RUN) {
+            fwrite(&used,4,1,stdout);
+            fwrite(&global[1],8,1,stdout);
+            fwrite(commands,8,used,stdout);
+            fwrite(packed,1,sizeof packed,stdout);
+            fwrite(edge_ids,1,sizeof edge_ids,stdout);
+            fwrite(spill,1,sizeof spill,stdout);
+        }
+#else
         if (buf[0]==RUN) fwrite(out,4,HEADER,stdout);
+#endif
         continue;
 #elif defined(SSA_W7_DDR_HP)
         run_program(buf,size);

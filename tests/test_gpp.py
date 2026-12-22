@@ -10,6 +10,7 @@ from ssafpga.moments import Moments
 def test_release_comparison_windows():
     from study.w7_pair import SERIES, audit_window, release
     from ssafpga import images
+    assert tuple(map(release, SERIES["window"])) == (images.W7_DDR_II2, images.W7_DDR_WINDOW)
     assert tuple(map(release, SERIES["ii2"])) == (images.W7_DDR_BURST, images.W7_DDR_II2)
     assert tuple(map(release, SERIES["quad"])) == (images.W7_DDR_PAIR, images.W7_DDR_QUAD)
     rows = [[k/10, 12., 1., 12.] for k in range(-1, 22)]
@@ -26,6 +27,24 @@ def test_release_comparison_windows():
     rows[10][3] = 9.
     with pytest.raises(ValueError, match="trace mismatch"):
         audit_window(trial)
+
+
+def test_w7_rail_windows():
+    from study.w7_rails import summarize
+    rows = [[k/10, 12., 1., 12.] for k in range(-1, 22)]
+    trial = dict(gpp.integrate([gpp.Reading(*r) for r in rows], 0., 2., 10),
+                 trace_s_V_A_W=rows, ticks=[0, 2000])
+    # Five 1 V, 1 A channels sampled every 20 ms.
+    trace = [[i*20, i, 0]+[1]*24 for i in range(100)]
+    out = summarize(trial, trace, [0]*12, 1000)
+    assert out["VCCINT"]["w"] == 1 and out["total_w"] == 5
+    with pytest.raises(ValueError, match="markers"):
+        summarize(trial, trace, [0]*12, 900)
+    with pytest.raises(ValueError, match="coverage"):
+        summarize(trial, trace[:80], [0]*12, 1000)
+    trace[20][2] = 1
+    with pytest.raises(ValueError, match="coverage"):
+        summarize(trial, trace, [0]*12, 1000)
 
 
 def test_repair_counter_audit():

@@ -2,7 +2,7 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0) (
     output logic [31:0] profile [8],
     output logic [31:0] mixed_reads,meta_stalls,
     output logic [2:0] peak_meta,
@@ -71,8 +71,10 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     wire [255:0] ahead_data;
     wire ahead_valid,read_credit;
     if (PREFETCH) begin : stream
-        // Scan at most eight entries ahead of pos. This stays inside
-        // the current and next CSR lines, both retained until issue.
+        // The window counts edges, independently of bridge read credits.
+        // Keep a wrap bit on both rings, including when every token
+        // requests a distinct pair and all responses have arrived.
+        localparam integer TW = WINDOW ? 5 : 3;
         // One token per edge, one response per distinct external pair.
         logic [17:0] scan;
         logic scanning,sampled,decoded;
@@ -81,9 +83,9 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         logic [15:0] id;
         logic [14:0] prior_tag;
         logic prior_valid;
-        logic [3:0] head,tail;
-        logic [1:0] tokens [8];
-        wire full = head[2:0]==tail[2:0] && head[3]!=tail[3];
+        logic [TW:0] head,tail;
+        logic [1:0] tokens [1<<TW];
+        wire full = head[TW-1:0]==tail[TW-1:0] && head[TW]!=tail[TW];
         wire external_id = id>=16'd24576;
         wire distinct_pair = external_id && (!prior_valid || prior_tag!=id[15:1]);
         wire advance = decoded && !full && (!distinct_pair || meta_req);
@@ -148,7 +150,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 sampled <= scanning && ahead_valid && !advance && !full;
                 decoded <= (II2 ? scanning && ahead_valid : sampled) && !advance;
                 if (advance) begin
-                    tokens[tail[2:0]] <= {distinct_pair,id[0]};
+                    tokens[tail[TW-1:0]] <= {distinct_pair,id[0]};
                     tail <= tail+1'b1;
                     scan <= scan+1'b1;
                     scanning <= scan+1'b1<limit;
@@ -162,11 +164,11 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
 
         // A response always has a reserved token until it is consumed.
         // The next half of the same pair reuses the last retired line.
-        logic [3:0] produced,consumed;
-        (* ram_style="distributed" *) logic [255:0] replies [8];
+        logic [TW:0] produced,consumed;
+        (* ram_style="distributed" *) logic [255:0] replies [1<<TW];
         logic [255:0] previous;
-        wire [1:0] token = tokens[head[2:0]];
-        wire [255:0] line = token[1] ? replies[consumed[2:0]] : previous;
+        wire [1:0] token = tokens[head[TW-1:0]];
+        wire [255:0] line = token[1] ? replies[consumed[TW-1:0]] : previous;
         assign spill_data = token[0] ? line[234:128] : line[106:0];
         assign record_ready = head!=tail && (!token[1] || produced!=consumed);
         always_ff @(posedge clk) begin
@@ -176,7 +178,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 consumed <= 0;
             end else begin
                 if (meta_reply) begin
-                    replies[produced[2:0]] <= edge_data;
+                    replies[produced[TW-1:0]] <= edge_data;
                     produced <= produced+1'b1;
                 end
                 if (issue) begin
@@ -278,19 +280,21 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         assign {meta_req,meta_line,spill_data} = 0;
     end
     if (PIPE) begin : prefetch
-        // Reserve both ping-pong buffers during the population scan.
-        // Only request lines intersecting this CSR row. In-order replies
-        // alternate banks even when the row starts at an odd line.
-        logic [255:0] lines [2];
-        logic [1:0] reserved,available;
+        // A 32-edge lookahead can touch three 16-edge lines including
+        // the one being issued. The fourth bank can fetch the next line.
+        // Request only lines intersecting the row, retain until issue.
+        localparam integer LB = WINDOW ? 2 : 1;
+        logic [255:0] lines [1<<LB];
+        logic [(1<<LB)-1:0] reserved,available;
         logic [13:0] next_line,last_line;
-        logic returning,active;
-        assign edge_req = active && !reserved[next_line[0]] && !abort_job && (!PREFETCH || read_credit);
-        assign ahead_data = lines[ahead[4]];
-        assign ahead_valid = available[ahead[4]];
+        logic [LB-1:0] returning;
+        logic active;
+        assign edge_req = active && !reserved[next_line[LB-1:0]] && !abort_job && (!PREFETCH || read_credit);
+        assign ahead_data = lines[ahead[3+LB:4]];
+        assign ahead_valid = available[ahead[3+LB:4]];
         assign edge_line = next_line;
-        assign edge_hit = available[pos[4]];
-        assign edge_buffer = lines[pos[4]];
+        assign edge_hit = available[pos[3+LB:4]];
+        assign edge_buffer = lines[pos[3+LB:4]];
         wire [17:0] last_edge = limit-1'b1;
         always_ff @(posedge clk) begin
             if (rst || init || abort_job || error) begin
@@ -300,24 +304,24 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
             end else if (state==TEST) begin
                 next_line <= pos[17:4];
                 last_line <= last_edge[17:4];
-                returning <= pos[4];
+                returning <= pos[3+LB:4];
                 active <= !marked[species[5:0]] && pos<limit;
                 reserved <= 0;
                 available <= 0;
             end else begin
                 if (edge_req) begin
-                    reserved[next_line[0]] <= 1;
+                    reserved[next_line[LB-1:0]] <= 1;
                     next_line <= next_line+1'b1;
                     active <= next_line!=last_line;
                 end
                 if (edge_reply && state!=IDLE) begin
                     available[returning] <= 1;
                     lines[returning] <= edge_data;
-                    returning <= !returning;
+                    returning <= returning+1'b1;
                 end
                 if (issue && &pos[3:0]) begin
-                    reserved[pos[4]] <= 0;
-                    available[pos[4]] <= 0;
+                    reserved[pos[3+LB:4]] <= 0;
+                    available[pos[3+LB:4]] <= 0;
                 end
             end
         end

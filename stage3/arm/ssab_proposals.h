@@ -194,7 +194,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_II2)
+#if defined(SSA_W7_WINDOW)
+    if (REG[0]!=0x55c40101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_II2)
     if (REG[0]!=0x55c30101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_BURST)
     if (REG[0]!=0x55c20101u || (REG[1]&1)) fail(39,0);

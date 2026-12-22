@@ -36,7 +36,9 @@ W7_DDR_PAIR = "img_w7_ddr_pair_net"
 W7_DDR_QUAD = "img_w7_ddr_quad_net"
 W7_DDR_BURST = "img_w7_ddr_burst_net"
 W7_DDR_II2 = "img_w7_ddr_ii2_net"
-BURST_IMAGES = (W7_DDR_II2, W7_DDR_BURST)
+W7_DDR_WINDOW = "img_w7_ddr_window_net"
+II2_IMAGES = (W7_DDR_WINDOW, W7_DDR_II2)
+BURST_IMAGES = (*II2_IMAGES, W7_DDR_BURST)
 PREFETCH_IMAGES = (*BURST_IMAGES, W7_DDR_QUAD, W7_DDR_PAIR, W7_DDR_PREFETCH)
 WIDE_IMAGES = (*PREFETCH_IMAGES, W7_DDR_WIDE)
 FLOW_IMAGES = (*WIDE_IMAGES, W7_DDR_FLOW)
@@ -45,13 +47,13 @@ MIG_IMAGES = (*PIPE_IMAGES, W7_DDR_MIG)
 DIRECT_DDR_IMAGES = (*MIG_IMAGES, W7_DDR_HP)
 AUTO_DDR_IMAGES = (*DIRECT_DDR_IMAGES, W7_DDR_AUTO)
 W7_SERVERS = {W7_SCAN: 6, W7: W7_VERSION, W7_ARRAY: 8, W7_FIVE: 9, W7_SHARED: 9,
-              W7_AUTO: 10, W7_DDR: 11, W7_DDR_PL: 12, W7_DDR_AUTO: 13, W7_DDR_HP: 14, W7_DDR_MIG: 15, W7_DDR_PIPE: 16, W7_DDR_FLOW: 17, W7_DDR_WIDE: 18, W7_DDR_PREFETCH: 19, W7_DDR_PAIR: 20, W7_DDR_QUAD: 21, W7_DDR_BURST: 22, W7_DDR_II2: 23}
+              W7_AUTO: 10, W7_DDR: 11, W7_DDR_PL: 12, W7_DDR_AUTO: 13, W7_DDR_HP: 14, W7_DDR_MIG: 15, W7_DDR_PIPE: 16, W7_DDR_FLOW: 17, W7_DDR_WIDE: 18, W7_DDR_PREFETCH: 19, W7_DDR_PAIR: 20, W7_DDR_QUAD: 21, W7_DDR_BURST: 22, W7_DDR_II2: 23, W7_DDR_WINDOW: 24}
 RELEASES = {
     W7_SCAN: 0x55B20100, W7: 0x55B30101, W7_ARRAY: 0x55B40401,
     W7_FIVE: 0x55B50501, W7_SHARED: 0x55B50502,
     W7_AUTO: 0x55B60501, W7_DDR: 0x55B70101, W7_DDR_PL: 0x55B80101, W7_DDR_AUTO: 0x55B90101,
     W7_DDR_HP: 0x55BA0101, W7_DDR_MIG: 0x55BB0101, W7_DDR_PIPE: 0x55BC0101, W7_DDR_FLOW: 0x55BD0101,
-    W7_DDR_WIDE: 0x55BE0101, W7_DDR_PREFETCH: 0x55BF0101, W7_DDR_PAIR: 0x55C00101, W7_DDR_QUAD: 0x55C10101, W7_DDR_BURST: 0x55C20101, W7_DDR_II2: 0x55C30101,
+    W7_DDR_WIDE: 0x55BE0101, W7_DDR_PREFETCH: 0x55BF0101, W7_DDR_PAIR: 0x55C00101, W7_DDR_QUAD: 0x55C10101, W7_DDR_BURST: 0x55C20101, W7_DDR_II2: 0x55C30101, W7_DDR_WINDOW: 0x55C40101,
     "img_9x16x16_net": 0x55A10910, "img_7x24x16_net": 0x55A10718, "img_5x32x16_net": 0x55A10520,
     "img_8x16x16_w5b_net": 0x55A30810, "img_6x24x16_w5b_net": 0x55A30618, "img_5x32x16_w5b_net": 0x55A30520,
     "img_vx4x16x16_net": 0x55A10410, "img_vx4x16x16_refined_net": 0x55A20410,
@@ -162,6 +164,7 @@ def main():
     parser.add_argument("--w7-auto-server", type=Path, help="tested W7 v10 autonomous server")
     parser.add_argument("--w7-ddr-server", type=Path, help="tested W7 v11 DDR server")
     parser.add_argument("--w7-ddr-pl-server", type=Path, help="tested W7 v12 DDR proposal server")
+    parser.add_argument("--w7-ddr-window-server", type=Path, help="W7 v24 32-token repair server")
     parser.add_argument("--w7-ddr-ii2-server", type=Path, help="tested W7 v23 two-clock repair server")
     parser.add_argument("--w7-ddr-burst-server", type=Path, help="tested W7 v22 programmable server")
     parser.add_argument("--w7-ddr-quad-server", type=Path, help="tested W7 v21 four-way cold selector server")
@@ -192,7 +195,8 @@ def main():
                    W7_DDR_PAIR: args.w7_ddr_pair_server,
                    W7_DDR_QUAD: args.w7_ddr_quad_server,
                    W7_DDR_BURST: args.w7_ddr_burst_server,
-                   W7_DDR_II2: args.w7_ddr_ii2_server}.get(name)
+                   W7_DDR_II2: args.w7_ddr_ii2_server,
+                   W7_DDR_WINDOW: args.w7_ddr_window_server}.get(name)
             if args.save and elf:
                 archive(name, elf, W7_SERVERS[name])
             elif not (store() / name).exists():

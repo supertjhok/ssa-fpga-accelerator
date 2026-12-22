@@ -97,7 +97,11 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
         # Zero-rate dependencies leave the reference trajectory unchanged.
         # Cross several CSR line boundaries with alternating paired and
         # scattered reads, including a wrap of every response FIFO.
-        extra = [32000+4*k+i for k in range(14) for i in (0,1,3)] if long_rows else []
+        extra = [32000+4*k+i for k in range(27) for i in (0,1,3)] if long_rows else []
+        if long_rows:
+            # The scanner can queue local tokens while the first spill
+            # waits for a return, independently of the seven read credits.
+            extra[2:2] = range(100, 136)
         edge = (245760-12 if wide else 163840-12 if pipe else 131072)-sum(len(dict(r.factors)) for r in lane.channels)
         edge -= 4*len(extra)
         for i in (a,b,c,d):
@@ -165,6 +169,46 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
     print(slots, "slots", len(trace), "proposals", len(pauses), "pauses")
 
 
+def activity(build, path, horizon, window):
+    """Use the native firmware to produce the same HP0 commands and MIG layout as hardware."""
+    import shutil
+    import struct
+    import subprocess
+    import sys
+    sys.path.insert(0, str(HERE.parent))
+    from ssafpga import config, Model, images, ddr
+
+    variant = images.W7_DDR_WINDOW if window else images.W7_DDR_II2
+    program = ddr.compile_model(Model.load(path), horizon, variant=variant)
+    cmd = program.command(73, 16, program.pins[:5])
+    ref = program.lane.run(16, 73, deferred=True)
+    env = config.tool_env()
+    gcc = shutil.which("gcc", path=env["PATH"])
+    flags = "PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2".split()
+    if window:
+        flags.append("WINDOW")
+    fw = build/"activity.exe"
+    subprocess.run([gcc, "-O2", "-std=c11", "-DW7_ACTIVITY", *("-DSSA_W7_"+s for s in flags),
+                    str(HERE.parent/"stage3/arm/test_ddr.c"), "-o", str(fw)], env=env, check=True)
+    data = b"".join(struct.pack(f"<{len(c)+1}I", len(c), *c) for c in (*program.chunks(), cmd))
+    raw = subprocess.run([str(fw)], input=data, stdout=subprocess.PIPE, env=env, check=True).stdout
+    count, total = struct.unpack_from("<IQ", raw)
+    offset = 12 + 8*count
+    if len(raw) != offset + 64512*32 or count%16:
+        raise RuntimeError("unexpected firmware output")
+    with (build/"activity.txt").open("w") as f:
+        print(count, f"{total:x}", file=f)
+        for width, start, end in ((8, 12, offset), (32, offset, len(raw))):
+            for pos in range(start, end, width):
+                print(raw[pos:pos+width][::-1].hex(), file=f)
+        print(f'1 3 {ref["candidates"]:x}\n1 4 {ref["events"]:x}', file=f)
+        for i in range(len(program.lane.initial)):
+            print(f"0 d {i:x}", file=f)
+            for k, row in enumerate(ref["final"]):
+                print(f"1 {32+k:x} {row[i]:x}", file=f)
+    print(variant, path, "ticket", program.ticket, "events", ref["events"], "HP0 commands", count)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--auto",action="store_true")
@@ -176,11 +220,14 @@ if __name__ == "__main__":
     parser.add_argument("--quad", action="store_true")
     parser.add_argument("--burst", action="store_true")
     parser.add_argument("--ii2", action="store_true")
+    parser.add_argument("--window", action="store_true")
+    parser.add_argument("--activity", help="capture a staged run on a .net model to W7 SAIF")
+    parser.add_argument("--horizon", type=float, default=.02)
     parser.add_argument("--pair", action="store_true")
     parser.add_argument("--prefetch", action="store_true")
     args = parser.parse_args()
     # Each generation retains the preceding generation's features.
-    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2")
+    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2", "window")
     enabled = [name for name in releases if getattr(args, name)]
     suffix = ""
     if enabled:
@@ -188,6 +235,10 @@ if __name__ == "__main__":
         for name in releases[:releases.index(enabled[-1])+1]:
             setattr(args, name, True)
     hp, auto = args.hp, args.auto
+    if args.activity:
+        if not args.ii2:
+            parser.error("--activity requires --ii2 or --window")
+        suffix += "_activity"
     build = HERE / f"build/w7_ddr{suffix}_sim"
     build.mkdir(parents=True, exist_ok=True)
     model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
@@ -220,6 +271,29 @@ if __name__ == "__main__":
                 str(HERE/"tb/tb_lane_b_ddr.sv")]
     if args.pair:
         sources.append(str(HERE/"tb/tb_lane_b_ddr_pair.sv"))
+    if args.activity:
+        activity(build, args.activity, args.horizon, args.window)
+        run([tool("xvlog"), "-sv", *defines, "-d", "DDR_ACTIVITY", *sources], build)
+        run([tool("xelab"), "-O3", "-debug", "typical", "tb_lane_b_ddr", "-s", "activity"], build)
+        (build/"trace.tcl").write_text("""run all
+open_saif w7.saif
+log_saif [get_objects -r /tb_lane_b_ddr/dut/*]
+run all
+close_saif
+run all
+quit
+""")
+        out = run([tool("xsim"), "activity", "-tclbatch", "trace.tcl"], build)
+        if "PASS W7 ACTIVITY" not in out or "Fatal:" in out or "ERROR:" in out:
+            raise SystemExit(out[-2000:])
+        print(*(line for line in out.splitlines() if "W7 ACTIVITY" in line), sep="\n")
+        # The RTL dump includes every bit of unpacked RAMs (over 1 GB).
+        # Only propagate signals with at most one index into the netlist.
+        with (build/"w7.saif").open("rb") as raw, (build/"scalar.saif").open("wb") as out:
+            for line in raw:
+                if b"\\]\\[" not in line:
+                    out.write(line)
+        raise SystemExit(0)
     run([tool("xvlog"), "-sv", *defines, *sources], build)
     if args.pair:
         run([tool("xelab"), "-O3", "tb_lane_b_ddr_pair", "-s", "boundaries"], build)
@@ -232,3 +306,5 @@ if __name__ == "__main__":
     if "PASS DDR proposal" not in out or "Fatal:" in out:
         raise SystemExit(out[-2000:])
     print(next(line for line in out.splitlines() if "PASS DDR proposal" in line))
+    if args.prefetch:
+        print(next(line for line in out.splitlines() if "Peak repair tokens" in line))

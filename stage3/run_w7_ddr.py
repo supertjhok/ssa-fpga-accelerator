@@ -21,6 +21,7 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--window", images.W7_DDR_WINDOW, "32-token repair prefetch and seven shared reads"),
         ("--ii2", images.W7_DDR_II2, "two-clock repair and memory stall counters"),
         ("--burst", images.W7_DDR_BURST, "eight-way cold search and pipelined repair"),
         ("--quad", images.W7_DDR_QUAD, "four-way cold search"),
@@ -148,12 +149,12 @@ def check_capacity(link, variant=images.W7_DDR):
         if variant in images.PREFETCH_IMAGES:
             for row in rows[1:]:
                 # This contiguous CSR walk pairs successive IDs. Eight
-                # queued tokens cover only four complete metadata pairs.
-                # Strided rows exercise the larger outstanding-read budget.
+                # tokens cover four complete pairs, 32 cover sixteen.
+                # Edge and metadata reads still share the bridge budget.
                 peak = row["peak_metadata_reads"]
                 mixed = row["mixed_reads"]
                 print(f"Capacity peak {row['peak_reads']} total, {peak} metadata, {mixed} mixed reads", flush=True)
-                if peak < 4 or not mixed:
+                if not 4 <= peak <= row["peak_reads"] <= (7 if variant in images.BURST_IMAGES else 4) or not mixed:
                     raise RuntimeError(f"repair prefetch failed to overlap reads ({peak=}, {mixed=})")
                 if row["metadata_reads"] != (row["updates"]//limit)*((limit-24576)//2):
                     raise RuntimeError("full dependency rows did not reuse paired repair records")

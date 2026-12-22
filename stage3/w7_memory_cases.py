@@ -94,7 +94,7 @@ def verify(folder, variant, sweep=False):
                 print("PASS", path.stem, seed, "five consecutive launches", flush=True)
             if variant in images.WIDE_IMAGES and not all(any(r[k] for r in case["runs"]) for k in ("early_searches", "overlap_rounds")):
                 raise RuntimeError(f"no concurrent cold selection for {path.stem}")
-            if variant == images.W7_DDR_II2 and path.stem == "repair":
+            if variant in images.II2_IMAGES and path.stem == "repair":
                 if any(not r["repair_cycles"]["two_clock_issues"] for r in case["runs"]):
                     raise RuntimeError("local rows did not issue at interval two")
             if variant in images.BURST_IMAGES and path.stem == "stride60":
@@ -170,7 +170,7 @@ if __name__ == "__main__":
     for name, description in (("flow", "v17 continuous issue"), ("wide", "v18 large models"),
                               ("prefetch", "v19 concurrent repair prefetch"), ("pair", "v20 paired cold search"),
                               ("quad", "v21 four-way cold search"), ("burst", "v22 pipelined repair"),
-                              ("ii2", "v23 two-clock repair")):
+                              ("ii2", "v23 two-clock repair"), ("window", "v24 32-token repair")):
         release.add_argument("--"+name, action="store_const", dest="release", const=name, help=description)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sweep", action="store_true", help="verify BCR at each slot count instead of pin stress")

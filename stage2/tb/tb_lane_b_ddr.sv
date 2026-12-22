@@ -37,6 +37,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit FLOW=0;
 `endif
+`ifdef DDR_WINDOW
+    localparam bit WINDOW=1;
+`else
+    localparam bit WINDOW=0;
+`endif
 `ifdef DDR_II2
     localparam bit II2=1;
 `else
@@ -73,18 +78,22 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
     logic [127:0] payload_meta;
     logic [31:0] status, masks, field;
+`ifdef DDR_ACTIVITY
+    logic [63:0] commands [655360];
+`else
     logic [63:0] commands [4096];
+`endif
     int ncommands=0;
     bit collect=HP;
     int inject=0,flip=0,rejected=0;
     logic [255:0] edges=0,prior_edges=0;
-    logic [255:0] long_edges [16];
+    logic [255:0] long_edges [32];
     int high_water=0;
     bit mixed_seen,full_meta;
     always @(posedge clk) if (PREFETCH && !rst) begin
@@ -125,7 +134,11 @@ module tb_lane_b_ddr;
             cycle <= cycle+1;
             // Model refresh stalls and consecutive returns from queued
             // descriptors, including slots that share a counts bank.
+`ifdef DDR_ACTIVITY
+            app_rdy <= cycle%8!=0;
+`else
             app_rdy <= PIPE ? cycle%1024<16 : cycle%4==1;
+`endif
             app_wdf_rdy <= cycle%3==2;
             app_rd_data_valid <= returning[LAT-1];
             app_rd_data <= responses[cycle%LAT];
@@ -137,13 +150,16 @@ module tb_lane_b_ddr;
                     returning[0] <= 1;
                     responses[cycle%LAT] <= memory[app_addr>>3];
                     if ((app_addr>>3)<=LAST) begin
+`ifndef DDR_ACTIVITY
                         if (app_addr>>3 != LAST) $fatal(1,"wrong PL descriptor address");
+`endif
                         cold++;
                     end
                 end
             end
         end
     end
+`ifndef DDR_ACTIVITY
     if (FLOW) begin : check_overlap
         // A later round must actually overlap its predecessor. Every
         // published draw belongs to a clean slot with no pending replay.
@@ -183,15 +199,24 @@ module tb_lane_b_ddr;
         wire [17:0] pos = dut.automatic_service.repair.pos;
         wire [17:0] scan = dut.automatic_service.repair.stream.scan;
         logic [15:0] index;
+        int peak_tokens;
+        wire [5:0] queued = (dut.automatic_service.repair.stream.tail -
+                             dut.automatic_service.repair.stream.head) & (WINDOW ? 63 : 15);
         always @(posedge clk) if (!rst && !dut.init && !flip) begin
+            if (queued > peak_tokens) peak_tokens <= queued;
+            if (queued > (WINDOW ? 32 : 8)) $fatal(1,"token overflow");
             if (dut.automatic_service.repair.stream.scanning &&
-                    (scan<pos || scan-pos>8)) $fatal(1,"invalid CSR lookahead");
+                    (scan<pos || scan-pos!=queued)) $fatal(1,"invalid CSR lookahead");
             if (dut.automatic_service.repair.issue) begin
-                index = long_edges[pos[7:4]][pos[3:0]*16 +: 16];
+                index = long_edges[pos[8:4]][pos[3:0]*16 +: 16];
                 if (index>=24576 && dut.automatic_service.repair.spill_data !==
                         memory[33792+(index>>1)][128*index[0] +: 107])
                     $fatal(1,"wrong repair metadata for reaction %d",index);
             end
+        end
+        final begin
+            $display("Peak repair tokens %0d",peak_tokens);
+            if (II2 && peak_tokens!=(WINDOW ? 32 : 8)) $fatal(1,"window never filled");
         end
     end
     if (PIPE) begin : check_retirement
@@ -203,6 +228,7 @@ module tb_lane_b_ddr;
         end
         final if (!sodimm.burst_pairs) $fatal(1,"no consecutive MIG read replies");
     end
+`endif
     task automatic put_line(input logic [15:0] a,input logic [255:0] v);
         memory[a]={~{v[248:0],v[255:249]} ^ {240'd0,a},v};
     endtask
@@ -265,13 +291,58 @@ module tb_lane_b_ddr;
         do rd(1,status); while (status[0]);
         if (status[2]) $fatal(1,"fault at line %d",line_no);
     endtask
+`ifdef DDR_ACTIVITY
+    // The SAIF window spans a complete staged run. Keep setup traffic,
+    // end-state validation and the testbench itself outside the trace.
+    initial begin : activity
+        logic [255:0] raw;
+        logic [63:0] total;
+        f=$fopen("activity.txt","r");
+        if ($fscanf(f,"%d %h",ncommands,total)!=2 || ncommands<16 || ncommands>655360)
+            $fatal(1,"missing setup");
+        for (int i=0;i<ncommands;i++)
+            if ($fscanf(f,"%h",commands[i])!=1) $fatal(1,"bad HP0 stream");
+        for (int i=0;i<64512;i++) begin
+            if ($fscanf(f,"%h",raw)!=1) $fatal(1,"bad DDR contents");
+            put_line(i,raw);
+        end
+        repeat(5) @(negedge clk);
+        rst=0;
+        wr(128,'h100000);
+        wr(129,0);
+        wr(130,ncommands/16);
+        wait_idle();
+        wr(16,total[31:0]);
+        wr(17,total[63:32]);
+        $display("START W7 ACTIVITY %t",$time);
+        $stop;
+        wr(10,0);
+        wait_idle();
+        $display("END W7 ACTIVITY %t",$time);
+        $stop;
+        check_profile();
+        while ($fscanf(f,"%d %h %h",op,addr,expected)==3) begin
+            if (op==0) wr(addr,expected);
+            else begin
+                rd(addr,field);
+                if (field!==expected) $fatal(1,"activity mismatch %d: %h expected %h",addr,field,expected);
+            end
+        end
+        $display("PASS W7 ACTIVITY peak %d",high_water);
+        $finish;
+    end
+    initial begin
+        #100000000;
+        $fatal(1,"activity timeout");
+    end
+`else
     initial begin
         #20000000;
         $fatal(1,"timeout at line %d",line_no);
     end
     initial begin
         f=$fopen("program.txt","r");
-        for (int k=0;k<16;k++) long_edges[k]=0;
+        for (int k=0;k<32;k++) long_edges[k]=0;
         if (WIDE) for (int k=46080;k<64512;k++) memory[k]=0;
         repeat(5) @(negedge clk);
         rst=0;
@@ -280,8 +351,8 @@ module tb_lane_b_ddr;
             if (op==5) flip=addr;
             else if (op==0 && MIG && addr==23) begin
                 if (PREFETCH) begin
-                    if (expected[15:8]!=8'hbf) $fatal(1,"unexpected CSR range");
-                    long_edges[expected[7:4]][expected[3:0]*16 +: 16]=expected[31:16];
+                    if (expected[15:9]!=7'h5f) $fatal(1,"unexpected CSR range");
+                    long_edges[expected[8:4]][expected[3:0]*16 +: 16]=expected[31:16];
                 end else if (PIPE) begin
                     if (expected[4]) edges[expected[3:0]*16 +: 16]=expected[31:16];
                     else prior_edges[expected[3:0]*16 +: 16]=expected[31:16];
@@ -314,7 +385,7 @@ module tb_lane_b_ddr;
                     else put_line(LAST,{payload[3],payload[2],payload[1],payload[0],128'd0});
                     put_line(WIDE ? 46079 : PIPE ? 30719 : 24575,edges);
                     if (PIPE) put_line(WIDE ? 46078 : 30718,prior_edges);
-                    if (PREFETCH) for (int k=0;k<16;k++) put_line(46064+k,long_edges[k]);
+                    if (PREFETCH) for (int k=0;k<32;k++) put_line(46048+k,long_edges[k]);
                     if (flip) memory[flip][25]=!memory[flip][25];
                 end
                 ncommands=0;
@@ -377,6 +448,7 @@ module tb_lane_b_ddr;
                 if (!status[2]) $fatal(1,"failed to reject HP read error %d",inject);
             end
         end
+        if (WINDOW && high_water!=7) $fatal(1,"missing seven-read coverage");
         if (II2 && !(fast_count>0)) $fatal(1,"no two-cycle repair issues");
         if (PIPE && (BURST ? (high_water<4 || high_water>7) : (high_water!=4))) $fatal(1,"outstanding %d",high_water);
         if (PREFETCH && (!mixed_seen || !full_meta))
@@ -387,4 +459,5 @@ module tb_lane_b_ddr;
         $display("PASS DDR proposal transactions %d cold replays %d refreshes %d rejected %d peak %d",line_no,cold,refreshes,rejected,high_water);
         $finish;
     end
+`endif
 endmodule

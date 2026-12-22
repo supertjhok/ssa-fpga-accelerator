@@ -15,6 +15,7 @@ param(
     [switch]$Quad,
     [switch]$Burst,
     [switch]$II2,
+    [switch]$Window,
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
@@ -26,46 +27,51 @@ try {
     $dest = "stage3/build/img_w7_1x4096_repair_net"
     $version = 7
     $defs = @("-DSSA_W7")
-    if ($Pipe -or $Flow -or $Wide -or $Prefetch -or $Pair -or $Quad -or $Burst -or $II2) {
+    if ($Pipe -or $Flow -or $Wide -or $Prefetch -or $Pair -or $Quad -or $Burst -or $II2 -or $Window) {
         if ($Five -or $Array -or $Paged -or $Proposals -or $Autonomous -or $Direct -or $Mig -or
-            (@($Pipe, $Flow, $Wide, $Prefetch, $Pair, $Quad, $Burst, $II2).Where({ $_.IsPresent }).Count -gt 1)) { throw "Use -Pipe, -Flow, -Wide, -Prefetch, -Pair, -Quad, -Burst or -II2 alone" }
+            (@($Pipe, $Flow, $Wide, $Prefetch, $Pair, $Quad, $Burst, $II2, $Window).Where({ $_.IsPresent }).Count -gt 1)) { throw "Use -Pipe, -Flow, -Wide, -Prefetch, -Pair, -Quad, -Burst, -II2 or -Window alone" }
         $dest = "stage3/build/img_w7_ddr_pipe_net"
         $version = 16
         $defs += @("-DSSA_W7_DDR", "-DSSA_W7_PROPOSALS", "-DSSA_W7_DDR_AUTO", "-DSSA_W7_DDR_HP", "-DSSA_W7_MIG", "-DSSA_W7_PIPE")
-        if ($Flow -or $Wide -or $Prefetch -or $Pair -or $Quad -or $Burst -or $II2) {
+        if ($Flow -or $Wide -or $Prefetch -or $Pair -or $Quad -or $Burst -or $II2 -or $Window) {
             $dest = "stage3/build/img_w7_ddr_flow_net"
             $version = 17
             $defs += "-DSSA_W7_FLOW"
         }
-        if ($Wide -or $Prefetch -or $Pair -or $Quad -or $Burst -or $II2) {
+        if ($Wide -or $Prefetch -or $Pair -or $Quad -or $Burst -or $II2 -or $Window) {
             $dest = "stage3/build/img_w7_ddr_wide_net"
             $version = 18
             $defs += "-DSSA_W7_WIDE"
         }
-        if ($Prefetch -or $Pair -or $Quad -or $Burst -or $II2) {
+        if ($Prefetch -or $Pair -or $Quad -or $Burst -or $II2 -or $Window) {
             $dest = "stage3/build/img_w7_ddr_prefetch_net"
             $version = 19
             $defs += "-DSSA_W7_PREFETCH"
         }
-        if ($Pair -or $Quad -or $Burst -or $II2) {
+        if ($Pair -or $Quad -or $Burst -or $II2 -or $Window) {
             $dest = "stage3/build/img_w7_ddr_pair_net"
             $version = 20
             $defs += "-DSSA_W7_PAIR"
         }
-        if ($Quad -or $Burst -or $II2) {
+        if ($Quad -or $Burst -or $II2 -or $Window) {
             $dest = "stage3/build/img_w7_ddr_quad_net"
             $version = 21
             $defs += "-DSSA_W7_QUAD"
         }
-        if ($Burst -or $II2) {
+        if ($Burst -or $II2 -or $Window) {
             $dest = "stage3/build/img_w7_ddr_burst_net"
             $version = 22
             $defs += "-DSSA_W7_BURST"
         }
-        if ($II2) {
+        if ($II2 -or $Window) {
             $dest = "stage3/build/img_w7_ddr_ii2_net"
             $version = 23
             $defs += "-DSSA_W7_II2"
+        }
+        if ($Window) {
+            $dest = "stage3/build/img_w7_ddr_window_net"
+            $version = 24
+            $defs += "-DSSA_W7_WINDOW"
         }
     } elseif ($Mig) {
         if ($Five -or $Array -or $Paged -or $Proposals -or $Autonomous -or $Direct) { throw "Use -Mig alone" }

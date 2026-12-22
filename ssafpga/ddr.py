@@ -281,7 +281,7 @@ def decode(program, command, out):
         words = (program.pin_limit+3)//4
         pins = [v-128 for word in command[-words:] for v in word.to_bytes(4, "little") if v]
     header = {
-        **dict.fromkeys(images.PREFETCH_IMAGES, 33), images.W7_DDR_II2: 41,
+        **dict.fromkeys(images.PREFETCH_IMAGES, 33), **dict.fromkeys(images.II2_IMAGES, 41),
         images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
         images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16,
     }.get(program.variant, HEADER)
@@ -327,7 +327,7 @@ def decode(program, command, out):
             if out[22] > (7 if program.variant in images.BURST_IMAGES else 4) or bool(out[22])!=bool(out[14] or out[20]):
                 raise net.NetError("invalid outstanding PL DDR read count")
             row.update(peak_reads=out[22])
-            if program.variant == images.W7_DDR_II2 and mode == PROPOSALS:
+            if program.variant in images.II2_IMAGES and mode == PROPOSALS:
                 launch, gap, edge, token, drain, credit, idle, fast = out[33:41]
                 # Counters are unsigned 32-bit clocks. A very long job
                 # can wrap the launch and repair totals.

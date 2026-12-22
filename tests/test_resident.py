@@ -10,7 +10,7 @@ from ssafpga import Model, Preferences, engines as E, gpu_policy, images, net, r
 from ssafpga.v19_board import ExactBoard
 
 DIRECT = "img_9x16x16_net"
-DDR = images.W7_DDR_II2
+DDR = images.W7_DDR_WINDOW
 
 
 @pytest.fixture
