@@ -37,6 +37,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit FLOW=0;
 `endif
+`ifdef DDR_PAIR
+    localparam bit PAIR=1;
+`else
+    localparam bit PAIR=0;
+`endif
 `ifdef DDR_PREFETCH
     localparam bit PREFETCH=1;
 `else
@@ -53,7 +58,7 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
@@ -278,7 +283,8 @@ module tb_lane_b_ddr;
                     if (memory[0][255:0]!=={commands[3],commands[2],commands[1],commands[0]})
                         $fatal(1,"PL DDR write");
                     if (!dram_ready || thermal!=={8'd3,12'd2600,12'd2600}) $fatal(1,"XADC");
-                    put_line(LAST,{payload[3],payload[2],payload[1],payload[0],128'd0});
+                    if (PAIR) put_line(LAST,{2{payload[3],payload[2],payload[1],payload[0]}});
+                    else put_line(LAST,{payload[3],payload[2],payload[1],payload[0],128'd0});
                     put_line(WIDE ? 46079 : PIPE ? 30719 : 24575,edges);
                     if (PIPE) put_line(WIDE ? 46078 : 30718,prior_edges);
                     if (PREFETCH) for (int k=0;k<16;k++) put_line(46064+k,long_edges[k]);

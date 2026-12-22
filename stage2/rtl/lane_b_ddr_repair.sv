@@ -2,7 +2,7 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0) (
     output logic [31:0] mixed_reads,meta_stalls,
     output logic [2:0] peak_meta,
     output wire edge_req,meta_req,
@@ -39,7 +39,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0) (
     output logic error,
     output logic [31:0] pauses,scans,updates,patches,cycles,
     output logic [127:0] stale,
-    output wire [63:0] peek_mass
+    output wire [63:0] peek_mass,peek_odd
 );
     typedef enum logic [4:0] {IDLE,CLEAR,NEXT_SLOT,FIELD,MARK,TEST,DROP,SCAN,WAIT_SCAN,
         SCALE,PRODUCT,ADD,WIDEN,WRITE_RANGE,LAUNCH,DRAIN,RESUME} state_t;
@@ -472,25 +472,37 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0) (
     localparam int BANKS = WIDE ? 15 : PIPE ? 10 : 8;
     wire [106:0] delayed_meta;
     dly #(.W(107),.N(7)) meta_pipe (.clk,.d(spill_data),.q(delayed_meta));
-    wire [170:0] bank_data [16];
+    // Split the flat table by parity without duplicating any weights.
+    // Carry both halves through the bank mux and select the repair
+    // operand only after the registered read.
+    localparam int TOP = PAIR ? 234 : 170;
+    wire [TOP:0] bank_data [16];
     for (genvar b=BANKS;b<16;b++) assign bank_data[b] = 0;
     for (genvar b=0;b<BANKS;b++) begin : info
         (* ram_style="block" *) logic [106:0] meta [4096];
-        (* ram_style="block" *) logic [63:0] mass [4096];
-        logic [170:0] first,held;
+        logic [106:0] first,held;
         always_ff @(posedge clk) begin
             if ((!WIDE || b<6) && fill && bus_wdata[15:12]==b) meta[bus_wdata[11:0]] <= data[106:0];
-            if ((patch || fill || (load && bus_addr==27)) && dest[15:12]==b)
-                mass[dest[11:0]] <= patch ? new_mass : data[191:128];
-            first <= {mass[lookup[11:0]],(WIDE && b>=6) ? 107'd0 : meta[lookup[11:0]]};
+            first <= (WIDE && b>=6) ? 107'd0 : meta[lookup[11:0]];
             held <= first;
         end
-        assign bank_data[b] = held;
+        assign bank_data[b][106:0] = held;
+        for (genvar p=0;p<(PAIR ? 2 : 1);p++) begin : weights
+            (* ram_style="block" *) logic [63:0] mass [PAIR ? 2048 : 4096];
+            logic [63:0] m0,m1;
+            always_ff @(posedge clk) begin
+                if ((patch || fill || (load && bus_addr==27)) && dest[15:12]==b && (!PAIR || dest[0]==p))
+                    mass[dest[11:PAIR]] <= patch ? new_mass : data[191:128];
+                m0 <= mass[lookup[11:PAIR]];
+                m1 <= m0;
+            end
+            assign bank_data[b][107+p*64 +: 64] = m1;
+        end
     end
     logic [3:0] b0;
     (* max_fanout=48 *) logic [3:0] b1;
     logic [1:0] b2;
-    logic [170:0] half0,half1,half2,half3,record;
+    logic [TOP:0] half0,half1,half2,half3,record;
     logic use_spill;
     always_ff @(posedge clk) begin
         b0 <= lookup[15:12];
@@ -505,6 +517,16 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0) (
         if (WIDE && use_spill) record[106:0] <= delayed_meta;
     end
     assign peek_mass = record[170:107];
+    wire [63:0] repair_mass;
+    if (PAIR) begin : parity
+        wire odd;
+        dly #(.W(1),.N(4)) align (.clk,.d(lookup[0]),.q(odd));
+        assign peek_odd = record[234:171];
+        assign repair_mass = odd ? peek_odd : peek_mass;
+    end else begin
+        assign peek_odd = 0;
+        assign repair_mass = peek_mass;
+    end
     logic [95:0] operands;
     logic [7:0] offsets;
     logic [31:0] coeff;
@@ -532,7 +554,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0) (
     lane_b_rate rate (.clk,.reset(rst),.valid(valid[9]),.counts(operands),.offsets,
         .mantissa(coeff[23:0]),.rate_shift(coeff[31:24]),.out_valid(ready),
         .rate(next_mass),.range_error(bad));
-    dly #(.W(83),.N(27)) md (.clk,.d(record[170:88]),.q({old_mass,index}));
+    dly #(.W(83),.N(27)) md (.clk,.d({repair_mass,record[106:88]}),.q({old_mass,index}));
     dly #(.W(16),.N(31)) jd (.clk,.d(rx),.q(reaction));
     logic changed,apply_update;
     logic [63:0] removed,added,diff;

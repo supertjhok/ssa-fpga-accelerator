@@ -20,7 +20,7 @@ def descriptor(r):
     return data
 
 
-def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, wide=False, long_rows=False):
+def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, wide=False, long_rows=False, paired_case=None):
     def rx(a, b, c):
         return Reaction(a, b, c, c, str(c))
 
@@ -39,6 +39,10 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
         flat[-1] = 61439 if wide else 40959
     if hp:
         leaves[-1] = 4095  # last leaf of the last 64-entry group
+    if paired_case == "odd_start":
+        flat[-1] -= 1  # odd page base, last reaction in the 33rd aligned pair
+    if paired_case == "even_group":
+        leaves[-1] -= 64  # final partial page ends with an even group
     x = [0]*2048
     x[a], x[b], x[c], x[d] = 6, 8, 3, 2
     lane = LaneB.compile(Network("ddr", list(map(str, range(len(x)))), x, reactions, {}), 2.)
@@ -114,11 +118,14 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
             coeff = r.mantissa | ((r.shift & 255)<<24)
             load(24, flat[j], factors | (coeff<<56) | (key<<88) | (masses[j]<<128), 6)
     if hp:
-        op(30, (4 << 16) | (flat[-1]-4095))
+        op(30, (4 << 16) | (flat[-1]-leaves[-1]))
         for g in range(64):
-            load(31, 4*64+g, masses[-1] if g==63 else 0)
+            load(31, 4*64+g, masses[-1] if g==leaves[-1]//64 else 0)
         for j in range(flat[-1]-63,flat[-1]):
             load(27, j, 0, 6)
+        if paired_case == "odd_start":
+            # A nonzero predecessor must never win in the first aligned pair.
+            load(27, flat[-1]-64, masses[-1] << 128, 6)
         op(0, 0, 4)  # issue the accumulated commands as HP0 bursts
     load(10, 0, sum(masses))
     for lo, hi, dirty, t in ([] if auto else pauses):
@@ -166,15 +173,17 @@ if __name__ == "__main__":
     parser.add_argument("--pipe", action="store_true")
     parser.add_argument("--flow", action="store_true")
     parser.add_argument("--wide", action="store_true")
+    parser.add_argument("--pair", action="store_true")
     parser.add_argument("--prefetch", action="store_true")
     args = parser.parse_args()
+    args.prefetch |= args.pair
     args.wide |= args.prefetch
     args.flow |= args.wide
     args.pipe |= args.flow
     args.mig |= args.pipe
     hp = args.hp or args.mig
     auto = args.auto or hp
-    build = HERE / ("build/w7_ddr_prefetch_sim" if args.prefetch else "build/w7_ddr_wide_sim" if args.wide else "build/w7_ddr_flow_sim" if args.flow else "build/w7_ddr_pipe_sim" if args.pipe else "build/w7_ddr_mig_sim" if args.mig else "build/w7_ddr_hp_sim" if hp else "build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
+    build = HERE / ("build/w7_ddr_pair_sim" if args.pair else "build/w7_ddr_prefetch_sim" if args.prefetch else "build/w7_ddr_wide_sim" if args.wide else "build/w7_ddr_flow_sim" if args.flow else "build/w7_ddr_pipe_sim" if args.pipe else "build/w7_ddr_mig_sim" if args.mig else "build/w7_ddr_hp_sim" if hp else "build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
     build.mkdir(parents=True, exist_ok=True)
     model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
     (build / "lane_model_pkg.sv").write_text(package(model, LaneConfig(count_bits=17), 50., 64, 16, 16))
@@ -184,6 +193,9 @@ if __name__ == "__main__":
         if args.flow:
             for slots in (16, 13, 3):
                 generate(f, slots, 89, auto, hp, args.pipe, resident=True, wide=args.wide)
+        if args.pair:
+            for case in ("odd_start", "even_group"):
+                generate(f, 5, 89, auto, hp, args.pipe, wide=True, paired_case=case)
         if args.prefetch:
             # Corrupt a repair line with later reads outstanding. A fresh
             # launch must start with both response queues empty.
@@ -196,9 +208,15 @@ if __name__ == "__main__":
                 print(f"5 {line:x} 0", file=f)
                 generate(f, 16, 73, auto, hp, args.pipe, wide=args.wide)
     rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr_repair", "lane_b_ddr_hp", "lane_b_ddr"]
-    run([tool("xvlog"), "-sv", *(["-d","DDR_PREFETCH"] if args.prefetch else []), *(["-d","DDR_WIDE"] if args.wide else []), *(["-d","DDR_FLOW"] if args.flow else []), *(["-d","DDR_PIPE"] if args.pipe else []), *(["-d", "DDR_MIG", str(HERE.parent/"stage3/rtl/ssa_mig_bridge.sv")] if args.mig else []),
+    run([tool("xvlog"), "-sv", *(["-d","DDR_PAIR"] if args.pair else []), *(["-d","DDR_PREFETCH"] if args.prefetch else []), *(["-d","DDR_WIDE"] if args.wide else []), *(["-d","DDR_FLOW"] if args.flow else []), *(["-d","DDR_PIPE"] if args.pipe else []), *(["-d", "DDR_MIG", str(HERE.parent/"stage3/rtl/ssa_mig_bridge.sv")] if args.mig else []),
          *(["-d", "DDR_HP"] if hp else []), *(["-d", "DDR_AUTO"] if auto else []), "lane_model_pkg.sv", *(str(HERE/f"rtl/{s}.sv") for s in rtl),
-         str(HERE/"tb/tb_lane_b_ddr.sv")], build)
+         str(HERE/"tb/tb_lane_b_ddr.sv"), *([str(HERE/"tb/tb_lane_b_ddr_pair.sv")] if args.pair else [])], build)
+    if args.pair:
+        run([tool("xelab"), "-O3", "tb_lane_b_ddr_pair", "-s", "boundaries"], build)
+        out = run([tool("xsim"), "boundaries", "--runall"], build)
+        if "PASS paired selector boundaries" not in out or "Fatal:" in out:
+            raise SystemExit(out[-2000:])
+        print("PASS paired selector boundaries")
     run([tool("xelab"), "-O3", "tb_lane_b_ddr", "-s", "ddr"], build)
     out = run([tool("xsim"), "ddr", "--runall"], build)
     if "PASS DDR proposal" not in out or "Fatal:" in out:

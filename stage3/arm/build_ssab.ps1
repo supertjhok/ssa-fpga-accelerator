@@ -11,6 +11,7 @@ param(
     [switch]$Flow,
     [switch]$Wide,
     [switch]$Prefetch,
+    [switch]$Pair,
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
@@ -22,26 +23,31 @@ try {
     $dest = "stage3/build/img_w7_1x4096_repair_net"
     $version = 7
     $defs = @("-DSSA_W7")
-    if ($Pipe -or $Flow -or $Wide -or $Prefetch) {
+    if ($Pipe -or $Flow -or $Wide -or $Prefetch -or $Pair) {
         if ($Five -or $Array -or $Paged -or $Proposals -or $Autonomous -or $Direct -or $Mig -or
-            (@($Pipe, $Flow, $Wide, $Prefetch).Where({ $_.IsPresent }).Count -gt 1)) { throw "Use -Pipe, -Flow, -Wide or -Prefetch alone" }
+            (@($Pipe, $Flow, $Wide, $Prefetch, $Pair).Where({ $_.IsPresent }).Count -gt 1)) { throw "Use -Pipe, -Flow, -Wide, -Prefetch or -Pair alone" }
         $dest = "stage3/build/img_w7_ddr_pipe_net"
         $version = 16
         $defs += @("-DSSA_W7_DDR", "-DSSA_W7_PROPOSALS", "-DSSA_W7_DDR_AUTO", "-DSSA_W7_DDR_HP", "-DSSA_W7_MIG", "-DSSA_W7_PIPE")
-        if ($Flow -or $Wide -or $Prefetch) {
+        if ($Flow -or $Wide -or $Prefetch -or $Pair) {
             $dest = "stage3/build/img_w7_ddr_flow_net"
             $version = 17
             $defs += "-DSSA_W7_FLOW"
         }
-        if ($Wide -or $Prefetch) {
+        if ($Wide -or $Prefetch -or $Pair) {
             $dest = "stage3/build/img_w7_ddr_wide_net"
             $version = 18
             $defs += "-DSSA_W7_WIDE"
         }
-        if ($Prefetch) {
+        if ($Prefetch -or $Pair) {
             $dest = "stage3/build/img_w7_ddr_prefetch_net"
             $version = 19
             $defs += "-DSSA_W7_PREFETCH"
+        }
+        if ($Pair) {
+            $dest = "stage3/build/img_w7_ddr_pair_net"
+            $version = 20
+            $defs += "-DSSA_W7_PAIR"
         }
     } elseif ($Mig) {
         if ($Five -or $Array -or $Paged -or $Proposals -or $Autonomous -or $Direct) { throw "Use -Mig alone" }

@@ -1,12 +1,14 @@
 # W7 · Design B shared-bound lanes
 
-## Status on 2026-12-21
+## Status on 2026-12-22
 
 The [autonomous five-lane ZC706 array](#autonomous-five-lane-service)
 reached **616.53 million accepted events/s** on `egfr_net` at 200 MHz
 and **582.92 million/s** including 10G transfers in the paired comparison.
 The supervisor's `board_b` engine prefers the archived v10 image for up
-to 320 simultaneous trajectories. The [v19 DDR engine](w7_ddr_prefetch.md)
+to 320 simultaneous trajectories. The [v20 DDR engine](w7_ddr_pair.md) checks
+two adjacent entries per cycle at both cold selection levels.
+The [v19 DDR engine](w7_ddr_prefetch.md)
 overlaps external repair reads with dependency prefetch.
 The [v18 DDR engine](w7_ddr_wide.md)
 supports 61,440 reactions and starts cold searches during issue.
@@ -872,7 +874,7 @@ verified v10 archive, followed by v9 shared, v9 private, four lanes
 and finally the v7 single lane. A candidate array in a build directory
 alone cannot change supervisor dispatch. A warm array pilot uses the
 requested width up to the image's capacity. Larger models require the
-verified [v19 DDR bundle](w7_ddr_prefetch.md) or a v18 bundle, with v17
+verified [v20 DDR bundle](w7_ddr_pair.md), v19 or v18, with v17
 through v11 fallbacks within their smaller geometry. The supervisor prices the MFK pilot and upload
 once and skips the on-board timing pilot for that path.
 The supervisor ignores rates from other W7 image IDs and widths.

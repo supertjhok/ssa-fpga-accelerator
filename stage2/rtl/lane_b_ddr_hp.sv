@@ -141,7 +141,7 @@ endmodule
 // After drain, walk up to 64 group sums then up to 64 exact masses via
 // the repair RAM's idle read port. Signed deltas are applied modulo 2^64
 // under the repair engine's checked global sum. No stale DDR tree copies.
-module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0) (
+module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0) (
     output wire can_start,reserve,
     output wire [3:0] result_slot,
     input wire clk,rst,init,load,
@@ -158,7 +158,7 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0) (
     output logic request,
     output logic [15:0] rx,
     output logic [15:0] lookup,
-    input wire [63:0] mass,
+    input wire [63:0] mass,mass_odd,
     output logic [63:0] selected,
     output logic fault,
     input wire [6:0] hist_addr,
@@ -177,20 +177,35 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0) (
         if (map || phase==BEGIN_GROUP)
             counts[map ? value[22:16] : page] <= map ? 0 : counts[page]+1;
     end
-    (* ram_style="block" *) logic [63:0] sums [8192];
-    logic [63:0] a,b,change_q,change_qq,revised;
+    logic [63:0] change_q,change_qq,revised;
+    wire [63:0] b,b_odd;
+    logic parity,parity_q;
     logic [12:0] dest;
     logic [2:0] updating;
     wire fill = load && addr==31;
+    wire [12:0] read_g = patch ? leaf[18:6] : {page,group_idx};
+    wire [12:0] write_g = fill ? value[12:0] : dest;
+    for (genvar p=0;p<(PAIR ? 2 : 1);p++) begin : totals
+        (* ram_style="block" *) logic [63:0] sums [PAIR ? 4096 : 8192];
+        logic [63:0] a,q;
+        always_ff @(posedge clk) begin
+            a <= sums[read_g[12:PAIR]];
+            q <= a;
+            if ((fill || updating[2]) && (!PAIR || write_g[0]==p))
+                sums[write_g[12:PAIR]] <= fill ? data : revised;
+        end
+        if (p==0) assign b = q;
+        else assign b_odd = q;
+    end
+    if (!PAIR) assign b_odd = 0;
     always_ff @(posedge clk) begin
-        a <= sums[patch ? leaf[18:6] : {page,group_idx}];
-        b <= a;
+        parity <= read_g[0];
+        parity_q <= parity;
         if (patch) dest <= leaf[18:6];
         change_q <= delta;
         change_qq <= change_q;
-        revised <= b+change_qq;
+        revised <= (PAIR && parity_q ? b_odd : b)+change_qq;
         updating <= rst ? 0 : {updating[1:0],patch};
-        if (fill || updating[2]) sums[fill ? value[12:0] : dest] <= fill ? data : revised;
     end
 
     if (WIDE) begin : tandem
@@ -205,13 +220,24 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0) (
         logic [5:0] gi,li;
         logic active,gerror,lerror;
         logic [3:0] owner;
-        wire [64:0] gd = {1'b0,gr}-{1'b0,gw};
-        wire [64:0] ld = {1'b0,lr}-{1'b0,lw};
+        // Compare the residual with both inclusive prefixes in parallel.
+        // A partial final pair may contain stale data. The first match
+        // always wins, including when the unused second word is unknown.
+        logic [63:0] gsum,lsum,lodd;
+        wire [64:0] ge = {1'b0,gr}-{1'b0,gw};
+        wire [64:0] gd = {1'b0,gr}-{1'b0,gsum};
+        wire [64:0] le = {1'b0,lr}-{1'b0,lw};
+        wire [64:0] ld = {1'b0,lr}-{1'b0,lsum};
+        // For odd starts, mask the predecessor in the first aligned
+        // read. The 64th leaf then lives in the 33rd pair.
+        wire [63:0] even_mass = PAIR && start[0] && !mv[4] ? 64'd0 : mass;
+        wire [14:0] pair_index = start[15:1]+li;
         wire take = phase==LEAVES && !active;
         assign result_slot = owner;
         assign fault = gerror || lerror;
         always_ff @(posedge clk) begin
             gw <= b;
+            gsum <= b+b_odd;
             gv <= {gv[1:0],phase==GROUPS};
             if (rst || init) begin
                 phase <= IDLE;
@@ -233,12 +259,17 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0) (
                     phase <= GROUPS;
                 end
                 GROUPS: begin
-                    group_idx <= group_idx+1'b1;
+                    group_idx <= group_idx+(PAIR ? 2 : 1);
                     if (gv[2]) begin
-                        if (gd[64]) phase <= LEAVES;
-                        else if (&gi) gerror <= 1;
+                        if (ge[64] || gd[64]) begin
+                            phase <= LEAVES;
+                            if (PAIR && !ge[64]) begin
+                                row <= row+64;
+                                gr <= ge[63:0];
+                            end
+                        end else if (gi==(PAIR ? 31 : 63)) gerror <= 1;
                         else begin
-                            row <= row+64;
+                            row <= row+(PAIR ? 128 : 64);
                             gr <= gd[63:0];
                             gi <= gi+1'b1;
                         end
@@ -249,7 +280,9 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0) (
             endcase
         end
         always_ff @(posedge clk) begin
-            lw <= mass;
+            lw <= even_mass;
+            lodd <= mass_odd;
+            lsum <= even_mass+(PAIR ? mass_odd : 64'd0);
             mv <= {mv[3:0],active};
             request <= 0;
             if (rst || init) begin
@@ -261,18 +294,18 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0) (
                 active <= 1;
                 owner <= slot;
                 start <= row;
-                lookup <= row;
+                lookup <= PAIR ? {row[15:1],1'b0} : row;
                 lr <= gr;
                 li <= 0;
             end else if (active) begin
-                lookup <= lookup+1'b1;
+                lookup <= lookup+(PAIR ? 2 : 1);
                 if (mv[4]) begin
-                    if (ld[64]) begin
-                        selected <= lw;
-                        rx <= start+li;
+                    if (le[64] || (ld[64] && !(PAIR && li[5]))) begin
+                        selected <= PAIR && !le[64] ? lodd : lw;
+                        rx <= PAIR ? {pair_index,!le[64]} : start+li;
                         request <= 1;
                         active <= 0;
-                    end else if (&li) lerror <= 1;
+                    end else if (li==(PAIR ? (start[0] ? 32 : 31) : 63)) lerror <= 1;
                     else begin
                         lr <= ld[63:0];
                         li <= li+1'b1;

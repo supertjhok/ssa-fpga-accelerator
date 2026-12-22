@@ -217,7 +217,7 @@ def decode(program, command, out):
         words = (program.pin_limit+3)//4
         pins = [v-128 for word in command[-words:] for v in word.to_bytes(4, "little") if v]
     header = {
-        images.W7_DDR_PREFETCH: 33, images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
+        images.W7_DDR_PAIR: 33, images.W7_DDR_PREFETCH: 33, images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
         images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16,
     }.get(program.variant, HEADER)
     if (len(out) != header+count+n*slots or out[7] != mode or out[10:12] != [n, count]
@@ -252,10 +252,10 @@ def decode(program, command, out):
                 if out[27] > out[3] or out[28] > out[5] or out[29] > out[5]:
                     raise net.NetError("invalid v18 spill or overlap counters")
                 row.update(metadata_reads=out[27], early_searches=out[28], overlap_rounds=out[29])
-            if program.variant == images.W7_DDR_PREFETCH:
+            if program.variant in images.PREFETCH_IMAGES:
                 if (out[30] > min(out[22], out[27]) or bool(out[30]) != bool(out[27])
                         or out[31] > out[20] + out[27] or (not out[27] and (out[31] or out[32]))):
-                    raise net.NetError("invalid v19 repair prefetch counters")
+                    raise net.NetError("invalid repair prefetch counters")
                 row.update(peak_metadata_reads=out[30], mixed_reads=out[31], metadata_stall_cycles=out[32])
             if out[22]>4 or bool(out[22])!=bool(out[14] or out[20]):
                 raise net.NetError("invalid outstanding PL DDR read count")

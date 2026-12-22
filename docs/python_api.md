@@ -57,9 +57,47 @@ still use the same compiled model. See the [v19 comparison](w7_ddr_prefetch.md#s
 counters are read on every measured run. An idle sample lasts 1.5 s and
 can be reused for 60 s within the same process. `"fresh"` repeats the
 sample each time. Use this for controlled energy comparisons. `"off"`
-skips host metering, including the initial delay. Board energy remains
-an estimate. Check `profile["baseline"]`, `profile["baseline_age_s"]`
+skips host metering, including the initial delay. Check `profile["baseline"]`, `profile["baseline_age_s"]`
 and `profile["meter_s"]` for the source, age and setup time.
+
+### Measuring ZC706 input energy
+
+Install `python -m pip install -e ".[meter]"`. With the board alone on CH1 of
+a USB GPP-3323, a metered session can run independently of host metering.
+
+```python
+from ssafpga import Preferences, Session
+
+prefs = Preferences(devices=("board",), board_meter="auto", metering="off",
+                    n=1024, order=2)
+job = Session("stage3/build/w7_memory_cases/decay60.net", .02, prefs)
+result = job.run(seed=73)
+e = result.energy
+print(e["board_gross_J"], e["board_W"], e["board_samples"])
+if e["board_J_per_event"] is not None and not e["board_coarse"]:
+    print(e["board_J_per_event"] * 1e9, "nJ per accepted reaction")
+```
+
+Generate the example inputs with `python stage3/w7_memory_cases.py` first.
+`"auto"` requires exactly one matching USB serial port. A port name such
+as `"COM4"` selects a specific device. The reader verifies the model and
+enabled channel, polls voltage, current and power, then releases remote
+control without changing the outputs. An explicit meter request fails on a
+connection or reading error. Planning alone and CPU/GPU-only plans leave
+the port closed. The default `None` retains `board_predicted_J`.
+
+`board_window_s` equals `result.wall_s`. It includes dispatch, transfers,
+validation and fallback work. `board_events` counts accepted board reactions
+across that work, excluding CPU/GPU events and voxel diffusion draws.
+For a mixed run the board's idle time during other work is included.
+`board_meter_setup_s` in the profile is outside this window, as are
+planning, preparation, closing the meter, final statistics and serialization.
+`board_V` and `board_A` are time averages. `board_max_gap_s` reports the
+longest interval intersecting the window. `board_coarse` flags windows
+shorter than one second, fewer than ten in-window readings or gaps above
+20% of the window. A zero-event job returns `None` for energy per event.
+Energy is gross DC at CH1, including idle, independent of the planner's
+`energy_basis`. See [measured v19 and v20 results](w7_ddr_pair.md).
 
 ## Inspect board resources offline
 
@@ -79,7 +117,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   to change the default sibling directory `SSA_ZC706_images`.
 - `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
-  compares predicted repair traffic and chooses up to five blocks for v16 through v19.
+  compares predicted repair traffic and chooses up to five blocks for v16 through v20.
   The earlier proposal engines can accept up to four.
   `order` lists original zero-based reaction indices in packed order, `sizes`
   gives the length of each block, and `pins` lists resident block indices.
@@ -104,7 +142,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   includes the rejected sample, discarded wall time and reset details.
   Use `ddr.temperature(link)`
   for a live sample or `ddr.temperature(link, recalibrate=True)` to
-  recalibrate an idle v15–v19 server. Its next job repopulates PL memory.
+  recalibrate an idle v15–v20 server. Its next job repopulates PL memory.
   From [v16](w7_ddr_pipe.md), `peak_reads` gives the largest number of
   outstanding reads between the lane and memory bridge in each group.
   [v17](w7_ddr_flow.md) adds `scheduler_cycles` to each group in `dram`.
@@ -264,6 +302,7 @@ rates); `model` is then the expanded network (`study/spatial.py`).
 | `n`, `precision` | None | trajectories, or the target standard error (then n is sized from it) |
 | `deadline_s`, `energy_j` | None | hard limits |
 | `energy_basis` | "marginal" | or "gross" |
+| `board_meter` | None | GPP-3323 CH1, `"auto"` or a USB serial port |
 | `devices` | ("cpu", "gpu", "board") | |
 | `threads`, `pilot_s`, `fallback_exact` | 20, 3.0, True | |
 | `split_cpu_kdt`, `split_gpu_kdt` | 0.05 | Maximum initial per-face hop rate times the ordinary split step |

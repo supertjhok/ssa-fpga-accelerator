@@ -21,7 +21,7 @@ def test_ddr_release_flags():
         assert parser.parse_args([]).variant == default
         for flag, version in (("--v12", 12), ("--proposals", 12), ("--auto", 13),
                               ("--hp", 14), ("--mig", 15), ("--pipe", 16),
-                              ("--flow", 17), ("--wide", 18), ("--prefetch", 19)):
+                              ("--flow", 17), ("--wide", 18), ("--prefetch", 19), ("--pair", 20)):
             assert images.W7_SERVERS[parser.parse_args([flag]).variant] == version
         with pytest.raises(SystemExit):
             parser.parse_args(["--wide", "--prefetch"])
@@ -136,14 +136,15 @@ def test_mig_drift_and_restore(tmp_path_factory, model):
         ddr.decode(p, cmd, raw)
 
 
-@pytest.mark.parametrize("variant,header", [(images.W7_DDR_PIPE,23), (images.W7_DDR_FLOW,27), (images.W7_DDR_WIDE,30), (images.W7_DDR_PREFETCH,33)])
+@pytest.mark.parametrize("variant,header", [(images.W7_DDR_PIPE,23), (images.W7_DDR_FLOW,27), (images.W7_DDR_WIDE,30), (images.W7_DDR_PREFETCH,33), (images.W7_DDR_PAIR,33)])
 def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, variant, header):
     from ssafpga import ddr_cache
     monkeypatch.setenv("SSA_MODEL_CACHE", str(tmp_path))
     fw = build(tmp_path_factory, "-DSSA_W7_PROPOSALS", "-DSSA_W7_DDR_AUTO", "-DSSA_W7_DDR_HP",
                "-DSSA_W7_MIG", "-DSSA_W7_PIPE", *(["-DSSA_W7_FLOW"] if header>=27 else []),
                *(["-DSSA_W7_WIDE"] if header>=30 else []),
-               *(["-DSSA_W7_PREFETCH"] if header==33 else []))
+               *(["-DSSA_W7_PREFETCH"] if header==33 else []),
+               *(["-DSSA_W7_PAIR"] if variant==images.W7_DDR_PAIR else []))
     lhs = {0: 1, 1: 1, 2: 1, 3: 1}
     limit = 61440 if header>=30 else 40960
     nw = Network("large", list("abcd"), [1]*4, [Reaction(lhs, lhs, 0., 0., "0")]*limit, {})
@@ -249,7 +250,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:7] == (images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:8] == (images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())

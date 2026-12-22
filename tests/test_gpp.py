@@ -1,0 +1,115 @@
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from ssafpga import cli, engines, gpp, supervise
+from ssafpga.moments import Moments
+
+
+def test_window_and_gross_energy():
+    rows = [gpp.Reading(t, 12., t, 12*t) for t in (0., 1., 3.)]
+    r = gpp.integrate(rows, .5, 2.5, 9)
+    assert r["board_gross_J"] == pytest.approx(36.)
+    assert r["board_J_per_event"] == pytest.approx(4.)
+    assert r["board_A"] == 1.5 and r["board_W"] == 18.
+    assert r["board_samples"] == 1 and r["board_max_gap_s"] == 2 and r["board_coarse"]
+    assert gpp.integrate(rows, .1, .2, 0)["board_J_per_event"] is None
+    for start, end in ((-1, 1), (1, 4), (2, 2)):
+        with pytest.raises(ValueError):
+            gpp.integrate(rows, start, end, 3)
+    with pytest.raises(ValueError):
+        gpp.integrate([*rows, rows[-1]], 1, 2, 3)
+
+
+class Port:
+    port = "COM4"
+
+    def __init__(self):
+        self.commands = []
+        self.closed = False
+        self.idn = b"GW INSTEK,GPP-3323,SN:EXAMPLE,V1.17\n"
+        self.enabled = b"ON\n"
+        self.reading = b"12,1,12\n"
+
+    def write(self, payload):
+        assert payload.endswith(b"\r\n")
+        self.commands.append(payload.strip())
+
+    def readline(self):
+        return {b"*IDN?": self.idn, b":OUTPut1:STATe?": self.enabled,
+                b":MEASure1:ALL?": self.reading}[self.commands[-1]]
+
+    def reset_input_buffer(self):
+        pass
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def usb(monkeypatch):
+    port = Port()
+    monkeypatch.setattr(gpp, "_connect", lambda name: port)
+    monkeypatch.setattr(gpp, "sleep", lambda x: None)
+    return port
+
+
+@pytest.mark.parametrize("field,reply", [("idn", b"OTHER\n"), ("enabled", b"OFF\n"),
+                                         ("reading", b""), ("reading", b"12,0,nan\n"),
+                                         ("reading", b"12,1,3\n"), ("reading", b"error\n")])
+def test_rejected_meter(usb, field, reply):
+    setattr(usb, field, reply)
+    with pytest.raises(RuntimeError), gpp.GPP3323():
+        pytest.fail("unexpected valid reading")
+    assert usb.closed
+    assert usb.commands[-1] == (b"*IDN?" if field == "idn" else b":SYSTem:LOCal")
+
+
+def test_background_error(usb):
+    with pytest.raises(RuntimeError, match="sampling failed"), gpp.GPP3323() as meter:
+        usb.reading = b""
+        t = gpp.perf_counter()
+        meter.measure(t, t+.2, 13)
+    assert usb.closed and usb.commands[-1] == b":SYSTem:LOCal"
+
+
+def test_supervisor_and_cleanup(monkeypatch, usb):
+    p = SimpleNamespace(values=["x"], times=(1.,), name="test", M=1, N=1, features=set(), ir=None)
+    rates = {"board_b": supervise.Rate("board_b", "board", 100, .01, None, "test")}
+    prof = dict(key="test", values=1, grid=1, eligible=rates, excluded={}, features=[])
+    monkeypatch.setattr(engines, "Problem", lambda *a: p)
+    monkeypatch.setattr(engines, "ALL", [engines.BoardB])
+    monkeypatch.setattr(engines.BoardB, "prepare", lambda *a: None)
+    monkeypatch.setattr(supervise, "analyze", lambda *a: (prof, rates, {}))
+    monkeypatch.setattr(supervise, "_log", lambda *a: None)
+    parts = [Moments.from_samples(np.arange(8.)[:, None]) for _ in range(4)]
+    chunk = engines.Chunk("board_b", 32, 1, 0, parts, 123., .01, dict(image_id=1, repair="fpga"))
+    monkeypatch.setattr(supervise, "_execute", lambda *a: [chunk])
+    prefs = supervise.Preferences(n=32, order=1, metering="off", board_meter="auto")
+    supervise.run(None, 1., prefs, plan_only=True)
+    assert not usb.commands
+    result = supervise.run(None, 1., prefs)
+    assert usb.closed and usb.commands[-1] == b":SYSTem:LOCal"
+    assert "board_predicted_J" not in result.energy
+    assert result.energy["board_J_per_event"] == pytest.approx(12*result.wall_s/123)
+    assert "board CH1" in result.report()
+    usb.closed = False
+    def fail(*args):
+        raise RuntimeError("dispatch failed")
+    monkeypatch.setattr(supervise, "_execute", fail)
+    with pytest.raises(RuntimeError, match="dispatch failed"):
+        supervise.run(None, 1., prefs)
+    assert usb.closed and usb.commands[-1] == b":SYSTem:LOCal"
+
+
+def test_cli_port(monkeypatch):
+    monkeypatch.setattr(cli, "_load", lambda a: None)
+    calls = []
+    monkeypatch.setattr(supervise, "run", lambda m, t, p, **kwargs: calls.append(p))
+    assert cli.main(["supervise", "example.net", "1", "--plan-only", "--board-meter", "COM4",
+                     "--metering", "off"]) == 0
+    assert calls[0].board_meter == "COM4" and calls[0].metering == "off"

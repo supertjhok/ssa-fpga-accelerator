@@ -1,0 +1,53 @@
+{
+  "image": "img_w7_ddr_pair_net",
+  "transport": "10G UDP",
+  "model": "BCR",
+  "T": 0.1,
+  "n": 32,
+  "trials": [
+    {
+      "seed": 73,
+      "events": 8858236.0,
+      "upload_s": 0.0,
+      "end_to_end_s": 2.175338600005489,
+      "max_error": {
+        "mean": 1.1641532182693481e-10,
+        "var": 4.827597877010703e-09
+      },
+      "other_model_staged": false
+    },
+    {
+      "seed": 79,
+      "events": 8849251.0,
+      "upload_s": 0.0,
+      "end_to_end_s": 0.22505349999846658,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 7.894414011389017e-10
+      },
+      "other_model_staged": false
+    },
+    {
+      "seed": 89,
+      "events": 8855215.0,
+      "upload_s": 0.06651749999582535,
+      "end_to_end_s": 0.3383994999967399,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 5.302354111336172e-10
+      },
+      "other_model_staged": true
+    },
+    {
+      "seed": 73,
+      "events": 8858236.0,
+      "upload_s": 0.0,
+      "end_to_end_s": 0.22413220000453293,
+      "max_error": {
+        "mean": 1.1641532182693481e-10,
+        "var": 4.827597877010703e-09
+      },
+      "other_model_staged": false
+    }
+  ]
+}

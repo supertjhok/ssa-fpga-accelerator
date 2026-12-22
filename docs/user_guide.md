@@ -161,14 +161,22 @@ keeps counts in items. The deterministic style uses concentrations in moles.
 The direct lanes take up to 32 reactions and 16 species. For plain mass-action
 models through order four, the supervisor can route larger networks to W7.
 The five-lane array fits 4,096 reactions and 512 species per model. Beyond that,
-the [v18](w7_ddr_wide.md) and [v19](w7_ddr_prefetch.md) DDR images fit up to
+the [v18](w7_ddr_wide.md), [v19](w7_ddr_prefetch.md) and [v20](w7_ddr_pair.md) DDR images fit up to
 61,440 reactions and 2,048 species across 128 blocks. v19 can fetch several
 repair records concurrently for networks larger than 24,576 reactions.
+v20 also searches two group totals or reaction masses per clock on a miss.
 The v16 and v17 images fit up to 40,960 reactions.
 Older DDR releases support up to 32,768 reactions.
 These limits describe storage. Rate ranges, dependencies, requested outputs and
 other features still affect eligibility. Use `ssafpga info MODEL` for a geometry
 hint and `ssafpga supervise MODEL T --plan-only` for actual choices.
+
+### Optional USB power meter
+
+If CH1 of a GW Instek GPP-3323 powers only the board, install the `meter`
+extra and add `--board-meter auto` to `ssafpga supervise`. Use `--board-meter
+COM4` to select a specific port. The supply stays at its existing settings.
+Use a multi-second ensemble for [energy per accepted reaction](python_api.md#measuring-zc706-input-energy).
 
 ## 4. Simulating in software
 
@@ -231,7 +239,7 @@ ssafpga partition third_party/catalyst_models/BCR.net 0.1
 ssafpga supervise third_party/catalyst_models/BCR.net 0.1 --devices board -n 16 --seed 73 --json bcr.json
 ```
 
-On v12 through v19 the FPGA generates proposals, consumes per-stream random numbers and
+On v12 through v20 the FPGA generates proposals, consumes per-stream random numbers and
 decides acceptance. Check `chunks[].w7` in the JSON for the image ID, resident
 blocks, hits, misses and timing. On v12 and v13 the ARM services cold lookups.
 The [v14 controller](w7_ddr_hp.md) reads the selected descriptor directly

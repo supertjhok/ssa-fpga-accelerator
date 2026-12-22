@@ -1,0 +1,272 @@
+"""Run matched resident v19/v20 board measurements or audit saved trials."""
+import argparse
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+from statistics import median
+import subprocess
+import sys
+import tempfile
+from time import perf_counter, sleep
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from study.w7_prefetch import CASES, MODELS
+from study.w7_wide_compare import match, read, stats
+
+TIMINGS = {k: CASES[k].replace("--repeat-mfk", "") for k in
+           ("bcr", "one", "none", "four", "five", "decay60", "stride60", "repair60",
+            "supervisor", "session", "supervisor60", "session60")}
+TIMINGS["odd"] = f"--model {MODELS}/decay60.net --T .02 --capacity 4095 --pin-count 0 --repeats 6"
+
+# Jobs per window are fixed across releases. Include two all-resident controls.
+ENERGY = {
+    # name: model, horizon, pins, jobs
+    "bcr": ("BCR", .1, 4, 40),
+    "one": ("BCR", .1, 1, 30),
+    "none": ("BCR", .1, 0, 10),
+    "four": ("five", .5, 4, 36),
+    "decay60": ("decay60", .02, 5, 64),
+    "stride60": ("stride60", .04, 5, 100),
+    "repair60": ("repair60", .02, 5, 240),
+}
+
+
+def timings(folder, version):
+    flag = {19: "--prefetch", 20: "--pair"}[version]
+    for name, options in TIMINGS.items():
+        target = folder/f"w7_pair_{version}_{name}.json"
+        print(target.name, flush=True)
+        subprocess.run([sys.executable, "-u", "stage3/bench_w7_ddr.py", flag,
+                        *options.split(), "--output", str(target)], cwd=ROOT, check=True)
+
+
+def window(meter, start, end, events):
+    values = meter.measure(start, end, events)
+    if values["board_coarse"]:
+        raise RuntimeError("insufficient GPP coverage")
+    # Retain bracket samples so integration can be audited independently.
+    rows = meter.samples.copy()
+    lo = max(i for i, r in enumerate(rows) if r.t <= start)
+    hi = next(i for i, r in enumerate(rows) if r.t >= end)
+    values["trace_s_V_A_W"] = [[round(r.t-start, 9), r.volts, r.amps, r.watts] for r in rows[lo:hi+1]]
+    return values
+
+
+def staged(link, variant, port):
+    from ssafpga import Model, ddr, gpp
+    from stage3.run_w7_ddr import validate
+    from study.run_netstat import resolve
+
+    report = {}
+    with gpp.GPP3323(port) as meter:
+        sleep(1)
+        start = perf_counter()
+        sleep(5)
+        report["idle"] = window(meter, start, perf_counter(), 0)
+        print("Idle", report["idle"]["board_W"], "W", flush=True)
+        for name, (model, horizon, count, jobs) in ENERGY.items():
+            path = resolve(model) if model == "BCR" else ROOT/MODELS/f"{model}.net"
+            program = ddr.compile_model(Model.load(path), horizon, variant=variant)
+            pins = program.pins[:count]
+            oracle = program.lane.run(16, 73, deferred=True)
+            ddr.upload(link, program)
+            trials = []
+            for _ in range(3):
+                # Warm the tables and give the meter time to respond.
+                until = perf_counter()+1.
+                while perf_counter() < until:
+                    r, x = ddr.run(link, program, 73, 16, pins)
+                    validate(r, x, oracle, program.sizes)
+                start = perf_counter()
+                results = [ddr.run(link, program, 73, 16, pins) for _ in range(jobs)]
+                end = perf_counter()
+                events = sum(row["events"] for row, _ in results)
+                trial = window(meter, start, end, events)
+                for row, final in results:
+                    validate(row, final, oracle, program.sizes)
+                totals = {k: sum(r[k] for r, _ in results)
+                          for k in ("checked", "misses", "recalibrated", "run_s")}
+                trial.update(events_s=events/(end-start), fpga_s=totals["run_s"],
+                             cold_cycles=sum(r["scheduler_cycles"]["cold"] for r, _ in results),
+                             checked=totals["checked"], misses=totals["misses"],
+                             retries=sum(r["udp"]["retries"] for r, _ in results),
+                             recalibrations=totals["recalibrated"],
+                             thermal_replays=sum(bool(r.get("thermal_replay")) for r, _ in results),
+                             first_c=results[0][0]["thermal_before"]["die_c"],
+                             last_c=results[-1][0]["thermal_after"]["die_c"])
+                trials.append(trial)
+                print(name, jobs, "jobs", round(events/(end-start)/1e6, 3), "M/s",
+                      round(trial["board_J_per_event"]*1e9, 2), "nJ/event", flush=True)
+            report[name] = dict(model=model, T=horizon, seed=73, slots=16, pins=pins, jobs=jobs,
+                                ticket=program.ticket, trials=trials)
+    return report
+
+
+def public(variant, port):
+    """Time a complete metered supervisor session including JSON serialization."""
+    import numpy as np
+    from ssafpga import Model, Preferences, Session, ddr, gpp, images, run
+    from stage3.bench_w7_ddr import moments
+    path = ROOT/MODELS/"decay60.net"
+    prefs = Preferences(devices=("board",), n=1024, order=2, threads=2, metering="off", board_meter=port)
+    trials = []
+    job = None
+    for i in range(4):
+        start = perf_counter()
+        if job is None:
+            job = Session(path, .02, prefs)
+        result = job.run(seed=73)
+        json.dumps(result.to_json(), allow_nan=False, default=float)
+        elapsed = perf_counter()-start
+        chunks = [c["w7"] for c in result.chunks]
+        if any(c["image_id"] != images.RELEASES[variant] or c["programmed"] for c in chunks):
+            raise RuntimeError("supervisor switched releases")
+        if not i:
+            program = ddr.compile_model(Model.load(path), .02, variant=variant)
+            refs = [program.lane.run(16, 73, first=k, deferred=True) for k in range(0, prefs.n, 16)]
+            ref = moments(np.concatenate([r["final"] for r in refs]))
+        e = result.energy
+        if (e["board_coarse"] or e["board_events"] != sum(r["events"] for r in refs)
+                or result.n != prefs.n or e["board_window_s"] != result.wall_s):
+            raise RuntimeError("supervisor count or energy mismatch")
+        delta = {}
+        for k in ("mean", "var"):
+            values = result.at()["stats"][k]
+            np.testing.assert_allclose(values, ref[k], atol=1e-7, rtol=1e-11)
+            delta[k] = float(np.max(np.abs(values-ref[k])))
+        trials.append(dict(end_to_end_s=elapsed, max_error=delta, production_s=result.wall_s,
+                           misses=sum(c["misses"] for c in chunks), upload_s=sum(c["upload_s"] for c in chunks),
+                           pins=[p for c in chunks for p in c["pin_history"]], **e))
+        print("Session", i, elapsed, "s", e["board_events"], "events", e["board_samples"], "samples", flush=True)
+    # Reopen the input on every call. A single external sampler brackets
+    # the entire public API path, without timing its own connection setup.
+    files = []
+    prefs.board_meter = None
+    with gpp.GPP3323(port) as meter:
+        for _ in range(3):
+            start = perf_counter()
+            result = run(Model.load(path), .02, prefs, seed=73, verbose=False)
+            json.dumps(result.to_json(), allow_nan=False, default=float)
+            end = perf_counter()
+            chunks = [c["w7"] for c in result.chunks]
+            events = sum(int(c["work"]) for c in result.chunks)
+            if (events != trials[0]["board_events"] or result.n != prefs.n or
+                    any(c["image_id"] != images.RELEASES[variant] or c["programmed"] for c in chunks)):
+                raise RuntimeError("file-to-JSON work mismatch")
+            power = window(meter, start, end, events)
+            for k in ("mean", "var"):
+                np.testing.assert_allclose(result.at()["stats"][k], ref[k], atol=1e-7, rtol=1e-11)
+            files.append(dict(end_to_end_s=end-start, production_s=result.wall_s,
+                              misses=sum(c["misses"] for c in chunks),
+                              pins=[p for c in chunks for p in c["pin_history"]], **power))
+            print("File to JSON", end-start, "s", power["board_J_per_event"]*1e9, "nJ", flush=True)
+    settings = dict(model=path.stem, T=.02, n=prefs.n, seed=73)
+    return dict(session=dict(**settings, trials=trials), files=dict(**settings, trials=files))
+
+
+def energy(folder, version, port):
+    from ssafpga import ddr, images, net, supervise, w7
+    variant = {19: images.W7_DDR_PREFETCH, 20: images.W7_DDR_PAIR}[version]
+    images.verify(images.store()/variant)
+    target = folder/f"w7_pair_{version}_energy.json"
+    # Restrict only the benchmark process to the requested release.
+    w7.DDR_IMAGES = (variant,)
+    link = net.Link()
+    try:
+        ddr.require_idle(link, variant)
+        report = dict(image=variant, server=version, transport="10G UDP", board=link.info(),
+                      hashes=json.loads((images.store()/variant/"manifest.json").read_text())["sha256"])
+        report.update(started=datetime.now().astimezone().isoformat(),
+                      local_ip=link.sock.getsockname()[0], board_ip=link.addr[0])
+        for key in ("staged", "session"):
+            with tempfile.TemporaryDirectory() as tmp:
+                supervise.LOG = Path(tmp)/"rates.jsonl"
+                os.environ["SSA_MODEL_CACHE"] = tmp
+                if key == "session":
+                    report.update(public(variant, port))
+                else:
+                    report[key] = staged(link, variant, port)
+            ddr.require_idle(link, variant)
+            # Keep firmware and model in published data. Drop USB serial numbers.
+            for section in ("staged", "session", "files"):
+                if section not in report:
+                    continue
+                cases = report[section].values() if section == "staged" else [report[section]]
+                for case in cases:
+                    for trial in case.get("trials", [case]):
+                        trial["board_meter"] = ",".join(field for field in trial["board_meter"].split(",")
+                                                        if not field.startswith("SN:"))
+            target.write_text(json.dumps(report, allow_nan=False)+"\n")
+    finally:
+        link.close()
+
+
+def compare(folder):
+    from ssafpga import gpp, images
+    print("Paired FPGA ms, staged M/s, first s and repeat ms")
+    for name in TIMINGS:
+        a, b = [read(folder, v, name, series="pair") for v in (19, 20)]
+        match(a, b)
+        for x, y in zip(a["trials"], b["trials"], strict=True):
+            for field in ("edge_reads", "metadata_reads"):
+                if a["supervisor"]:
+                    x_reads = sum(r[field] for r in x["dram"])
+                    y_reads = sum(r[field] for r in y["dram"])
+                else:
+                    x_reads, y_reads = x[field], y[field]
+                if x_reads != y_reads:
+                    raise ValueError(f"{name} differs on {field}")
+        print(name, *[f"{x}/{y}" for x, y in zip(stats(a), stats(b))])
+    data = []
+    for v, variant in ((19, images.W7_DDR_PREFETCH), (20, images.W7_DDR_PAIR)):
+        d = json.loads((folder/f"w7_pair_{v}_energy.json").read_text())
+        if (d["image"] != variant or d["server"] != v or d["transport"] != "10G UDP" or
+                d["board"]["image_id"] != images.RELEASES[variant]):
+            raise ValueError("wrong resident release")
+        data.append(d)
+    print("Idle W", *[d["staged"]["idle"]["board_W"] for d in data])
+    for name in (*ENERGY, "session", "files"):
+        session = name == "session"
+        a, b = [d["staged"][name] if name in ENERGY else d[name] for d in data]
+        if {k:v for k,v in a.items() if k!="trials"} != {k:v for k,v in b.items() if k!="trials"}:
+            raise ValueError(f"{name} settings differ")
+        for x, y in zip(a["trials"], b["trials"], strict=True):
+            for key in ("board_meter", "board_channel", "board_events", "misses", "checked" if name in ENERGY else "pins"):
+                if x[key] != y[key]:
+                    raise ValueError(f"{name} differs on {key}")
+            for r in (x, y):
+                if r["board_coarse"] or r["board_gross_J"]/r["board_events"] != r["board_J_per_event"]:
+                    raise ValueError("bad measurement window")
+                if not session:
+                    trace = [gpp.Reading(*row) for row in r["trace_s_V_A_W"]]
+                    check = gpp.integrate(trace, 0., r["board_window_s"], r["board_events"])
+                    if abs(check["board_gross_J"]-r["board_gross_J"]) > 1.e-6:
+                        raise ValueError("energy trace mismatch")
+        def summarize(d):
+            rows = d["trials"][int(session):]
+            rate = median(r["board_events"]/r["board_window_s"] for r in rows)
+            nj = median(r["board_J_per_event"] for r in rows)*1.e9
+            w = median(r["board_W"] for r in rows)
+            return f"{rate/1e6:.3f} M/s {w:.3f} W {nj:.2f} nJ"
+        print(name, summarize(a), "/", summarize(b))
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("folder", nargs="?", type=Path, default=ROOT/"study/results")
+    ap.add_argument("--measure", type=int, choices=(19, 20))
+    ap.add_argument("--part", choices=("timings", "energy", "both"), default="both")
+    ap.add_argument("--board-meter", default="auto")
+    args = ap.parse_args()
+    if args.measure:
+        from stage3.w7_memory_cases import generate
+        generate(ROOT/MODELS)
+        args.folder.mkdir(exist_ok=True, parents=True)
+        if args.part != "energy":
+            timings(args.folder.resolve(), args.measure)
+        if args.part != "timings":
+            energy(args.folder.resolve(), args.measure, args.board_meter)
+    else:
+        compare(args.folder)

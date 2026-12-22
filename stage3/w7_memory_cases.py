@@ -44,14 +44,14 @@ def generate(folder):
             print("end reactions", file=stream)
 
 
-def verify(folder, flow=False, sweep=False, wide=False, prefetch=False):
+def verify(folder, flow=False, sweep=False, wide=False, prefetch=False, pair=False):
     """Check changes in residency and stream state without re-uploading."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from ssafpga import Model, ddr, images, net
     from stage3.run_w7_ddr import validate
     from study.run_netstat import resolve
 
-    variant = (images.W7_DDR_PREFETCH if prefetch else images.W7_DDR_WIDE if wide
+    variant = (images.W7_DDR_PAIR if pair else images.W7_DDR_PREFETCH if prefetch else images.W7_DDR_WIDE if wide
                else images.W7_DDR_FLOW if flow else images.W7_DDR_PIPE)
     link = net.Link()
     try:
@@ -90,7 +90,7 @@ def verify(folder, flow=False, sweep=False, wide=False, prefetch=False):
                         external = path.stem in ("mixed", "decay60", "stride60")
                         if bool(row["metadata_reads"]) != external:
                             raise RuntimeError(f"unexpected external repair traffic for {path.stem}")
-                        if prefetch and external and (row["peak_metadata_reads"] < 2 or not row["mixed_reads"]):
+                        if (prefetch or pair) and external and (row["peak_metadata_reads"] < 2 or not row["mixed_reads"]):
                             raise RuntimeError(f"no concurrent repair reads for {path.stem}")
                     case["runs"].append(dict(seed=seed, **row))
                 print("PASS", path.stem, seed, "five consecutive launches", flush=True)
@@ -103,7 +103,7 @@ def verify(folder, flow=False, sweep=False, wide=False, prefetch=False):
         link.close()
 
 
-async def verify_session(flow, wide=False, prefetch=False):
+async def verify_session(flow, wide=False, prefetch=False, pair=False):
     """Exercise two groups per call and force a stale-model retry between calls."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import numpy as np
@@ -111,7 +111,7 @@ async def verify_session(flow, wide=False, prefetch=False):
     from stage3.bench_w7_ddr import moments
     from study.run_netstat import resolve
 
-    variant = (images.W7_DDR_PREFETCH if prefetch else images.W7_DDR_WIDE if wide
+    variant = (images.W7_DDR_PAIR if pair else images.W7_DDR_PREFETCH if prefetch else images.W7_DDR_WIDE if wide
                else images.W7_DDR_FLOW if flow else images.W7_DDR_PIPE)
     link = net.Link()
     old = w7.DDR_IMAGES, supervise.LOG, os.environ.get("SSA_MODEL_CACHE")
@@ -165,6 +165,7 @@ async def verify_session(flow, wide=False, prefetch=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     release = parser.add_mutually_exclusive_group()
+    release.add_argument("--pair", action="store_true", help="v20 paired cold search")
     release.add_argument("--prefetch", action="store_true", help="v19 concurrent repair prefetch")
     release.add_argument("--wide", action="store_true", help="target v18")
     release.add_argument("--flow", action="store_true", help="target v17 instead of v16")
@@ -179,5 +180,8 @@ if __name__ == "__main__":
     folder = Path(__file__).resolve().parent/"build"/"w7_memory_cases"
     generate(folder)
     if args.verify:
-        report = asyncio.run(verify_session(args.flow, args.wide, args.prefetch)) if args.session else verify(folder, args.flow, args.sweep, args.wide, args.prefetch)
+        if args.session:
+            report = asyncio.run(verify_session(args.flow, args.wide, args.prefetch, args.pair))
+        else:
+            report = verify(folder, args.flow, args.sweep, args.wide, args.prefetch, args.pair)
         args.verify.write_text(json.dumps(report, indent=2, allow_nan=False)+"\n")

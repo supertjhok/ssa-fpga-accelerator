@@ -152,6 +152,7 @@ def cmd_supervise(a) -> int:
         raise ValueError("--top and --pilot-s must be positive")
     prefs = S.Preferences(accuracy=a.accuracy, weight=a.weight, order=a.order, n=a.n, precision=a.precision,
                           deadline_s=a.deadline, energy_j=a.energy, energy_basis=a.energy_basis, metering=a.metering,
+                          board_meter=a.board_meter,
                           devices=devices, threads=a.threads or 20, fallback_exact=not a.no_fallback,
                           pilot_s=a.pilot_s, outputs=tuple(a.outputs) if a.outputs else None,
                           check_stages=a.check_stages, check_power=a.check_power)
@@ -267,6 +268,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--precision", type=float, help="target standard error, in the units of --accuracy")
     p.add_argument("--deadline", type=float, metavar="S", help="hard limit on the run time")
     p.add_argument("--energy", type=float, metavar="J", help="hard limit on the energy")
+    p.add_argument("--board-meter", metavar="PORT", help="measure board DC input on GPP-3323 CH1 (auto or USB port)")
     p.add_argument("--metering", choices=("cached", "fresh", "off"), default="cached",
                    help="host energy metering, with a 60 s idle baseline cache by default")
     p.add_argument("--energy-basis", choices=("marginal", "gross"), default="marginal")

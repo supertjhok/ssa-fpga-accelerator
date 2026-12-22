@@ -21,6 +21,7 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--pair", images.W7_DDR_PAIR, "paired cold search"),
         ("--prefetch", images.W7_DDR_PREFETCH, "concurrent repair prefetch"),
         ("--wide", images.W7_DDR_WIDE, "extended DDR and concurrent cold search"),
         ("--flow", images.W7_DDR_FLOW, "continuous issue"),
@@ -141,7 +142,7 @@ def check_capacity(link, variant=images.W7_DDR):
         wide = variant in images.WIDE_IMAGES
         if wide and not all(row["metadata_reads"] for row in rows[1:]):
             raise RuntimeError("capacity test missed external repair records")
-        if variant == images.W7_DDR_PREFETCH:
+        if variant in images.PREFETCH_IMAGES:
             for row in rows[1:]:
                 if row["peak_metadata_reads"] != 4 or not row["mixed_reads"]:
                     raise RuntimeError("repair prefetch failed to overlap reads")

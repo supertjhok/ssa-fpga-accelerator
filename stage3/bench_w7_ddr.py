@@ -140,7 +140,7 @@ def main():
     if args.repeats<1 or not 2<=args.slots<=16:
         ap.error("expected repeats >= 1 and 2..16 slots")
     if args.pin_count==5 and args.variant not in images.PIPE_IMAGES:
-        ap.error("five resident blocks require --pipe, --flow, --wide or --prefetch")
+        ap.error("five resident blocks require --pipe, --flow, --wide, --prefetch or --pair")
     if args.pin_count is not None:
         args.fixed = True
     variant = args.variant

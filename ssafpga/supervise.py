@@ -26,6 +26,7 @@ engine ran which share with which features (Result.provenance).
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 from copy import deepcopy
 import hashlib
 import json
@@ -39,7 +40,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config
+from . import config, gpp
 from . import engines as E
 from .moments import STATS, Moments, jackknife_se, regroup, scale
 
@@ -49,7 +50,7 @@ EXACT = ("lane_c", "rssa_cpu", "jump_cpu", "dm_gpu", "board", "board_b", "ir_ref
 # ---- cost and bias tables (seeds; measured values replace them, see _learned) ----------------
 # Power, W: (marginal while busy, idle of the device). Estimates from stage 0 (RAPL, NVML: net
 # nJ/event x events/s) and stage 3 (UCD PL rails); the board's idle is the FDFD_PE estimate for the
-# whole board, which has no meter on its 12 V input; "board" busy includes ~5 W of host-side xsdb.
+# whole board before optional CH1 metering; "board" busy includes ~5 W of host-side xsdb.
 POWER = {"cpu": (60.0, 40.0), "gpu": (75.0, 12.0), "board": (9.0, 17.0)}
 # GPU direct method, float32, full occupancy: reactions -> events/s (stage 0, RTX 4060 Ti)
 GPU_RATE = [(16, 2.14e9), (18, 1.81e9), (288, 2.13e8), (3749, 4.59e6)]
@@ -95,6 +96,7 @@ class Preferences:
     check_power: float | None = None       # target joint pass probability for zero bias under normal planning
 
     metering: str = "cached"              # cached, fresh, or off (host counters only)
+    board_meter: str | None = None        # GPP-3323 USB port or "auto", CH1
 
     @property
     def stats(self) -> list[str]:
@@ -204,9 +206,14 @@ class Result:
             if f"{dev}_gross_J" in e:
                 parts.append(f"{dev} {e[dev + '_gross_J']:.0f} J gross / {e[dev + '_net_J']:.0f} J net "
                              f"(idle {e[dev + '_idle_W'] or 0:.0f} W)")
+        if "board_gross_J" in e:
+            board = f"board CH1 {e['board_gross_J']:.4g} J gross at {e['board_W']:.3f} W"
+            if e["board_J_per_event"] is not None:
+                board += f", {1e9*e['board_J_per_event']:.3g} nJ/event"
+            parts.append(board + (" (coarse)" if e["board_coarse"] else ""))
         if "board_predicted_J" in e:
-            parts.append(f"board ~{e['board_predicted_J']:.0f} J (predicted: no meter)")
-        L.append("energy, measured: " + "; ".join(parts) if parts else "energy: not measured")
+            parts.append(f"board ~{e['board_predicted_J']:.2g} J (predicted)")
+        L.append("Energy use  " + ", ".join(parts) if parts else "energy: not measured")
         if self.bias_check:
             b = self.bias_check
             if "looks" in b:
@@ -501,6 +508,8 @@ def _ddr_event_hint(eligible, learned):
 
 def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[dict, dict, dict]:
     """Structure, eligibility, pilots and rates. Returns (profile, rates, pilot moments)."""
+    if prefs.board_meter is not None and (not isinstance(prefs.board_meter, str) or not prefs.board_meter.strip()):
+        raise ValueError("board_meter must be a USB serial port or auto")
     if prefs.metering not in ("cached", "fresh", "off"):
         raise ValueError("metering must be cached, fresh or off")
     # A Session owns an isolated model, horizon and output grid. The
@@ -1268,6 +1277,11 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
 
 
 def _run(p, prefs, seed, plan_only, allow_board, verbose, force, board=None):
+    with ExitStack() as resources:
+        return _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, resources)
+
+
+def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, resources):
     T = p.times[-1]
     if not hasattr(p, "_execution_metadata"):
         p._execution_metadata = {}
@@ -1306,13 +1320,19 @@ def _run(p, prefs, seed, plan_only, allow_board, verbose, force, board=None):
         return Result(p.name, T, asdict(prefs), best, plans[1:], outputs, {}, {}, 0, [], 0.0, {}, None, prof,
                       times=list(p.times))
     t_set = time.perf_counter()
-    for x in set(best.engines) | ({best.check} if best.check else set()):
+    selected_engines = set(best.engines) | ({best.check} if best.check else set())
+    for x in selected_engines:
         engines[x].prepare(p, prefs.threads)        # one-time set-up (e.g. a Julia compile), not timed
     prof["setup_s"] = time.perf_counter() - t_set
     t_meter = time.perf_counter()
     meter = _Meter() if prefs.metering == "cached" else _Meter(policy=prefs.metering)
     prof.update(meter_s=time.perf_counter()-t_meter, baseline=getattr(meter, "source", "unavailable"),
                 baseline_age_s=getattr(meter, "age_s", None))
+    supply = None
+    if prefs.board_meter and any(engines[x].device == "board" for x in selected_engines):
+        opened = time.perf_counter()
+        supply = resources.enter_context(gpp.GPP3323(prefs.board_meter))
+        prof["board_meter_setup_s"] = time.perf_counter()-opened
     meter.start()
     t0 = time.perf_counter()
     streams = dict(next=0, chunk=0)
@@ -1385,15 +1405,23 @@ def _run(p, prefs, seed, plan_only, allow_board, verbose, force, board=None):
             else:
                 reason = f"estimated fallback {cost:.1f} s exceeds budget" if prefs.fallback_exact else "fallback disabled"
                 notes.append(f"Approximate results retained without validation ({reason}).")
-    wall = time.perf_counter() - t0
+    end = time.perf_counter()
+    wall = end - t0
     energy = meter.stop()
     # Charge discarded work to the run, but never merge it into fallback statistics.
     executed = chunks + discarded
-    used_board = any(c.engine in ("board", "board_b", "board_vx") for c in executed)
-    if used_board:
-        busy = sum(c.wall_s for c in executed if c.engine in ("board", "board_b", "board_vx"))
+    board_chunks = [c for c in executed if engines[c.engine].device == "board"]
+    if board_chunks and supply:
+        # Voxel work includes diffusion draws. Count accepted reactions only.
+        events = sum(int(c.info.get("events", c.work)) for c in board_chunks)
+        energy.update(supply.measure(t0, end, events))
+        if energy["board_coarse"]:
+            notes.append("Short or sparsely sampled board energy window. Use a longer ensemble for nJ/event.")
+    elif board_chunks:
+        busy = sum(c.wall_s for c in board_chunks)
         energy["board_predicted_J"] = POWER["board"][0] * busy + (POWER["board"][1] * wall
                                                                    if prefs.energy_basis == "gross" else 0)
+    resources.close()
     parts = regroup([q for c in chunks for q in c.parts])
     allm = Moments.merge_all(parts)
     se = jackknife_se(parts, prefs.stats)

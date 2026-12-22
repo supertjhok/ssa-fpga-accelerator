@@ -13,6 +13,7 @@ dependencies = ["numpy", "scipy", "sympy", "python-libsbml"]
 
 [project.optional-dependencies]
 test = ["pytest"]
+meter = ["pyserial>=3.5"]
 copasi = ["python-copasi", "copasi-basico"]
 
 [project.scripts]

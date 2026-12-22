@@ -331,7 +331,7 @@ real user.
    - The precision target (the standard error wanted) is in the same units. That sizes n without a model-specific
      scale: for kurtosis, n ≈ 24 / precision².
 2. **One ensemble may run on several engines at once.** The weight decides when that is worth its extra energy.
-3. **Whole-board power meter: wanted, but the board cannot provide it.**
+3. **Whole-board DC input metering.**
    - The ZC706's UCD90120A power controller watches five PL-side rails (VCCINT, VCCAUX, VCC1V5_PL, VADJ, VCC3V3).
      It has no sense on the 12 V input, and none on the PS supplies, the transceiver supplies, regulator losses or
      the fan (FDFD_PE `boards/zc706/docs/board_power_measured.md`).
@@ -341,8 +341,9 @@ real user.
        read by the PC through a USB–I²C adapter.
    - Both are read on the host, which is where the supervisor needs the number. Reading through the ZC706's own I²C
      would mean wiring to a PMOD header and adding PL logic, for no benefit.
-   - Either is a purchase decision. Until one exists, board energy in the supervisor is *predicted*: UCD-measured PL
-     power plus an estimated idle, and the report says so.
+   - The [USB GPP-3323](python_api.md#measuring-zc706-input-energy) now measures whole-board DC input
+     on CH1 when requested. Without a meter the report labels the board estimate as predicted.
+     Planning still uses the power model. A gross CH1 reading cannot establish marginal power by itself.
 4. **Board sharing:** the board is reprogrammed between the FDFD_PE and SSA projects. So the supervisor does not
    assume what is loaded:
    - before using the board, it refuses if any JTAG tool (hw_server, xsdb, Vitis) is already running, since another
@@ -423,7 +424,7 @@ real user.
   - the logged upper bound (difference + 2 SE) becomes that engine's bias for this model next time.
 - **Energy, measured during the run:**
   - CPU package (RAPL) and GPU board (NVML), gross and net of an idle baseline taken just before the run;
-  - board: predicted (§7 item 3).
+  - Board energy is predicted by default. Use `--board-meter auto` for gross CH1 energy during production.
 
 ### 8.3 Measured (2026-12-16)
 
