@@ -4,9 +4,13 @@ Generate before starting the file-to-result timer. Both images must see
 the same files. The five-bank case uses four banks on v15.
 """
 import argparse
+import asyncio
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
+import time
 
 
 def generate(folder):
@@ -25,18 +29,34 @@ def generate(folder):
             print("end reactions", file=stream)
 
 
-def verify(folder):
+def verify(folder, flow=False, sweep=False):
     """Check changes in residency and stream state without re-uploading."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from ssafpga import Model, ddr, images, net
     from stage3.run_w7_ddr import validate
     from study.run_netstat import resolve
 
-    variant = images.W7_DDR_PIPE
+    variant = images.W7_DDR_FLOW if flow else images.W7_DDR_PIPE
     link = net.Link()
     try:
         ddr.require_idle(link, variant)
         report = dict(image=variant, transport="10G UDP", cases=[])
+        if sweep:
+            # Exercise every cursor wrap, including non-multiples of four.
+            # Keep the model and pins constant while changing the stream range.
+            p = ddr.compile_model(Model.load(resolve("BCR")), .1, variant=variant)
+            pins = p.pins[:4]
+            case = dict(model="BCR", T=.1, ticket=p.ticket, upload=ddr.upload(link, p), runs=[])
+            for slots in range(1, 17):
+                first = 16 if slots % 2 else 32
+                ref = p.lane.run(slots, 79, first=first, deferred=True)
+                row, counts = ddr.run(link, p, 79, slots, pins, first=first)
+                validate(row, counts, ref, p.sizes)
+                case["runs"].append(dict(seed=79, first=first, slots=slots, **row))
+                print("PASS", slots, row["events"], "events", round(row["run_s"], 6), "s")
+            report["cases"].append(case)
+            ddr.require_idle(link, variant)
+            return report
         for path, horizon in [(resolve("BCR"), .1), (folder/"repair.net", .1), (folder/"five.net", .5)]:
             p = ddr.compile_model(Model.load(path), horizon, variant=variant)
             case = dict(model=path.stem, T=horizon, slots=16, ticket=p.ticket,
@@ -55,12 +75,77 @@ def verify(folder):
         link.close()
 
 
+async def verify_session(flow):
+    """Exercise two groups per call and force a stale-model retry between calls."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import numpy as np
+    from ssafpga import Model, Preferences, Session, ddr, images, net, supervise, w7
+    from stage3.bench_w7_ddr import moments
+    from study.run_netstat import resolve
+
+    variant = images.W7_DDR_FLOW if flow else images.W7_DDR_PIPE
+    link = net.Link()
+    old = w7.DDR_IMAGES, supervise.LOG, os.environ.get("SSA_MODEL_CACHE")
+    try:
+        ddr.require_idle(link, variant)
+        w7.DDR_IMAGES = (variant,)
+        prefs = Preferences(devices=("board",), n=32, order=2, threads=2, metering="off")
+        path = resolve("BCR")
+        job = Session(path, .1, prefs)
+        data = []
+        with tempfile.TemporaryDirectory() as tmp:
+            supervise.LOG = Path(tmp)/"rates.jsonl"
+            os.environ["SSA_MODEL_CACHE"] = tmp
+            for i, seed in enumerate((73, 79, 89, 73)):
+                if i == 2:
+                    ddr.upload(link, ddr.compile_model(Model.load(resolve("multisite2")), 1., 64, variant))
+                t0 = time.perf_counter()
+                result = await job.run_async(seed)
+                json.dumps(result.to_json())
+                wall = time.perf_counter()-t0
+                program = ddr.compile_model(Model.load(path), .1, 4096, variant)
+                refs = [program.lane.run(16, seed, first=k, deferred=True) for k in (0, 16)]
+                ref = moments(np.asarray(refs[0]["final"]+refs[1]["final"]))
+                work = sum(c["work"] for c in result.chunks)
+                upload = sum(c["w7"]["upload_s"] for c in result.chunks)
+                if work != sum(r["events"] for r in refs) or result.n != 32:
+                    raise RuntimeError("session event or trajectory count mismatch")
+                if any(c["w7"]["image_id"] != images.RELEASES[variant] for c in result.chunks):
+                    raise RuntimeError("session used a different image")
+                if i and (upload > 0) != (i == 2):
+                    raise RuntimeError("unexpected session model upload")
+                delta = {}
+                for k in ("mean", "var"):
+                    values = result.at()["stats"][k]
+                    np.testing.assert_allclose(values, ref[k], atol=1e-7, rtol=1e-11)
+                    delta[k] = float(np.max(np.abs(values-ref[k])))
+                data.append(dict(seed=seed, events=work, upload_s=upload, end_to_end_s=wall,
+                                 max_error=delta, other_model_staged=i == 2))
+                print("PASS", seed, work, "events", round(upload, 6), "s upload")
+        ddr.require_idle(link, variant)
+        return dict(image=variant, transport="10G UDP", model="BCR", T=.1, n=32, trials=data)
+    finally:
+        link.close()
+        w7.DDR_IMAGES, supervise.LOG, cache = old
+        if cache is None:
+            os.environ.pop("SSA_MODEL_CACHE", None)
+        else:
+            os.environ["SSA_MODEL_CACHE"] = cache
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--flow", action="store_true", help="target v17 instead of v16")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sweep", action="store_true", help="verify BCR at each slot count instead of pin stress")
+    mode.add_argument("--session", action="store_true", help="verify async session and stale model recovery")
     parser.add_argument("--verify", type=Path, metavar="JSON",
-                        help="also stress the resident v16 board over 10G and save validated runs")
+                        help="also stress the resident board over 10G and save validated runs")
     args = parser.parse_args()
+    if (args.sweep or args.session) and not args.verify:
+        parser.error("--sweep and --session require --verify JSON")
     folder = Path(__file__).resolve().parent/"build"/"w7_memory_cases"
     generate(folder)
     if args.verify:
-        args.verify.write_text(json.dumps(verify(folder), indent=2, allow_nan=False)+"\n")
+        report = asyncio.run(verify_session(args.flow)) if args.session else verify(folder, args.flow, args.sweep)
+        args.verify.write_text(json.dumps(report, indent=2, allow_nan=False)+"\n")

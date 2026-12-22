@@ -13,7 +13,7 @@ from .hw import CheckResult, LaneSpec, check_rtl, check_top, run_board
 from .model import IMAGES, Model, Reaction
 from .simulate import Ensemble, Trajectory, build_c, simulate, trajectories
 
-__all__ = ["Model", "Reaction", "Preferences", "Plan", "Result", "run", "partition", "image_inventory",
+__all__ = ["Model", "Reaction", "Preferences", "Plan", "Result", "Session", "run", "partition", "image_inventory",
            "IMAGES", "simulate", "trajectories", "Ensemble", "Trajectory",
            "build_c", "check_rtl", "check_top", "run_board", "LaneSpec", "CheckResult"]
 __version__ = "0.1.0"
@@ -21,7 +21,7 @@ __version__ = "0.1.0"
 
 def __getattr__(name):
     # Keep the lightweight direct-lane tools independent of supervisor imports.
-    if name in ("Preferences", "Plan", "Result", "run"):
+    if name in ("Preferences", "Plan", "Result", "Session", "run"):
         from . import supervise
         return getattr(supervise, name)
     raise AttributeError(name)
@@ -30,7 +30,7 @@ def __getattr__(name):
 def partition(model: Model, T: float, capacity: int = 4096, *, slots: int = 16, cache: bool = True) -> dict:
     """Plan adaptive DDR residency offline. Order lists original zero-based reaction indices."""
     from . import ddr, images
-    program = ddr.compile_model(model, T, capacity, variant=images.W7_DDR_PIPE, cache=cache)
+    program = ddr.compile_model(model, T, capacity, variant=images.W7_DDR_FLOW, cache=cache)
     decision = program.residency(slots)
     return dict(program.plan, T=T, pins=decision["pins"], sizes=program.sizes, order=program.order,
                 decision=decision, slots=slots, cache=program.cache_status,

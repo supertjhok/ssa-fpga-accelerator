@@ -70,12 +70,14 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_pipe.md) | 40,960 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_flow.md) | 40,960 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
 pilot estimates activity and helps choose blocks. The FPGA generates proposals and random
-draws, selects reactions and tests acceptance. [Version 16](docs/w7_ddr_pipe.md)
+draws, selects reactions and tests acceptance. [Version 17](docs/w7_ddr_flow.md)
+starts a new round every 50 clocks while proposals hit resident blocks and
+bounds hold. [Version 16](docs/w7_ddr_pipe.md)
 overlaps PL DRAM reads with reaction searches and prefetches dependency lines
 during population scans. The [v15 image](docs/w7_ddr_mig.md)
 reads cold descriptors and dependency lists from the PL DDR3 SODIMM. It
@@ -106,9 +108,19 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [BCR](study/results/w7_ddr_pl_bcr16.json) | ARM proposals, v12 | 0.734 M/s |
 | [BCR](study/results/w7_ddr_pl_bcr16.json) | FPGA proposals, four resident blocks, v12 | 17.414 M/s |
 | [BCR](docs/w7_ddr_auto.md#zc706-measurements) | Autonomous repair, four reused blocks, v13 | 19.107 M/s |
-| [BCR](docs/w7_ddr_hp.md#four-block-follow-up) | Direct HP0 reads, four reused blocks, v14 | **20.839 M/s** |
+| [BCR](docs/w7_ddr_hp.md#four-block-follow-up) | Direct HP0 reads, four reused blocks, v14 | 20.839 M/s |
 | [BCR](docs/w7_ddr_mig.md#zc706-results-over-10g) | PL DDR3, four reused blocks, v15 | 20.677 M/s |
 | [BCR](docs/w7_ddr_pipe.md#zc706-results-over-10g) | Pipelined PL DDR3, four reused blocks, v16 | 20.770 M/s |
+| [BCR](docs/w7_ddr_flow.md#zc706-results-over-10g) | Overlapping rounds, four reused blocks, v17 | **43.804 M/s** |
+
+In the [matched v16 and v17 tests](docs/w7_ddr_flow.md#zc706-results-over-10g),
+staged BCR throughput rose from 20.61 to 43.80 M events/s. With no
+resident blocks, both images achieved about 5.3 M/s. Repeated BCR calls
+through the public supervisor fell from **2,258 to 210 ms** including
+file loading and JSON serialization. Host changes alone reached 325 ms
+on v16. A [reusable Python session](docs/python_api.md#repeated-ensembles)
+took 117 ms on v17. These repeat times reuse a recent idle power sample.
+Use `--metering fresh` to measure a new baseline on each run.
 
 In the [matched v15 and v16 tests](docs/w7_ddr_pipe.md#zc706-results-over-10g),
 repeated BCR file-to-JSON time fell from **602 to 285 ms**. The optimized

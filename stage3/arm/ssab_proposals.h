@@ -177,7 +177,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#ifdef SSA_W7_PIPE
+#ifdef SSA_W7_FLOW
+    if (REG[0]!=0x55bd0101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_PIPE)
     if (REG[0]!=0x55bc0101u || (REG[1]&1)) fail(39,0);
 #else
     if (REG[0]!=0x55bb0101u || (REG[1]&1)) fail(39,0);

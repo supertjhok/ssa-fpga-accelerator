@@ -6,7 +6,9 @@ The [autonomous five-lane ZC706 array](#autonomous-five-lane-service)
 reached **616.53 million accepted events/s** on `egfr_net` at 200 MHz
 and **582.92 million/s** including 10G transfers in the paired comparison.
 The supervisor's `board_b` engine prefers the archived v10 image for up
-to 320 simultaneous trajectories. The [v12 DDR engine](#ddr-proposal-engine)
+to 320 simultaneous trajectories. The [v17 DDR engine](w7_ddr_flow.md)
+overlaps rounds of 16 streams and reached **43.80 million accepted
+events/s** on staged BCR over 10G. The [v12 DDR engine](#ddr-proposal-engine)
 runs larger models with 16 simultaneous trajectories. On BCR it reached
 **17.41 million accepted events/s** over 10G with the model staged.
 The [v11 selector](#ddr-backed-selection) remains the fallback.
@@ -866,7 +868,7 @@ verified v10 archive, followed by v9 shared, v9 private, four lanes
 and finally the v7 single lane. A candidate array in a build directory
 alone cannot change supervisor dispatch. A warm array pilot uses the
 requested width up to the image's capacity. Larger models require the
-verified [v16 DDR bundle](w7_ddr_pipe.md) with v15 through v11 fallbacks
+verified [v17 DDR bundle](w7_ddr_flow.md) with v16 through v11 fallbacks
 within their smaller geometry. The supervisor prices the MFK pilot and upload
 once and skips the on-board timing pilot for that path.
 The supervisor ignores rates from other W7 image IDs and widths.

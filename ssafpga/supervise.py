@@ -26,6 +26,7 @@ engine ran which share with which features (Result.provenance).
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
 import math
@@ -92,6 +93,8 @@ class Preferences:
     outputs: tuple[str, ...] | None = None  # report and validate only these values at every grid time
     check_stages: int = 1                  # 2 allows a predeclared interim check at half budget
     check_power: float | None = None       # target joint pass probability for zero bias under normal planning
+
+    metering: str = "cached"              # cached, fresh, or off (host counters only)
 
     @property
     def stats(self) -> list[str]:
@@ -257,7 +260,15 @@ def _key(p: E.Problem) -> str:
     others hash the IR. A grid of more than one time is part of the key."""
     if p.plain:
         from run_netstat import export
-        text = export(p.model)
+        # The parser retains at most two source templates. Reuse the
+        # canonical text only when the caller's mutable copy still matches.
+        snapshot = getattr(p.model, "_snapshot", None)
+        if snapshot is not None and snapshot == p.network:
+            text = getattr(snapshot, "_rate_text", None)
+            if text is None:
+                text = snapshot._rate_text = export(p.model)
+        else:
+            text = export(p.model)
     else:
         text = p.ir.dumps()
     grid = "" if len(p.times) == 1 else "|grid=" + ",".join(f"{t:g}" for t in p.times)
@@ -397,7 +408,7 @@ def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | Non
 # ---- analysis ---------------------------------------------------------------------------------
 def _windowed_lanes(p: E.Problem) -> list[str]:
     """Only volume-dependent reactions in varying compartments use W5 rate averaging."""
-    if not p.ir or not ({"volume_linear", "volume_exponential"} & p.features):
+    if not ({"volume_linear", "volume_exponential"} & p.features):
         return []
     keys = {f"V:{c.id}" for c in p.ir.compartments if c.varies}
     if any(k in keys and v for r in p.ir.reactions for k, v in getattr(r.prop, "scales", {}).items()):
@@ -477,7 +488,14 @@ def _outputs(p, prefs):
 
 def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[dict, dict, dict]:
     """Structure, eligibility, pilots and rates. Returns (profile, rates, pilot moments)."""
-    key = _key(p)
+    if prefs.metering not in ("cached", "fresh", "off"):
+        raise ValueError("metering must be cached, fresh or off")
+    # A Session owns an isolated model, horizon and output grid. The
+    # learned rates and device availability are still checked on each call.
+    cache = getattr(p, "_session_cache", {})
+    if "key" not in cache:
+        cache["key"] = _key(p)
+    key = cache["key"]
     outputs, idx = _outputs(p, prefs)
     if idx is not None:
         key += "|outputs=" + json.dumps(outputs, separators=(",", ":"))
@@ -500,9 +518,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
         V = int(np.prod(p.lattice.shape))
         prof["lattice"] = dict(shape=list(p.lattice.shape), voxels=V)
     for eng in engines:
-        why = eng.capable(p)     # capabilities first: eligible() may need a network
-        if eng.device not in prefs.devices:
-            why = why or f"device {eng.device} not allowed"
+        # Avoid materializing the entire IR for devices the caller excluded.
+        why = eng.capable(p) if eng.device in prefs.devices else f"device {eng.device} not allowed"
         why = why or eng.eligible(p)
         if eng.name in prof["windowed"] and prefs.accuracy <= 0:
             why = why or "window-averaged volume rates require a positive accuracy tolerance"
@@ -527,9 +544,12 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
     ev_hint = None
     if p.plain and p.N <= 400 and p.max_order <= 2:
         try:
-            r = _mfk_isolated(p.model, p.T, "full" if p.N <= 150 else "diag")
-            if r["success"]:
-                ev_hint = r["events"]
+            if "events" not in cache:
+                r = _mfk_isolated(p.model, p.T, "full" if p.N <= 150 else "diag")
+                if r["success"]:
+                    cache["events"] = r["events"]
+            if "events" in cache:
+                ev_hint = cache["events"]
                 prof["mfk_events_per_traj"] = ev_hint
         except Exception as ex:                       # MFK is advisory
             prof["mfk_error"] = str(ex)[:200]
@@ -596,7 +616,10 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine]) -> tuple[
                 if eng.paged:
                     # 16-slot BCR with resident subtrees. Miss-heavy layouts
                     # can be slower. Learn a model-specific rate after use.
-                    if eng.variant == images.W7_DDR_PIPE:
+                    if eng.variant == images.W7_DDR_FLOW:
+                        # 16 slots per 50 cycles, calibrated on resident BCR.
+                        speed, overhead = 50.702, .013 if ready and eng.program is not None else .052
+                    elif eng.variant == images.W7_DDR_PIPE:
                         # Pipelined PL DDR3, four-block BCR (w7_pipe_16_host_bcr).
                         speed, overhead = 22.075, .013 if ready and eng.program is not None else .052
                     elif eng.variant == images.W7_DDR_MIG:
@@ -951,8 +974,18 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
 class _Meter:
     """CPU package (RAPL) and GPU board (NVML) energy, with an idle baseline (stage0/energy.py)."""
 
-    def __init__(self, idle_s: float = 1.5):
+    # Share only idle power, never cumulative counter readings. A change
+    # of available meters or of the sampling interval forces a new sample.
+    _baseline = None
+    _lock = threading.Lock()
+    TTL = 60.
+
+    def __init__(self, idle_s: float = 1.5, *, policy="cached"):
+        self.source, self.age_s = "unavailable", None
         self.m = {}
+        if policy == "off":
+            self.source = "off"
+            return
         try:
             from energy import Rapl
             self.m["cpu"] = Rapl()
@@ -965,10 +998,25 @@ class _Meter:
             pass
         self.idle = {}
         if self.m and idle_s > 0:
-            a = self._read()
-            time.sleep(idle_s)
-            b = self._read()
-            self.idle = {k: (b[k] - a[k]) / idle_s for k in a}
+            key = (idle_s, tuple((k, type(v)) for k, v in self.m.items()))
+            with self._lock:
+                prev = self._baseline
+                age = time.monotonic()-prev[1] if prev else math.inf
+                if policy == "cached" and prev and key == prev[0] and 0 <= age < self.TTL:
+                    self.idle = prev[2].copy()
+                    self.source, self.age_s = "cached", age
+                else:
+                    a = self._read()
+                    start = time.monotonic()
+                    time.sleep(idle_s)
+                    b = self._read()
+                    end = time.monotonic()
+                    self.idle = {k: (b[k]-a[k])/(end-start) for k in a}
+                    self.source, self.age_s = "fresh", 0.
+                    if all(math.isfinite(w) and w >= 0 for w in self.idle.values()):
+                        type(self)._baseline = key, end, self.idle.copy()
+                    else:
+                        type(self)._baseline = None
 
     def _read(self) -> dict:
         return {k: v.joules() for k, v in self.m.items()}
@@ -1162,14 +1210,49 @@ def _bias_check(approx: list[Moments], exact: list[Moments], prefs: Preferences,
                 **{"pass": status == "pass"})
 
 
+class Session:
+    """Reuse one private model snapshot for serial runs with different seeds.
+
+    Load a file once or copy an existing Model. Recreate the session to
+    change inputs. Plans still respond to current device and rate data.
+    """
+
+    def __init__(self, model, T: float, prefs: Preferences | None = None, *, times=None, allow_board=True):
+        from .model import Model
+        snapshot = Model.load(model) if isinstance(model, (str, Path)) else deepcopy(model)
+        self._problem = E.Problem(snapshot, T, times=times)
+        self._problem._session_cache = {}
+        self._prefs = deepcopy(prefs or Preferences())
+        self._allow = allow_board
+        self._board = E.BoardB(allow_board)
+        self._lock = threading.Lock()
+
+    async def run_async(self, seed=1, *, verbose=False, plan_only=False, force=None):
+        """Submit a serial run without blocking an asyncio event loop."""
+        import asyncio
+        return await asyncio.to_thread(self.run, seed, verbose=verbose, plan_only=plan_only, force=force)
+
+    def run(self, seed=1, *, verbose=False, plan_only=False, force=None):
+        with self._lock:
+            return _run(self._problem, self._prefs, seed, plan_only, self._allow, verbose, force, self._board)
+
+
 def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | None = None, seed: int = 1,
         plan_only: bool = False, allow_board: bool = True, verbose: bool = True, force: str | None = None,
         times=None) -> Result:
     """force: run the plan with this label (as Plan.label() prints it) instead of the best one, e.g.
     to measure what the planner turned down. times: the output grid (ending at T; default (T,))."""
-    prefs = prefs or Preferences()
-    p = E.Problem(model, T, lattice, times)
+    return _run(E.Problem(model, T, lattice, times), prefs or Preferences(), seed,
+                plan_only, allow_board, verbose, force)
+
+
+def _run(p, prefs, seed, plan_only, allow_board, verbose, force, board=None):
+    T = p.times[-1]
+    if not hasattr(p, "_execution_metadata"):
+        p._execution_metadata = {}
     engines = {c.name: c(allow_board) if c in (E.Board, E.BoardB, E.BoardVx) else c() for c in E.ALL}
+    if board is not None and board.name in engines:
+        engines[board.name] = board
     if force == "ir_ref" and "rate_rule" in p.features:
         engines.pop("ode_cpu", None)
         engines.pop("ode_gpu", None)
@@ -1205,7 +1288,10 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
     for x in set(best.engines) | ({best.check} if best.check else set()):
         engines[x].prepare(p, prefs.threads)        # one-time set-up (e.g. a Julia compile), not timed
     prof["setup_s"] = time.perf_counter() - t_set
-    meter = _Meter()
+    t_meter = time.perf_counter()
+    meter = _Meter() if prefs.metering == "cached" else _Meter(policy=prefs.metering)
+    prof.update(meter_s=time.perf_counter()-t_meter, baseline=getattr(meter, "source", "unavailable"),
+                baseline_age_s=getattr(meter, "age_s", None))
     meter.start()
     t0 = time.perf_counter()
     streams = dict(next=0, chunk=0)
@@ -1320,7 +1406,7 @@ def run(model, T: float, prefs: Preferences | None = None, lattice: E.Lattice | 
 def _provenance(p: E.Problem, chunks: list, engines: dict) -> dict:
     """Which engine ran which share of the ensemble, with which method, on which model features."""
     out = dict(features=sorted(p.features), grid=list(p.times), unsupported=[f"{u.what}: {u.why}" for u in
-                                                                            (p.ir.unsupported if p.ir else [])],
+                                                                            (p.ir.unsupported if "unsupported" in p.features else [])],
                engines={})
     total = sum(c.n for c in chunks) or 1
     windowed = _windowed_lanes(p)
@@ -1413,6 +1499,7 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
         rates[name] = dict(traj_per_s=tps, trajectories=tot_n, wall_s=tot_w, chunks=len(cs),
                            events_per_traj=ev, **extra)
     rec = dict(time=time.strftime("%Y-%m-%dT%H:%M:%S"), key=prof["key"], model=prof["name"], n=n, plan=best.label(),
+               baseline=prof.get("baseline"), baseline_age_s=prof.get("baseline_age_s"),
                predicted_s=best.time_s, predicted_J=best.energy_j, wall_s=wall, energy=energy, rates=rates,
                bias_check=bc, features=prof.get("features"), grid=prof.get("grid", 1),
                provenance={k: dict(share=v["share"], features=v["features"]) for k, v in (prov or {}).get("engines", {}).items()})

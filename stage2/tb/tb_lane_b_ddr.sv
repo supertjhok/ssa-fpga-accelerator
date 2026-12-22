@@ -32,12 +32,17 @@ module tb_lane_b_ddr;
 `else
     localparam bit PIPE=0;
 `endif
+`ifdef DDR_FLOW
+    localparam bit FLOW=1;
+`else
+    localparam bit FLOW=0;
+`endif
     localparam int LAST = PIPE ? 20479 : 16383;
     wire dram_req,dram_wr,dram_ack,dram_bad,dram_ready,recal;
     wire [14:0] dram_line;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
@@ -99,6 +104,25 @@ module tb_lane_b_ddr;
                 end
             end
         end
+    end
+    if (FLOW) begin : check_overlap
+        // A later round must actually overlap its predecessor. Every
+        // published draw belongs to a clean slot with no pending replay.
+        int cycle, prior, pairs;
+        always @(posedge clk) begin
+            cycle <= cycle+1;
+            if (rst || dut.init) prior <= -1000;
+            else if (dut.retire) begin
+                if (dut.dirty[dut.retiring] || dut.missed[dut.retiring])
+                    $fatal(1,"retiring a blocked slot");
+                if (dut.retiring==0) begin
+                    if (cycle-prior<50) $fatal(1,"premature slot reuse");
+                    if (cycle-prior==50) pairs <= pairs+1;
+                    prior <= cycle;
+                end
+            end
+        end
+        final if (!pairs) $fatal(1,"no overlapping slot rounds");
     end
     if (PIPE) begin : check_retirement
         bit [2:0] recent;

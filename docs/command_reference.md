@@ -53,7 +53,7 @@ Compile the [DDR block plan](w7_design_b.md#ddr-proposal-engine) offline.
 `--slots N` selects the stream count (1–16, default 16) for adaptive residency.
 `--no-cache` bypasses both the cached layout and prior selection histogram.
 The text report shows the layout, cache status, pilot mode, decision source
-and up to five resident block IDs on v16.
+and up to five resident block IDs on v16 and v17.
 The predicted firing share estimates activity. The board measures the actual cache hit rate.
 `--json` writes the full plan including the packed reaction order to standard output.
 
@@ -156,6 +156,7 @@ predicted and measured time and energy. Design: [supervisor_scope.md](supervisor
 | `--precision P` | accuracy / 2 | target standard error, in the units of `--accuracy` |
 | `--deadline S`, `--energy J` | | hard limits |
 | `--energy-basis` | marginal | `gross` also charges the idle power of every device used |
+| `--metering` | cached | Reuse the host idle power sample for 60 s in one process, request `fresh` for each run, or use `off` to skip host metering. A standalone CLI call starts a new process. |
 | `--devices DEVICE ...` | cpu gpu board | Consider only these devices. The exclusion flags below apply afterwards. |
 | `--times T1 T2 ...` | T | Increasing output grid ending at T |
 | `--outputs NAME ...` | all | Species and observables to report and validate. Quote names such as `"A()"`. |
@@ -204,9 +205,11 @@ and tables for the same model and T next time.
 
 ### Board (stage 3)
 
-Use `--pipe` for [v16 pipelined PL DRAM](w7_ddr_pipe.md) or `--mig` for
+Use `--flow` for [v17 continuous scheduling](w7_ddr_flow.md),
+`--pipe` for [v16 pipelined PL DRAM](w7_ddr_pipe.md) or `--mig` for
 [v15 PL DRAM](w7_ddr_mig.md) with both W7 DDR scripts. The benchmark
-accepts `--pin-count 5` on v16. Use `python stage3/w7_memory_cases.py`
+accepts `--pin-count 5` on v16 and v17. `--session` times repeated
+supervisor calls with a private snapshot. Use `python stage3/w7_memory_cases.py`
 to generate the synthetic repair and five-block inputs.
 `python stage3/w7_temperature.py` reports the XADC reading and calibration
 temperature over 10G. Add `--recalibrate` to reset the idle memory controller.

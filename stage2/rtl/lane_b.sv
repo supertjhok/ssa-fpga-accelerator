@@ -92,7 +92,7 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
     wire [63:0] r3;
     wire terminal;
     wire signed [129:0] target;
-    lane_b_draw draw (.clk, .rst, .init, .seed, .seed_slot(bus_wdata[5:0]), .slot,
+    lane_b_draw draw (.retire(1'b0), .retire_slot(6'b0), .clk, .rst, .init, .seed, .seed_slot(bus_wdata[5:0]), .slot,
         .data, .total, .horizon, .scale, .valid(valid[29:0]), .t4(tag[4]), .t27(tag[27]), .t29(tag[29]), .t30(tag[30]),
         .done, .r3, .terminal, .target);
     wire [11:0] reaction;
@@ -363,7 +363,9 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
 endmodule
 // Common W7 proposal pipeline. From issue, selection target at 14,
 // third draw at 5, terminal decision at 30. Keep total fixed through drain.
-module lane_b_draw (
+module lane_b_draw #(parameter int RETIRE=0) (
+    input wire retire,
+    input wire [5:0] retire_slot,
     input wire clk, rst, init, seed,
     input wire [5:0] seed_slot, slot,
     input wire [127:0] data,
@@ -388,8 +390,7 @@ module lane_b_draw (
         rng2 <= xoro_next_state(rng1);
         rng3 <= xoro_next_state(rng2);
         rng4 <= xoro_next_state(rng3);
-        if (seed) streams[seed_slot] <= data;
-        else if (valid[3]) streams[t4] <= rng4;
+
         a <= rng1[63:0]*5;
         b <= rng2[63:0]*5;
         c <= rng3[63:0]*5;
@@ -464,10 +465,34 @@ module lane_b_draw (
         now <= times[t27];
         future <= 66'(now) + 66'(dt);
         terminal <= !total || future >= 66'(horizon); // 30
+    end
+    // v17 evaluates the next draw speculatively. Delay all three
+    // architectural writes until the preceding proposal has committed.
+    if (RETIRE != 0) begin : late_draw
+        wire [127:0] stream_next;
+        wire [63:0] time_next;
+        wire finished;
+        dly #(.W(128),.N(RETIRE-4)) ds (.clk,.d(rng4),.q(stream_next));
+        dly #(.W(64),.N(RETIRE-29)) dt_next (.clk,.d(future[63:0]),.q(time_next));
+        dly #(.W(1),.N(RETIRE-30)) df (.clk,.d(terminal),.q(finished));
+        always_ff @(posedge clk) begin
+            if (seed) begin streams[seed_slot] <= data; times[seed_slot] <= 0; end
+            else if (retire) begin
+                streams[retire_slot] <= stream_next;
+                times[retire_slot] <= time_next;
+            end
+            if (rst || init) done <= 0;
+            else if (retire && finished) done[retire_slot] <= 1;
+        end
+    end else begin : early_draw
+      always_ff @(posedge clk) begin
+        if (seed) streams[seed_slot] <= data;
+        else if (valid[3]) streams[t4] <= rng4;
         if (seed) times[seed_slot] <= 0;
         else if (valid[28]) times[t29] <= future[63:0];
         if (rst || init) done <= 0;
         else if (valid[29] && terminal) done[t30] <= 1;
+      end
     end
 
 

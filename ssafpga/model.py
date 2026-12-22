@@ -115,14 +115,25 @@ class Model:
         source = _net_template(path.stem, path.read_text())
         return cls(_copy_network(source), path, _snapshot=source)
 
+    @property
+    def _lazy_net(self):
+        # A loaded .net has exactly the semantics of from_network until
+        # a caller requests the editable IR. The parser template is private.
+        return self._snapshot if "ir" not in self.__dict__ else None
+
     # ---- the IR's view ----
     @property
     def features(self) -> set[str]:
+        if self._lazy_net is not None:
+            features = {"mass_action"} if self._snapshot.reactions else set()
+            if self.max_order > 2:
+                features.add("order3")
+            return features
         return self.ir.features
 
     @property
     def plain(self) -> bool:
-        return self.ir.plain
+        return self._lazy_net is not None or self.ir.plain
 
     @property
     def unsupported(self) -> list[str]:
@@ -152,11 +163,11 @@ class Model:
 
     @property
     def name(self) -> str:
-        return self.ir.name
+        return self._snapshot.name if self._lazy_net is not None else self.ir.name
 
     @property
     def species(self) -> list[str]:
-        return list(self.ir.species)
+        return list(self._snapshot.species if self._lazy_net is not None else self.ir.species)
 
     @property
     def x0(self) -> dict[str, int | float]:
@@ -171,14 +182,16 @@ class Model:
 
     @property
     def n_species(self) -> int:
-        return len(self.ir.species)
+        return len(self._snapshot.species if self._lazy_net is not None else self.ir.species)
 
     @property
     def n_reactions(self) -> int:
-        return len(self.ir.reactions)
+        return len(self._snapshot.reactions if self._lazy_net is not None else self.ir.reactions)
 
     @property
     def max_order(self) -> int:
+        if self._lazy_net is not None:
+            return max((r.order() for r in self._snapshot.reactions), default=0)
         return self.ir.max_order()
 
     @property

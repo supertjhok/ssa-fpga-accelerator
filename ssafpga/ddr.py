@@ -57,7 +57,7 @@ class Program:
 
     @property
     def pin_limit(self):
-        if self.variant == images.W7_DDR_PIPE:
+        if self.variant in images.PIPE_IMAGES:
             return 5
         return 4 if self.variant in w7.PROPOSAL_IMAGES else 1
 
@@ -180,10 +180,10 @@ def _temperature(word):
 
 
 def temperature(link, *, recalibrate=False, variant=None):
-    """Read v15/v16 MIG telemetry or request an idle reset and invalidate the PL copy."""
+    """Read MIG telemetry or request an idle reset and invalidate the PL copy."""
     if variant is None:
-        variant = (images.W7_DDR_PIPE if link.info()["image_id"] == images.RELEASES[images.W7_DDR_PIPE]
-                   else images.W7_DDR_MIG)
+        image_id = link.info()["image_id"]
+        variant = next((v for v in images.MIG_IMAGES if images.RELEASES[v] == image_id), None)
     if variant not in images.MIG_IMAGES:
         raise ValueError("expected a PL DRAM image")
     require_idle(link, variant)
@@ -216,7 +216,7 @@ def decode(program, command, out):
     if mode == PROPOSALS:
         words = (program.pin_limit+3)//4
         pins = [v-128 for word in command[-words:] for v in word.to_bytes(4, "little") if v]
-    header = {images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16}.get(program.variant, HEADER)
+    header = {images.W7_DDR_FLOW: 27, images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16}.get(program.variant, HEADER)
     if (len(out) != header+count+n*slots or out[7] != mode or out[10:12] != [n, count]
             or sum(out[header:header+count]) != out[0] or out[4]+out[5] != out[0]
             or out[4] != sum(out[header+b] for b in pins)):
@@ -243,10 +243,12 @@ def decode(program, command, out):
                 raise net.NetError("invalid PL DDR calibration or restore state")
             if row["warm_tables"] != (out[21] == 0) or out[21] > 3*w7.ddr_limit(program.variant)//4 or out[20] > row["updates"]:
                 raise net.NetError("invalid PL DDR traffic counters")
-        if program.variant == images.W7_DDR_PIPE:
+        if program.variant in images.PIPE_IMAGES:
             if out[22]>4 or bool(out[22])!=bool(out[14] or out[20]):
                 raise net.NetError("invalid outstanding PL DDR read count")
             row.update(peak_reads=out[22])
+            if program.variant == images.W7_DDR_FLOW:
+                row["scheduler_cycles"] = dict(zip(("issue", "drain", "cold", "service"), out[23:27]))
         row.update(memory="PL DDR3", thermal_before=before, thermal_after=after,
                    recalibrated=recalibrated, edge_reads=out[20], written_lines=out[21])
     return row, out[header+count:]

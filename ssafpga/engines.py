@@ -38,6 +38,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 
 import numpy as np
@@ -101,6 +102,21 @@ class Lattice:
     where: dict | None = None
 
 
+def _execution_property(fn):
+    # Direct engine users may edit the IR between probes. Only memoize
+    # within a supervisor call or an isolated Session snapshot.
+    @property
+    @wraps(fn)
+    def get(self):
+        memo = getattr(self, "_execution_metadata", None)
+        if memo is None:
+            return fn(self)
+        if fn.__name__ not in memo:
+            memo[fn.__name__] = fn(self)
+        return memo[fn.__name__]
+    return get
+
+
 @dataclass
 class Problem:
     """What to simulate. model: an ssafpga Model, or anything with .network/.name/.species (a
@@ -122,19 +138,25 @@ class Problem:
         """The model IR (compiler/ir.py), or None for legacy lattice problems."""
         return getattr(self.model, "ir", None)
 
-    @property
+    @_execution_property
     def features(self) -> set[str]:
+        from .model import Model
+        if isinstance(self.model, Model):
+            return self.model.features
         ir = self.ir
         return set(ir.features) if ir is not None else {"mass_action"}
 
-    @property
+    @_execution_property
     def plain(self) -> bool:
+        from .model import Model
+        if isinstance(self.model, Model):
+            return self.model.plain
         return self.ir is None or self.ir.plain
 
     @property
     def values(self) -> list[str]:
         """What one grid time reports: the species, then the observables."""
-        ir = self.ir
+        ir = self.ir if "observables" in self.features else None
         return self.species + ([o.id for o in ir.observables] if ir is not None else [])
 
     @property
@@ -157,13 +179,13 @@ class Problem:
     def N(self) -> int:
         return len(self.network.species) if self.plain else len(self.ir.species)
 
-    @property
+    @_execution_property
     def max_order(self) -> int:
         if not self.plain:
             return self.ir.max_order()
         return max((r.order() for r in self.network.reactions), default=0)
 
-    @property
+    @_execution_property
     def lane_size(self):
         from .model import Model
         return self.model.lane_size if isinstance(self.model, Model) else None
@@ -237,7 +259,7 @@ class LaneC(Engine):
 
     def capable(self, p):
         why = super().capable(p)
-        if why or p.ir is None or self._old(p):
+        if why or self._old(p) or p.ir is None:
             return why
         from .lane_w5 import refuse
         return refuse(p.ir, p.times)
@@ -855,7 +877,7 @@ class SplitGpu(_SplitSchedule, DmGpu):
     full_occupancy = 8192
 
     def capable(self, p):
-        if p.lattice is not None or p.ir is None or "lattice" not in p.ir.features:
+        if p.lattice is not None or "lattice" not in p.features:
             return "not a lattice problem in the model IR"
         return Engine.capable(self, p) or DmGpu.capable(self, p)
 
@@ -977,7 +999,7 @@ class Board(Engine):
 
     def capable(self, p):
         why = super().capable(p)
-        if why or p.ir is None or self._old(p):
+        if why or self._old(p) or p.ir is None:
             return why
         from .lane_w5 import refuse
         why = refuse(p.ir, p.times)
@@ -1323,6 +1345,7 @@ class BoardB(Engine):
         try:
             # The supervisor only upgrades to a board-tested bundle. The
             # benchmark can load a candidate directly from its build tree.
+            previous = self.variant
             self.width, self.private, self.variant = 1, False, None
             large = p.M > 4096 or p.N > 512
             options = [(1, False, name) for name in w7.DDR_IMAGES] if large else (
@@ -1342,6 +1365,8 @@ class BoardB(Engine):
                 if large:
                     return "requires a verified W7 DDR image"
                 w7.image()
+            if previous != self.variant:
+                self.problem = None
             self.compile(p)
         except (ValueError, OverflowError, OSError) as exc:
             return str(exc)
@@ -1403,7 +1428,7 @@ class BoardB(Engine):
         return Chunk(self.name, len(samples), seed, first, moments, float(sum(r["events"] for r in rows)),
                      time.perf_counter()-t0, dict(path="10G", programmed=programmed, streams=len(samples),
                      image_id=self.image_id, active_lanes=[1]*len(rows), selector="DDR",
-                     pinned=rows[0].get("pins",self.program.pins)[0],
+                     pinned=next(iter(rows[0].get("pins", self.program.pins)), None),
                      blocks=len(self.program.sizes), upload_s=upload_s,
                      pins=rows[0].get("pins",self.program.pins),
                      pin_history=[r.get("pins",self.program.pins) for r in rows],
@@ -1412,7 +1437,7 @@ class BoardB(Engine):
                      setup_bytes=sum(r.get("setup_bytes",0) for r in rows),
                      reused_lists=sum(r.get("reused_list",0) for r in rows),
                      dram=[{k: r[k] for k in ("thermal_before", "thermal_after", "edge_reads",
-                                              "written_lines", "recalibrated", "thermal_replay", "peak_reads") if k in r}
+                                              "written_lines", "recalibrated", "thermal_replay", "peak_reads", "scheduler_cycles") if k in r}
                            for r in rows if "thermal_after" in r],
                      descriptor_reads=sum(r.get("descriptor_reads",0) for r in rows),
                      cold_refreshes=sum(r.get("cold_refreshes",0) for r in rows),
@@ -1517,7 +1542,7 @@ class BoardVx(_SplitSchedule, Engine):
         return min(BATCHES, Board.MOM_W // (10 * G * p.N))
 
     def capable(self, p):
-        if p.lattice is not None or p.ir is None or "lattice" not in p.ir.features:
+        if p.lattice is not None or "lattice" not in p.features:
             return "not a lattice problem in the model IR"
         why = super().capable(p)
         if why:

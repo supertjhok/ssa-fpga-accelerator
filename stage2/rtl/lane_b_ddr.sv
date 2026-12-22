@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0) (
     output wire dram_req,dram_wr,
     output wire [14:0] dram_line,
     output wire [255:0] dram_payload,
@@ -103,7 +103,15 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire launch = HP && (state==CHECK || overlap || (PIPE && state==WAIT_HP && more_reads))
                   && !fault && !complete && |todo;
     wire last_replay = !(|(missed & ~(16'b1<<replay_slot)));
-    wire issue = state == ISSUE && !dirty[cursor] && !done[cursor] && !fault;
+    // A slot's previous commit reaches dirty at +92. A new round
+    // starts at +50 and retires its draw at +95. No speculative turn
+    // changes RNG/time, counters, memory requests or population RAM.
+    localparam int PERIOD=50, DECIDE=45, ACCOUNT=FLOW ? DECIDE : 30;
+    logic [5:0] phase;
+    logic padding;
+    wire last_turn = cursor+5'd1 == slots;
+    wire turn = state==ISSUE && (!FLOW || (phase < slots && !padding));
+    wire issue = turn && (FLOW || !dirty[cursor]) && !done[cursor] && !fault;
     wire terminal;
     wire signed [129:0] target;
     localparam int META=56;
@@ -113,7 +121,13 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     for (genvar t=1; t<=META; t++) begin : tags
         dly #(.W(4)) d (.clk, .d(tag[t-1]), .q(tag[t]));
     end
-    lane_b_draw draw (.clk, .rst, .init, .seed, .seed_slot(op_data[5:0]),
+    wire [3:0] retiring = tag[ACCOUNT];
+    wire blocked = FLOW && valid[DECIDE-1] && dirty[retiring];
+    wire retire = valid[ACCOUNT-1] && (!FLOW || (state==ISSUE && !blocked && !fault));
+    wire round_end;
+    dly #(.W(1),.N(DECIDE+1)) end_tag (.clk,.d(turn && last_turn),.q(round_end));
+    lane_b_draw #(.RETIRE(FLOW ? DECIDE : 0)) draw (
+        .retire,.retire_slot({2'b0,retiring}),.clk, .rst, .init, .seed, .seed_slot(op_data[5:0]),
         .slot({2'b0,cursor}), .data(data[127:0]), .total, .horizon, .scale,
         .valid(valid[29:0]), .t4({2'b0,tag[4]}), .t27({2'b0,tag[27]}),
         .t29({2'b0,tag[29]}), .t30({2'b0,tag[30]}), .done, .r3, .terminal, .target);
@@ -138,6 +152,14 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             for (int i=0;i<CACHE;i++) pins[i] <= 0;
         end else begin
             valid <= {valid[META-2:0],issue};
+            if (FLOW) begin
+                // Invalidate the blocked turn and all younger turns.
+                valid[DECIDE] <= retire;
+                if (state!=ISSUE || phase==PERIOD-1) padding <= 0;
+                else if (turn && last_turn) padding <= 1;
+                if (state!=ISSUE) phase <= 0;
+                else phase <= phase==PERIOD-1 ? 0 : phase+1'b1;
+            end
             if (load && op_addr == 9) pins[op_data[10:8]] <= op_data[7:0];
             case (state)
                 IDLE: if (replay) begin
@@ -155,7 +177,17 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
                        else if (begin_rowset) state <= SERVICE;
                        else if (fault || complete || (|missed) || dirty[cursor]) state <= IDLE;
                        else state <= ISSUE;
-                ISSUE: begin
+                ISSUE: if (FLOW) begin
+                    // Only the last slot may wrap. On partial restart
+                    // pad through the end of the 50-cycle period.
+                    if (turn) cursor <= last_turn ? 0 : cursor+1'b1;
+                    if (blocked || fault || complete || (round_end && |missed)) begin
+                        state <= DRAIN;
+                        delay_count <= 54;
+                        if (blocked) cursor <= retiring;
+                        else cursor <= 0;
+                    end
+                end else begin
                     if (!dirty[cursor] && !fault) cursor <= cursor+5'd1 == slots ? 0 : cursor+1'b1;
                     if (dirty[cursor] || cursor+5'd1 == slots || fault) begin
                         state <= DRAIN;
@@ -211,8 +243,15 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire [63:0] remaining, random3;
     dly #(.W(71+CACHE),.N(2)) dr (.clk, .d({match_pin,block_id,residual}), .q({hit,page,remaining}));
     dly #(.W(64),.N(25)) du (.clk, .d(r3), .q(random3));
-    wire candidate = valid[29] && !terminal;
-    wire miss = candidate && !(|hit);
+    wire [CACHE-1:0] chosen;
+    wire [134:0] selection;
+    wire finished;
+    if (FLOW) begin : delayed_selection
+        dly #(.W(136+CACHE),.N(DECIDE-30)) dc (.clk,
+            .d({terminal,hit,page,remaining,random3}),.q({finished,chosen,selection}));
+    end else assign {finished,chosen,selection} = {terminal,hit,page,remaining,random3};
+    wire candidate = retire && !finished;
+    wire miss = candidate && !(|chosen);
     logic [70:0] requests [16];
     logic [63:0] pending_draw [16];
     always_ff @(posedge clk) begin
@@ -223,11 +262,11 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         end else begin
             if (replay) missed[replay_slot] <= 0;
             if (candidate) candidates <= candidates+1;
-            for (int b=0;b<CACHE;b++) if (candidate && hit[b]) selections[b] <= selections[b]+1;
+            for (int b=0;b<CACHE;b++) if (candidate && chosen[b]) selections[b] <= selections[b]+1;
             if (miss) begin
-                missed[tag[30]] <= 1;
-                requests[tag[30]] <= {page,remaining};
-                pending_draw[tag[30]] <= random3;
+                missed[retiring] <= 1;
+                requests[retiring] <= selection[134:64];
+                pending_draw[retiring] <= selection[63:0];
             end
         end
     end
@@ -444,6 +483,20 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
                 cold_fault,hp_slot,hp_lookup,hp_record,hp_replay,hp_reads,histogram} = '0;
     end
 
+    // Disjoint cycle totals, reset with the stream state. Exclude HP
+    // setup and final readout. A burst can include speculative turns.
+    logic [31:0] issuing, draining, waiting, servicing;
+    always_ff @(posedge clk) if (FLOW) begin
+        if (rst || init) begin
+            issuing <= 0; draining <= 0; waiting <= 0; servicing <= 0;
+        end else case (state)
+            ISSUE: issuing <= issuing+1;
+            DRAIN, CHECK: draining <= draining+1;
+            WAIT_HP, COLD: waiting <= waiting+1;
+            SERVICE: servicing <= servicing+1;
+            default: ;
+        endcase
+    end
     wire [3:0] which = bus_addr[5:2];
     always_ff @(posedge clk) begin
         bus_rvalid <= bus_re && !peek;
@@ -474,6 +527,10 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         if (MIG && bus_addr==135) bus_rdata <= edge_reads;
         if (PIPE && bus_addr==136) bus_rdata <= selections[CACHE-1];
         if (PIPE && bus_addr==137) bus_rdata <= {29'd0,peak};
+        if (FLOW && bus_addr==138) bus_rdata <= issuing;
+        if (FLOW && bus_addr==139) bus_rdata <= draining;
+        if (FLOW && bus_addr==140) bus_rdata <= waiting;
+        if (FLOW && bus_addr==141) bus_rdata <= servicing;
         if (HP && bus_addr==128) bus_rdata <= hp_reads;
         if (HP && bus_addr[11:7]==2) bus_rdata <= histogram;
         if (result && !busy) begin

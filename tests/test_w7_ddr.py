@@ -122,23 +122,26 @@ def test_mig_drift_and_restore(tmp_path_factory, model):
         ddr.decode(p, cmd, raw)
 
 
-def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch):
+@pytest.mark.parametrize("variant,header", [(images.W7_DDR_PIPE,23), (images.W7_DDR_FLOW,27)])
+def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, variant, header):
     from ssafpga import ddr_cache
     monkeypatch.setenv("SSA_MODEL_CACHE", str(tmp_path))
     fw = build(tmp_path_factory, "-DSSA_W7_PROPOSALS", "-DSSA_W7_DDR_AUTO", "-DSSA_W7_DDR_HP",
-               "-DSSA_W7_MIG", "-DSSA_W7_PIPE")
+               "-DSSA_W7_MIG", "-DSSA_W7_PIPE", *(["-DSSA_W7_FLOW"] if header==27 else []))
     lhs = {0: 1, 1: 1, 2: 1, 3: 1}
     nw = Network("large", list("abcd"), [1]*4, [Reaction(lhs, lhs, 0., 0., "0")]*40960, {})
-    p = ddr.compile_model(SimpleNamespace(network=nw), 1., 320, images.W7_DDR_PIPE)
+    p = ddr.compile_model(SimpleNamespace(network=nw), 1., 320, variant)
     assert len(p.sizes)==128 and w7.ddr_limit(p.variant)==40960
     assert ddr_cache.lookup(p.cache_key, images.W7_DDR_MIG) is None
     cmd = p.command(73, 16, [0, 1, 2, 3, 127])
     assert cmd[-2:] == [0x83828180, 255]
     result = fw(*p.chunks(), cmd)
     result.check_returncode()
-    raw = list(struct.unpack("<23I", result.stdout))
+    raw = list(struct.unpack(f"<{header}I", result.stdout))
     assert raw[21]==30720
     row, _ = ddr.decode(p,cmd,raw+[0]*(128+64))
+    if header==27:
+        assert row["scheduler_cycles"] == dict(issue=0, drain=0, cold=0, service=0)
     assert row["pins"] == [0, 1, 2, 3, 127] and row["peak_reads"] == 0
     assert b"error 45" in fw(*p.chunks(), cmd[:-1]+[128]).stderr
     assert b"error 45" in fw(*p.chunks(), cmd[:-1]+[256]).stderr
@@ -206,7 +209,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:4] == (images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:5] == (images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())

@@ -13,12 +13,12 @@
 # reaction count (16, 24 or 32), reported by the image over UDP. vxmask (decimal or 0x..): the lanes built
 # as voxel-slot lanes (lane_a + the diffusion unit; docs/voxel_lane.md); GEOM2 bits 31:16 report it.
 
-# Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair, 5 HP0, 6 PL DDR3, 7 pipelined PL DDR3.
+# Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair, 5 HP0, 6 PL DDR3, 7 pipelined PL DDR3, 8 continuous issue.
 # Seventh argument 1 enables pairwise descriptor and dependency sharing on W7 x5.
 # Eighth argument 1 enables autonomous service on the paired five-lane array.
 set design_b [lindex $argv 5]
 if {$design_b eq ""} {set design_b 0}
-if {$design_b ni {0 1 2 3 4 5 6 7}} {error "Unknown W7 architecture"}
+if {$design_b ni {0 1 2 3 4 5 6 7 8}} {error "Unknown W7 architecture"}
 set share_tables [expr {[lindex $argv 6] eq "1"}]
 set auto_service [expr {[lindex $argv 7] eq "1"}]
 set lanes [lindex $argv 0]
@@ -33,7 +33,7 @@ if {$vxmask == ""} { set vxmask 0 }
 set vxmask [expr {$vxmask}]
 set nn 16
 if {$design_b >= 2} {
-    if {!$use_net || $lanes != 1 || $vxmask || $mm != ($design_b==7 ? 40960 : 32768) || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3, 4, 5 or 6, or 1 2 1 40960 0 7" }
+    if {!$use_net || $lanes != 1 || $vxmask || $mm != ($design_b>=7 ? 40960 : 32768) || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3, 4, 5 or 6, or 1 2 1 40960 0 7 or 8" }
     set nn 2048
 } elseif {$design_b} {
     if {!$use_net || $lanes ni {1 4 5} || $vxmask || $mm != 4096} { error "W7 requires -tclargs <1,4,5> 2 1 4096 0 1" }
@@ -44,6 +44,7 @@ set revision [expr {$vxmask ? 2 : 3}]
 set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$design_b} { set image_id "32'h55B30101" }
 if {$design_b == 2} { set image_id "32'h55B70101" }
+if {$design_b == 8} { set image_id "32'h55BD0101" }
 if {$design_b == 7} { set image_id "32'h55BC0101" }
 if {$design_b == 6} { set image_id "32'h55BB0101" }
 if {$design_b == 5} { set image_id "32'h55BA0101" }
@@ -213,7 +214,7 @@ if {!$design_b} {
 report_utilization -file reports/util_synth.txt
 opt_design
 if {$design_b >= 5} {
-    if {$design_b == 7} {
+    if {$design_b >= 7} {
         write_checkpoint -force pipe_pre_cdc.dcp
         source $here/pipe_cdc.tcl
     }
@@ -242,7 +243,7 @@ report_timing -max_paths 300 -nworst 1 -unique_pins -file reports/paths_impl.txt
 report_power -file reports/power_impl.txt
 write_checkpoint -force image_routed.dcp
 if {$design_b >= 2} {
-    set paged_select [expr {$design_b == 7 ? 5 : ($design_b >= 3 ? 4 : 1)}]
+    set paged_select [expr {$design_b >= 7 ? 5 : ($design_b >= 3 ? 4 : 1)}]
     source [file join [file dirname [file normalize [info script]]] ../../stage2/check_w7_ram.tcl]
 } elseif {$design_b} {
     source [file join [file dirname [file normalize [info script]]] ../../stage2/check_w7_ram.tcl]

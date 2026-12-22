@@ -1,4 +1,4 @@
-"""Read PL DDR calibration status or recalibrate an idle W7 v15 or v16 image over 10G."""
+"""Read PL DDR calibration status or recalibrate an idle W7 v15–v17 image over 10G."""
 import argparse
 import json
 from pathlib import Path

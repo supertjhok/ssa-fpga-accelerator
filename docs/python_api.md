@@ -23,6 +23,38 @@ Use a script with a main guard for multiprocessing on Windows. The public `run`,
 trajectories and empty statistics. `result.at()` defaults to the last output time.
 `result.to_json()` returns a dictionary. `result.provenance` records the methods used.
 
+## Repeated ensembles
+
+`Session` loads a path once or copies a supplied `Model`. It keeps the model,
+time grid and preferences private. Create a new session to change them.
+
+```python
+from ssafpga import Session, Preferences
+
+if __name__ == "__main__":
+    job = Session("third_party/catalyst_models/BCR.net", 0.1,
+                  Preferences(devices=("board",), n=16, order=2))
+    for seed in (73, 79, 89):
+        result = job.run(seed=seed)
+        print(result.profile["analysis_s"], result.profile["baseline"])
+```
+
+Use distinct seeds for independent ensembles. The session reuses model
+metadata, successful advisory MFK estimates and the compiled W7 program.
+It checks current device availability, learned rates and residency each
+time. A board model ticket mismatch causes a new upload. The session
+serializes calls. `await job.run_async(seed=79)` runs on a worker thread
+so an asyncio application can process the previous result. Cancelling a
+wait does not stop an active board command. Use one owner for the board.
+
+`Preferences(metering="cached")` is the default. CPU and GPU energy
+counters are read on every measured run. An idle sample lasts 1.5 s and
+can be reused for 60 s within the same process. `"fresh"` repeats the
+sample each time. Use this for controlled energy comparisons. `"off"`
+skips host metering, including the initial delay. Board energy remains
+an estimate. Check `profile["baseline"]`, `profile["baseline_age_s"]`
+and `profile["meter_s"]` for the source, age and setup time.
+
 ## Inspect board resources offline
 
 ```python
@@ -41,7 +73,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   to change the default sibling directory `SSA_ZC706_images`.
 - `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
-  compares predicted repair traffic and chooses up to five blocks for v16.
+  compares predicted repair traffic and chooses up to five blocks for v16 and v17.
   The earlier proposal engines can accept up to four.
   `order` lists original zero-based reaction indices in packed order, `sizes`
   gives the length of each block, and `pins` lists resident block indices.
@@ -66,9 +98,10 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   includes the rejected sample, discarded wall time and reset details.
   Use `ddr.temperature(link)`
   for a live sample or `ddr.temperature(link, recalibrate=True)` to
-  recalibrate an idle v15 or v16 server. Its next job repopulates PL memory.
-  On [v16](w7_ddr_pipe.md), `peak_reads` gives the largest number of
+  recalibrate an idle v15–v17 server. Its next job repopulates PL memory.
+  From [v16](w7_ddr_pipe.md), `peak_reads` gives the largest number of
   outstanding reads between the lane and memory bridge in each group.
+  [v17](w7_ddr_flow.md) adds `scheduler_cycles` to each group in `dram`.
   See [hardware measurements](w7_design_b.md#ddr-proposal-measurements).
 
 ## Models
