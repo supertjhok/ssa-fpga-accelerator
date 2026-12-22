@@ -2,9 +2,9 @@
 // setup writes or one 16-byte descriptor. Both are naturally aligned
 // and cannot straddle a 4 KiB AXI boundary. No PS writes during ownership.
 `default_nettype none
-module lane_b_ddr_hp #(parameter bit MIG=0,PIPE=0) (
+module lane_b_ddr_hp #(parameter bit MIG=0,PIPE=0,WIDE=0) (
     output wire copy,
-    output logic [14:0] destination,
+    output logic [15:0] destination,
     output logic [255:0] buffer_data,
     input wire copied,copy_error,
     input wire clk,rst,
@@ -73,9 +73,10 @@ module lane_b_ddr_hp #(parameter bit MIG=0,PIPE=0) (
                 131: if (MIG) commands <= value;
                 132: if (MIG && !error) begin
                     if (|commands[4:0] || !value[15:0] ||
-                        value[15:0]>(value[16] ? (PIPE ? 10240 : 8192) : (PIPE ? 20480 : 16384))) error <= 1;
+                        (WIDE ? (value[31:16]>2 || value[15:0]>(value[17] ? 18432 : value[16] ? 15360 : 30720)) :
+                         value[15:0]>(value[16] ? (PIPE ? 10240 : 8192) : (PIPE ? 20480 : 16384)))) error <= 1;
                     else begin
-                        destination <= value[16] ? (PIPE ? 20480 : 16384) : 0;
+                        destination <= WIDE ? (value[17] ? 46080 : value[16] ? 30720 : 0) : value[16] ? (PIPE ? 20480 : 16384) : 0;
                         transfer <= 1;
                         setup <= 1;
                         araddr <= commands;
@@ -140,7 +141,9 @@ endmodule
 // After drain, walk up to 64 group sums then up to 64 exact masses via
 // the repair RAM's idle read port. Signed deltas are applied modulo 2^64
 // under the repair engine's checked global sum. No stale DDR tree copies.
-module lane_b_ddr_cold #(parameter bit PIPE=0) (
+module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0) (
+    output wire can_start,reserve,
+    output wire [3:0] result_slot,
     input wire clk,rst,init,load,
     input wire [11:0] addr,
     input wire [31:0] value,
@@ -190,6 +193,97 @@ module lane_b_ddr_cold #(parameter bit PIPE=0) (
         if (fill || updating[2]) sums[fill ? value[12:0] : dest] <= fill ? data : revised;
     end
 
+    if (WIDE) begin : tandem
+        // The two memories have independent ports. Pass one resolved
+        // group across a holding stage while scanning the prior leaf.
+        assign can_start = phase==IDLE;
+        assign reserve = phase==PICK;
+        logic [2:0] gv;
+        logic [4:0] mv;
+        logic [63:0] gr,lr,gw,lw;
+        logic [15:0] row,start;
+        logic [5:0] gi,li;
+        logic active,gerror,lerror;
+        logic [3:0] owner;
+        wire [64:0] gd = {1'b0,gr}-{1'b0,gw};
+        wire [64:0] ld = {1'b0,lr}-{1'b0,lw};
+        wire take = phase==LEAVES && !active;
+        assign result_slot = owner;
+        assign fault = gerror || lerror;
+        always_ff @(posedge clk) begin
+            gw <= b;
+            gv <= {gv[1:0],phase==GROUPS};
+            if (rst || init) begin
+                phase <= IDLE;
+                gv <= 0;
+                gerror <= 0;
+            end else case (phase)
+                IDLE: if (launch) begin
+                    for (int i=15;i>=0;i--) if (missed[i]) slot <= i[3:0];
+                    phase <= PICK;
+                end
+                PICK: begin
+                    {page,gr} <= entry;
+                    group_idx <= 0;
+                    gi <= 0;
+                    phase <= BEGIN_GROUP;
+                end
+                BEGIN_GROUP: begin
+                    row <= first[page];
+                    phase <= GROUPS;
+                end
+                GROUPS: begin
+                    group_idx <= group_idx+1'b1;
+                    if (gv[2]) begin
+                        if (gd[64]) phase <= LEAVES;
+                        else if (&gi) gerror <= 1;
+                        else begin
+                            row <= row+64;
+                            gr <= gd[63:0];
+                            gi <= gi+1'b1;
+                        end
+                    end
+                end
+                LEAVES: if (take) phase <= IDLE;
+                default: phase <= IDLE;
+            endcase
+        end
+        always_ff @(posedge clk) begin
+            lw <= mass;
+            mv <= {mv[3:0],active};
+            request <= 0;
+            if (rst || init) begin
+                mv <= 0;
+                active <= 0;
+                lerror <= 0;
+            end else if (take) begin
+                mv <= 0;
+                active <= 1;
+                owner <= slot;
+                start <= row;
+                lookup <= row;
+                lr <= gr;
+                li <= 0;
+            end else if (active) begin
+                lookup <= lookup+1'b1;
+                if (mv[4]) begin
+                    if (ld[64]) begin
+                        selected <= lw;
+                        rx <= start+li;
+                        request <= 1;
+                        active <= 0;
+                    end else if (&li) lerror <= 1;
+                    else begin
+                        lr <= ld[63:0];
+                        li <= li+1'b1;
+                    end
+                end
+            end
+        end
+    end else begin : serial
+    assign can_start = 0;
+    assign reserve = 0;
+    assign result_slot = slot;
     // Align valid and index with two cycles of group RAM or four of mass RAM.
     logic [1:0] gv;
     logic [3:0] mv;
@@ -257,6 +351,7 @@ module lane_b_ddr_cold #(parameter bit PIPE=0) (
             end
             default: phase <= IDLE;
         endcase
+    end
     end
 endmodule
 `default_nettype wire

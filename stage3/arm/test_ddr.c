@@ -43,7 +43,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#ifdef SSA_W7_FLOW
+#ifdef SSA_W7_WIDE
+    REG[0]=0x55be0101u;
+#elif defined(SSA_W7_FLOW)
     REG[0]=0x55bd0101u;
 #elif defined(SSA_W7_PIPE)
     REG[0]=0x55bc0101u;

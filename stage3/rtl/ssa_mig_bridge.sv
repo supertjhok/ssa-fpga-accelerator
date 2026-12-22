@@ -6,8 +6,8 @@ module ssa_mig_bridge #(parameter bit PIPE=0) (
     input wire clk,rst,ui_clk,ui_rst,calibrated,
     input wire [11:0] temperature,
     input wire [7:0] recal_count,
-    input wire req,wr,
-    input wire [14:0] line,
+    input wire req,wr,hold_reads,
+    input wire [15:0] line,
     input wire [255:0] payload,
     output logic ack,bad,
     output logic [255:0] result,
@@ -57,8 +57,8 @@ module ssa_mig_bridge #(parameter bit PIPE=0) (
 
     // Each 64-byte line stores a 32-byte payload and a rotated, inverted
     // copy tagged with the line address. The copies use different DQ pins.
-    function automatic [255:0] check_bits(input [255:0] v,input [14:0] a);
-        check_bits = ~{v[248:0],v[255:249]} ^ {241'd0,a};
+    function automatic [255:0] check_bits(input [255:0] v,input [15:0] a);
+        check_bits = ~{v[248:0],v[255:249]} ^ {240'd0,a};
     endfunction
     // v16 reserves at most four read credits in the lane. The two
     // eight-entry rings therefore never wrap onto an unconsumed slot.
@@ -67,7 +67,7 @@ module ssa_mig_bridge #(parameter bit PIPE=0) (
     // retire checked responses in MIG order. Recalibration occurs idle,
     // so retain matching pointers while ui_clk stops and restarts.
     wire read_en,read_ack,read_bad;
-    wire [14:0] read_line;
+    wire [15:0] read_line;
     wire [255:0] read_result;
     if (PIPE) begin : stream
         function automatic [2:0] gray(input [2:0] n);
@@ -78,9 +78,9 @@ module ssa_mig_bridge #(parameter bit PIPE=0) (
         // would otherwise be merged with the binary pointer by synthesis.
         (* DONT_TOUCH="TRUE" *) logic [2:0] pushed=0,published=0;
         (* ASYNC_REG="TRUE" *) logic [2:0] req_meta=0,req_ui=0,res_meta=0,res_clk=0;
-        (* ram_style="distributed" *) logic [14:0] lines [8];
+        (* ram_style="distributed" *) logic [15:0] lines [8];
         (* ram_style="distributed" *) logic [256:0] replies [8];
-        logic [14:0] cmd_line;
+        logic [15:0] cmd_line;
         logic cmd_valid=0;
         assign read_en = cmd_valid && calibrated && !ui_rst;
         assign read_line = cmd_line;
@@ -88,7 +88,7 @@ module ssa_mig_bridge #(parameter bit PIPE=0) (
         // responses can target the same counts bank (slot modulo four),
         // whose burst occupies four cycles. Pace retirement, not issue.
         logic [1:0] gap=0;
-        assign read_ack = gap==0 && res_clk!=gray(pop);
+        assign read_ack = !hold_reads && gap==0 && res_clk!=gray(pop);
         assign {read_bad,read_result} = replies[pop];
         always_ff @(posedge clk) begin
             res_meta <= published;
@@ -107,7 +107,7 @@ module ssa_mig_bridge #(parameter bit PIPE=0) (
         logic [255:0] checked_data;
         logic [7:0] mismatch_q;
         logic [511:0] beat;
-        logic [14:0] tag;
+        logic [15:0] tag;
         logic short_line;
         wire [255:0] difference = beat[511:256] ^ check_bits(beat[255:0],tag);
         always_ff @(posedge ui_clk) begin
@@ -139,7 +139,7 @@ module ssa_mig_bridge #(parameter bit PIPE=0) (
         assign {read_en,read_line,read_ack,read_bad,read_result} = '0;
     end
 
-    logic [14:0] src_addr;
+    logic [15:0] src_addr;
     logic [255:0] src_data,reply;
     logic src_wr,pending,send=0,answered=0,corrupt;
     always_ff @(posedge clk) begin
@@ -175,11 +175,11 @@ module ssa_mig_bridge #(parameter bit PIPE=0) (
 
     typedef enum logic [2:0] {IDLE,DATA,CMD,READ_DATA,VERIFY,FINISH,HOLD} state_t;
     state_t state;
-    logic [14:0] address;
+    logic [15:0] address;
     logic writing;
     logic [255:0] data,mirror;
     logic [7:0] mismatch;
-    assign app_addr = {10'd0,read_en ? read_line : address,3'b000};
+    assign app_addr = {9'd0,read_en ? read_line : address,3'b000};
     assign app_cmd = !read_en && writing ? 3'b000 : 3'b001;
     assign app_en = read_en || state==CMD;
     assign app_wdf_wren = state==DATA;

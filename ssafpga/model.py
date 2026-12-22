@@ -226,7 +226,7 @@ class Model:
             return None
         if self.n_species <= 512 and self.n_reactions <= 4096:
             return "w7_array"
-        if self.n_species <= 2048 and self.n_reactions <= 40960:
+        if self.n_species <= 2048 and self.n_reactions <= 61440:
             return "w7_ddr"
         return None
 

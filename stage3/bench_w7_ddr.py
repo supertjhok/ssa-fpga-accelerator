@@ -121,6 +121,7 @@ def main():
     ap.add_argument("--slots", type=int, default=16)
     ap.add_argument("--repeats", type=int, default=4)
     releases = ap.add_mutually_exclusive_group()
+    releases.add_argument("--wide", action="store_true", help="v18 extended DDR and concurrent cold search")
     releases.add_argument("--flow", action="store_true", help="v17 continuous issue")
     releases.add_argument("--pipe", action="store_true", help="v16 pipelined PL DDR3")
     releases.add_argument("--mig", action="store_true", help="v15 PL DDR3")
@@ -139,11 +140,11 @@ def main():
         ap.error("--metering needs --supervisor or --session")
     if args.repeats<1 or not 2<=args.slots<=16:
         ap.error("expected repeats >= 1 and 2..16 slots")
-    if args.pin_count==5 and not (args.pipe or args.flow):
-        ap.error("five resident blocks require --pipe or --flow")
+    if args.pin_count==5 and not (args.pipe or args.flow or args.wide):
+        ap.error("five resident blocks require --pipe, --flow or --wide")
     if args.pin_count is not None:
         args.fixed = True
-    variant = (images.W7_DDR_FLOW if args.flow else images.W7_DDR_PIPE if args.pipe else images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
+    variant = (images.W7_DDR_WIDE if args.wide else images.W7_DDR_FLOW if args.flow else images.W7_DDR_PIPE if args.pipe else images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
                images.W7_DDR_PL if args.v12 else images.W7_DDR_AUTO)
     link = net.Link()
     try:

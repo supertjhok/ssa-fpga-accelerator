@@ -50,6 +50,10 @@ static void load_rx(u32 reg,u32 index,u32 j) {
 #ifdef SSA_W7_DDR_AUTO
 static u32 reusable,warm,refreshed,restored,changed[4],last_pin[CACHE];
 
+#ifdef SSA_W7_WIDE
+// Two immutable records per tagged DDR line. Masses remain in BRAM.
+static u32 spill[D_M-LOCAL_META][4] __attribute__((aligned(128)));
+#endif
 static void load_repair_tables(void) {
     restored=0;
     if (!warm) {
@@ -81,10 +85,12 @@ static void load_repair_tables(void) {
                     f|=(u64)(8192|(v&2047)|((v>>16)<<11))<<(14*a);
                 }
                 u32 key=(id<<12)|k;
-                emit(16,f);
-                emit(17,(f>>32)|(r[0]<<24));
-                emit(18,(r[0]>>8)|(key<<24));
-                emit(19,key>>8);
+                u32 rec[4]={(u32)f,(u32)(f>>32)|(r[0]<<24),(r[0]>>8)|(key<<24),key>>8};
+#ifdef SSA_W7_WIDE
+                if (j>=LOCAL_META) memcpy(spill[j-LOCAL_META],rec,sizeof rec);
+                else
+#endif
+                    for (u32 w=0;w<4;w++) emit(16+w,rec[w]);
             }
             emit(20,masses[j]);
             emit(21,masses[j]>>32);
@@ -177,7 +183,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#ifdef SSA_W7_FLOW
+#ifdef SSA_W7_WIDE
+    if (REG[0]!=0x55be0101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_FLOW)
     if (REG[0]!=0x55bd0101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_PIPE)
     if (REG[0]!=0x55bc0101u || (REG[1]&1)) fail(39,0);
@@ -250,6 +258,14 @@ static void load_pl(void) {
         if (ne) Xil_DCacheFlushRange((INTPTR)edge_ids,2*ne);
         transfer_lines(packed,0,(m+1)/2);
         transfer_lines(edge_ids,1,(ne+15)/16);
+#ifdef SSA_W7_WIDE
+        if (m>LOCAL_META) {
+            u32 extra=m-LOCAL_META;
+            if (extra&1) memset(spill[extra],0,sizeof spill[0]);
+            Xil_DCacheFlushRange((INTPTR)spill,((extra+1)/2)*32);
+            transfer_lines(spill,2,(extra+1)/2);
+        }
+#endif
     }
 #endif
 #endif

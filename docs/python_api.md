@@ -73,7 +73,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   to change the default sibling directory `SSA_ZC706_images`.
 - `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
-  compares predicted repair traffic and chooses up to five blocks for v16 and v17.
+  compares predicted repair traffic and chooses up to five blocks for v16 through v18.
   The earlier proposal engines can accept up to four.
   `order` lists original zero-based reaction indices in packed order, `sizes`
   gives the length of each block, and `pins` lists resident block indices.
@@ -98,10 +98,13 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   includes the rejected sample, discarded wall time and reset details.
   Use `ddr.temperature(link)`
   for a live sample or `ddr.temperature(link, recalibrate=True)` to
-  recalibrate an idle v15–v17 server. Its next job repopulates PL memory.
+  recalibrate an idle v15–v18 server. Its next job repopulates PL memory.
   From [v16](w7_ddr_pipe.md), `peak_reads` gives the largest number of
   outstanding reads between the lane and memory bridge in each group.
   [v17](w7_ddr_flow.md) adds `scheduler_cycles` to each group in `dram`.
+  [v18](w7_ddr_wide.md) adds `metadata_reads` for external repair records,
+  `early_searches` for cold searches started during issue and `overlap_rounds`
+  for rounds retiring slot zero while a previous miss is pending.
   See [hardware measurements](w7_design_b.md#ddr-proposal-measurements).
 
 ## Models

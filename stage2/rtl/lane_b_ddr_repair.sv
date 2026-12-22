@@ -2,8 +2,9 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0) (
-    output wire edge_req,
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0) (
+    output wire edge_req,meta_req,
+    output wire [15:0] meta_line,
     output wire [13:0] edge_line,
     input wire edge_valid,
     input wire [255:0] edge_data,
@@ -54,7 +55,65 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0) (
     logic [255:0] edge_buffer;
     logic [63:0] marked;
     wire edge_hit;
-    wire issue = state==LAUNCH && gap==0 && edge_hit;
+    // v18 keeps the first six banks of repair records in BRAM. Decode
+    // the flat index first. A spill read follows any outstanding edge
+    // prefetches, so a single bit distinguishes the two response types.
+    wire record_ready;
+    wire [106:0] spill_data;
+    wire issue = state==LAUNCH && gap==0 && edge_hit && record_ready;
+    wire edge_reply;
+    if (WIDE) begin : spill
+        logic [1:0] inflight;
+        logic pending_meta, cached, decoded, sampled;
+        logic [15:0] id;
+        logic [255:0] line;
+        logic [14:0] tag;
+        wire local_record = id < 16'd24576;
+        wire hit = cached && tag==id[15:1];
+        assign record_ready = decoded && (local_record || hit);
+        assign meta_req = state==LAUNCH && decoded && !local_record && !hit &&
+                          !pending_meta && !inflight && !edge_req && !abort_job;
+        // Lines 46080..64511 correspond to reactions 24576..61439.
+        assign meta_line = 16'd33792+id[15:1];
+        assign spill_data = id[0] ? line[234:128] : line[106:0];
+        assign edge_reply = edge_valid && !pending_meta;
+        logic [63:0] section;
+        logic [1:0] part;
+        always_ff @(posedge clk) begin
+            section <= edge_buffer[64*pos[3:2] +: 64];
+            part <= pos[1:0];
+            id <= section[16*part +: 16];
+            if (rst || init || abort_job || error) begin
+                pending_meta <= 0;
+                cached <= 0;
+                inflight <= 0;
+                sampled <= 0;
+                decoded <= 0;
+            end else begin
+                sampled <= state==LAUNCH && edge_hit && !issue;
+                decoded <= sampled && !issue;
+                case ({edge_req,edge_reply})
+                    2'b10: inflight <= inflight+1'b1;
+                    2'b01: inflight <= inflight-1'b1;
+                    default: ;
+                endcase
+                if (meta_req) begin
+                    tag <= id[15:1];
+                    cached <= 0;
+                    pending_meta <= 1;
+                end
+                if (edge_valid && pending_meta) begin
+                    line <= edge_data;
+                    cached <= 1;
+                    pending_meta <= 0;
+                end
+            end
+        end
+    end else begin
+        assign edge_reply = edge_valid;
+        assign record_ready = 1;
+        assign {meta_req,meta_line,spill_data} = 0;
+    end
     if (PIPE) begin : prefetch
         // Reserve both ping-pong buffers during the population scan.
         // Only request lines intersecting this CSR row. In-order replies
@@ -86,7 +145,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0) (
                     next_line <= next_line+1'b1;
                     active <= next_line!=last_line;
                 end
-                if (edge_valid && state!=IDLE) begin
+                if (edge_reply && state!=IDLE) begin
                     available[returning] <= 1;
                     lines[returning] <= edge_data;
                     returning <= !returning;
@@ -275,18 +334,20 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0) (
     logic [15:0] store_rx;
     wire fill = load && bus_addr==24;
     wire [15:0] dest = patch ? store_rx : bus_wdata[15:0];
-    localparam int BANKS = PIPE ? 10 : 8;
-    wire [170:0] bank_data [12];
-    for (genvar b=BANKS;b<12;b++) assign bank_data[b] = 0;
+    localparam int BANKS = WIDE ? 15 : PIPE ? 10 : 8;
+    wire [106:0] delayed_meta;
+    dly #(.W(107),.N(7)) meta_pipe (.clk,.d(spill_data),.q(delayed_meta));
+    wire [170:0] bank_data [16];
+    for (genvar b=BANKS;b<16;b++) assign bank_data[b] = 0;
     for (genvar b=0;b<BANKS;b++) begin : info
         (* ram_style="block" *) logic [106:0] meta [4096];
         (* ram_style="block" *) logic [63:0] mass [4096];
         logic [170:0] first,held;
         always_ff @(posedge clk) begin
-            if (fill && bus_wdata[15:12]==b) meta[bus_wdata[11:0]] <= data[106:0];
+            if ((!WIDE || b<6) && fill && bus_wdata[15:12]==b) meta[bus_wdata[11:0]] <= data[106:0];
             if ((patch || fill || (load && bus_addr==27)) && dest[15:12]==b)
                 mass[dest[11:0]] <= patch ? new_mass : data[191:128];
-            first <= {mass[lookup[11:0]],meta[lookup[11:0]]};
+            first <= {mass[lookup[11:0]],(WIDE && b>=6) ? 107'd0 : meta[lookup[11:0]]};
             held <= first;
         end
         assign bank_data[b] = held;
@@ -294,7 +355,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0) (
     logic [3:0] b0;
     (* max_fanout=48 *) logic [3:0] b1;
     logic [1:0] b2;
-    logic [170:0] half0,half1,half2,record;
+    logic [170:0] half0,half1,half2,half3,record;
+    logic use_spill;
     always_ff @(posedge clk) begin
         b0 <= lookup[15:12];
         b1 <= b0;
@@ -302,7 +364,10 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0) (
         half0 <= bank_data[{1'b0,b1[1:0]}];
         half1 <= bank_data[{1'b1,b1[1:0]}];
         half2 <= bank_data[{2'b10,b1[1:0]}];
-        record <= PIPE && b2[1] ? half2 : b2[0] ? half1 : half0;
+        half3 <= bank_data[{2'b11,b1[1:0]}];
+        use_spill <= b1>=6;
+        record <= WIDE && (&b2) ? half3 : PIPE && b2[1] ? half2 : b2[0] ? half1 : half0;
+        if (WIDE && use_spill) record[106:0] <= delayed_meta;
     end
     assign peek_mass = record[170:107];
     logic [95:0] operands;

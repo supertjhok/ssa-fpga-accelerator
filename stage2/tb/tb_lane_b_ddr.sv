@@ -37,15 +37,22 @@ module tb_lane_b_ddr;
 `else
     localparam bit FLOW=0;
 `endif
-    localparam int LAST = PIPE ? 20479 : 16383;
+`ifdef DDR_WIDE
+    localparam bit WIDE=1;
+`else
+    localparam bit WIDE=0;
+`endif
+    localparam int LAST = WIDE ? 30719 : PIPE ? 20479 : 16383;
     wire dram_req,dram_wr,dram_ack,dram_bad,dram_ready,recal;
-    wire [14:0] dram_line;
+    wire [15:0] dram_line;
+    wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
+    logic [127:0] payload_meta;
     logic [31:0] status, masks, field;
     logic [63:0] commands [4096];
     int ncommands=0;
@@ -53,7 +60,7 @@ module tb_lane_b_ddr;
     int inject=0,flip=0,rejected=0;
     logic [255:0] edges=0,prior_edges=0;
     int high_water=0;
-    logic [511:0] memory [30720];
+    logic [511:0] memory [64512];
     bit ui_clk;
     always #2.7 ui_clk = !ui_clk;
     if (MIG) begin : sodimm
@@ -65,7 +72,7 @@ module tb_lane_b_ddr;
         logic [511:0] app_rd_data,pending;
         integer cycle=0;
         ssa_mig_bridge #(.PIPE(PIPE)) bridge (.clk,.rst,.ui_clk,.ui_rst(rst),.calibrated(!rst),.temperature(12'd2600),
-            .recal_count(8'd3),.req(dram_req),.wr(dram_wr),.line(dram_line),.payload(dram_payload),
+            .recal_count(8'd3),.hold_reads,.req(dram_req),.wr(dram_wr),.line(dram_line),.payload(dram_payload),
             .result(dram_result),.ack(dram_ack),.bad(dram_bad),.ready(dram_ready),.thermal,
             .app_addr,.app_cmd,.app_en,.app_rdy,.app_wdf_data,.app_wdf_wren,.app_wdf_rdy,
             .app_rd_data,.app_rd_data_valid,.app_rd_data_end(1'b1));
@@ -124,6 +131,22 @@ module tb_lane_b_ddr;
         end
         final if (!pairs) $fatal(1,"no overlapping slot rounds");
     end
+    if (WIDE) begin : check_search
+        bit early, across, tandem, external_record;
+        always @(posedge clk) if (!rst && !dut.init) begin
+            if (dut.direct_ddr.queue.credits > 4) $fatal(1,"exhausted cold search credits");
+            if (dut.hp_replay && dut.hold_reads) $fatal(1,"replay before hot burst cleared");
+            if (dut.meta_req && (dut.edge_req || dut.direct_ddr.request))
+                $fatal(1,"concurrent memory owners");
+            if (dut.early_searches) early <= 1;
+            if (dut.across_rounds) across <= 1;
+            if (dut.direct_ddr.reserve && dut.direct_ddr.cold.tandem.active) tandem <= 1;
+            if (dut.meta_req) external_record <= 1;
+        end
+        final if (!early || !across || !tandem || !external_record)
+            $fatal(1,"missing v18 coverage early=%b across=%b tandem=%b external=%b",
+                   early,across,tandem,external_record);
+    end
     if (PIPE) begin : check_retirement
         bit [2:0] recent;
         always @(posedge clk) begin
@@ -133,8 +156,8 @@ module tb_lane_b_ddr;
         end
         final if (!sodimm.burst_pairs) $fatal(1,"no consecutive MIG read replies");
     end
-    task automatic put_line(input logic [14:0] a,input logic [255:0] v);
-        memory[a]={~{v[248:0],v[255:249]} ^ {241'd0,a},v};
+    task automatic put_line(input logic [15:0] a,input logic [255:0] v);
+        memory[a]={~{v[248:0],v[255:249]} ^ {240'd0,a},v};
     endtask
     // Hold AR and R independently, including gaps between descriptor halves.
     initial if (HP) forever begin
@@ -200,7 +223,15 @@ module tb_lane_b_ddr;
                     else prior_edges[expected[3:0]*16 +: 16]=expected[31:16];
                 end else if (expected[16:4]!=8191) $fatal(1,"expected final CSR line");
                 else edges[expected[3:0]*16 +: 16]={1'b0,expected[31:17]};
-            end else if (op==0 && collect && addr!=13) commands[ncommands++]={addr,expected};
+            end else if (op==0 && collect && addr!=13) begin
+                if (WIDE && addr==24 && expected>=24576) begin
+                    // Same two immutable 128-bit repair records per line as firmware.
+                    payload_meta={commands[ncommands-3][31:0],commands[ncommands-4][31:0],
+                                  commands[ncommands-5][31:0],commands[ncommands-6][31:0]};
+                    put_line(33792+(expected>>1),expected[0] ? {payload_meta,128'd0} : {128'd0,payload_meta});
+                end
+                commands[ncommands++]={addr,expected};
+            end
             else if (op==4) begin
                 while (ncommands%16) commands[ncommands++]=0;
                 wr(128,'h100000);
@@ -215,8 +246,8 @@ module tb_lane_b_ddr;
                         $fatal(1,"PL DDR write");
                     if (!dram_ready || thermal!=={8'd3,12'd2600,12'd2600}) $fatal(1,"XADC");
                     put_line(LAST,{payload[3],payload[2],payload[1],payload[0],128'd0});
-                    put_line(PIPE ? 30719 : 24575,edges);
-                    if (PIPE) put_line(30718,prior_edges);
+                    put_line(WIDE ? 46079 : PIPE ? 30719 : 24575,edges);
+                    if (PIPE) put_line(WIDE ? 46078 : 30718,prior_edges);
                     if (flip) memory[flip][25]=!memory[flip][25];
                 end
                 ncommands=0;
@@ -279,7 +310,7 @@ module tb_lane_b_ddr;
             end
         end
         if (PIPE && (high_water!=4)) $fatal(1,"outstanding %d",high_water);
-        if (MIG && rejected!=2) $fatal(1,"incomplete corruption checks");
+        if (MIG && rejected!=(WIDE ? 3 : 2)) $fatal(1,"incomplete corruption checks");
         if (AUTO && !HP && !refreshes) $fatal(1,"no cold refreshes");
         if (!cold) $fatal(1,"no cold cases");
         $display("PASS DDR proposal transactions %d cold replays %d refreshes %d rejected %d peak %d",line_no,cold,refreshes,rejected,high_water);

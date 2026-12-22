@@ -216,7 +216,7 @@ def decode(program, command, out):
     if mode == PROPOSALS:
         words = (program.pin_limit+3)//4
         pins = [v-128 for word in command[-words:] for v in word.to_bytes(4, "little") if v]
-    header = {images.W7_DDR_FLOW: 27, images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16}.get(program.variant, HEADER)
+    header = {images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27, images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16}.get(program.variant, HEADER)
     if (len(out) != header+count+n*slots or out[7] != mode or out[10:12] != [n, count]
             or sum(out[header:header+count]) != out[0] or out[4]+out[5] != out[0]
             or out[4] != sum(out[header+b] for b in pins)):
@@ -241,13 +241,18 @@ def decode(program, command, out):
             if (abs(after["drift_c"]) > 3 or (abs(before["drift_c"]) > 3 and not recalibrated)
                     or (recalibrated and row["warm_tables"])):
                 raise net.NetError("invalid PL DDR calibration or restore state")
-            if row["warm_tables"] != (out[21] == 0) or out[21] > 3*w7.ddr_limit(program.variant)//4 or out[20] > row["updates"]:
+            max_lines = 64512 if program.variant == images.W7_DDR_WIDE else 3*w7.ddr_limit(program.variant)//4
+            if row["warm_tables"] != (out[21] == 0) or out[21] > max_lines or out[20] > row["updates"]:
                 raise net.NetError("invalid PL DDR traffic counters")
         if program.variant in images.PIPE_IMAGES:
+            if program.variant == images.W7_DDR_WIDE:
+                if out[27] > out[3] or out[28] > out[5] or out[29] > out[5]:
+                    raise net.NetError("invalid v18 spill or overlap counters")
+                row.update(metadata_reads=out[27], early_searches=out[28], overlap_rounds=out[29])
             if out[22]>4 or bool(out[22])!=bool(out[14] or out[20]):
                 raise net.NetError("invalid outstanding PL DDR read count")
             row.update(peak_reads=out[22])
-            if program.variant == images.W7_DDR_FLOW:
+            if program.variant in images.FLOW_IMAGES:
                 row["scheduler_cycles"] = dict(zip(("issue", "drain", "cold", "service"), out[23:27]))
         row.update(memory="PL DDR3", thermal_before=before, thermal_after=after,
                    recalibrated=recalibrated, edge_reads=out[20], written_lines=out[21])

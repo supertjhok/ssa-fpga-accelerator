@@ -70,7 +70,7 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_flow.md) | 40,960 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_wide.md) | 61,440 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
@@ -112,6 +112,15 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [BCR](docs/w7_ddr_mig.md#zc706-results-over-10g) | PL DDR3, four reused blocks, v15 | 20.677 M/s |
 | [BCR](docs/w7_ddr_pipe.md#zc706-results-over-10g) | Pipelined PL DDR3, four reused blocks, v16 | 20.770 M/s |
 | [BCR](docs/w7_ddr_flow.md#zc706-results-over-10g) | Overlapping rounds, four reused blocks, v17 | **43.804 M/s** |
+| [BCR](docs/w7_ddr_wide.md#zc706-results-over-10g) | Concurrent cold search, four reused blocks, v18 | **43.749 M/s** |
+| [61,440-reaction decay](study/results/w7_wide_18_decay60.json) | Five resident blocks, v18 | 2.716 M/s |
+
+The [matched v17 and v18 tests](docs/w7_ddr_wide.md#zc706-results-over-10g)
+show the benefit when selected blocks are outside the cache. With zero
+resident blocks, staged BCR throughput rose from **5.28 to 6.40 M/s** and
+repeat file-to-JSON time fell from 911 to 762 ms. Adaptive BCR had no
+misses on either image and stayed near 44 M/s. The new image fits 50%
+more reactions by keeping some repair records in PL DDR3.
 
 In the [matched v16 and v17 tests](docs/w7_ddr_flow.md#zc706-results-over-10g),
 staged BCR throughput rose from 20.61 to 43.80 M events/s. With no

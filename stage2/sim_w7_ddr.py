@@ -20,7 +20,7 @@ def descriptor(r):
     return data
 
 
-def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False):
+def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, wide=False):
     def rx(a, b, c):
         return Reaction(a, b, c, c, str(c))
 
@@ -36,7 +36,7 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False):
     # Exercise a sibling pair, a middle level and both ends of the cache.
     leaves = [0, 4095, 0, 1, 0, 257, 0, 2048, 0]
     if pipe:
-        flat[-1] = 40959
+        flat[-1] = 61439 if wide else 40959
     if hp:
         leaves[-1] = 4095  # last leaf of the last 64-entry group
     x = [0]*2048
@@ -90,7 +90,7 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False):
     for key, value in nodes.items():
         load(6, key, value)
     if auto:
-        edge = (163840-12 if pipe else 131072)-sum(len(dict(r.factors)) for r in lane.channels)
+        edge = (245760-12 if wide else 163840-12 if pipe else 131072)-sum(len(dict(r.factors)) for r in lane.channels)
         for i in (a,b,c,d):
             first = edge
             for j,r in enumerate(lane.channels):
@@ -155,27 +155,29 @@ if __name__ == "__main__":
     parser.add_argument("--mig", action="store_true")
     parser.add_argument("--pipe", action="store_true")
     parser.add_argument("--flow", action="store_true")
+    parser.add_argument("--wide", action="store_true")
     args = parser.parse_args()
+    args.flow |= args.wide
     args.pipe |= args.flow
     args.mig |= args.pipe
     hp = args.hp or args.mig
     auto = args.auto or hp
-    build = HERE / ("build/w7_ddr_flow_sim" if args.flow else "build/w7_ddr_pipe_sim" if args.pipe else "build/w7_ddr_mig_sim" if args.mig else "build/w7_ddr_hp_sim" if hp else "build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
+    build = HERE / ("build/w7_ddr_wide_sim" if args.wide else "build/w7_ddr_flow_sim" if args.flow else "build/w7_ddr_pipe_sim" if args.pipe else "build/w7_ddr_mig_sim" if args.mig else "build/w7_ddr_hp_sim" if hp else "build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
     build.mkdir(parents=True, exist_ok=True)
     model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
     (build / "lane_model_pkg.sv").write_text(package(model, LaneConfig(count_bits=17), 50., 64, 16, 16))
     with (build / "program.txt").open("w") as f:
         for slots in (16, 5, 1):
-            generate(f, slots, 73, auto, hp, args.pipe)
+            generate(f, slots, 73, auto, hp, args.pipe, wide=args.wide)
         if args.flow:
             for slots in (16, 13, 3):
-                generate(f, slots, 89, auto, hp, args.pipe, resident=True)
+                generate(f, slots, 89, auto, hp, args.pipe, resident=True, wide=args.wide)
         if args.mig:
-            for line in ((20479, 30718) if args.pipe else (16383, 24575)):
+            for line in ((30719, 46078, 64511) if args.wide else (20479, 30718) if args.pipe else (16383, 24575)):
                 print(f"5 {line:x} 0", file=f)
-                generate(f, 16, 73, auto, hp, args.pipe)
+                generate(f, 16, 73, auto, hp, args.pipe, wide=args.wide)
     rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr_repair", "lane_b_ddr_hp", "lane_b_ddr"]
-    run([tool("xvlog"), "-sv", *(["-d","DDR_FLOW"] if args.flow else []), *(["-d","DDR_PIPE"] if args.pipe else []), *(["-d", "DDR_MIG", str(HERE.parent/"stage3/rtl/ssa_mig_bridge.sv")] if args.mig else []),
+    run([tool("xvlog"), "-sv", *(["-d","DDR_WIDE"] if args.wide else []), *(["-d","DDR_FLOW"] if args.flow else []), *(["-d","DDR_PIPE"] if args.pipe else []), *(["-d", "DDR_MIG", str(HERE.parent/"stage3/rtl/ssa_mig_bridge.sv")] if args.mig else []),
          *(["-d", "DDR_HP"] if hp else []), *(["-d", "DDR_AUTO"] if auto else []), "lane_model_pkg.sv", *(str(HERE/f"rtl/{s}.sv") for s in rtl),
          str(HERE/"tb/tb_lane_b_ddr.sv")], build)
     run([tool("xelab"), "-O3", "tb_lane_b_ddr", "-s", "ddr"], build)

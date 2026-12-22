@@ -119,7 +119,10 @@ def check_capacity(link, variant=images.W7_DDR):
             raise RuntimeError("capacity test did not traverse every dependency row")
         rows.append(row)
     if variant in images.PIPE_IMAGES:
-        if rows[1]["written_lines"]!=30720 or rows[1]["peak_reads"]<2 or rows[-1]["misses"]:
+        wide = variant == images.W7_DDR_WIDE
+        if wide and not all(row["metadata_reads"] for row in rows[1:]):
+            raise RuntimeError("capacity test missed external repair records")
+        if rows[1]["written_lines"]!=(64512 if wide else 30720) or rows[1]["peak_reads"]<2 or rows[-1]["misses"]:
             raise RuntimeError("maximum table, prefetch or fifth bank was not exercised")
     print(f"PASS 128 blocks, {limit} channels, 2048 species, 16 slots and {limit*4} edges")
     return dict(upload=upload, runs=rows)
@@ -184,6 +187,7 @@ def main():
     ap.add_argument("--archive", action="store_true")
     ap.add_argument("--check-capacity", action="store_true")
     group = ap.add_mutually_exclusive_group()
+    group.add_argument("--wide", action="store_true", help="v18 extended DDR and concurrent cold search")
     group.add_argument("--flow", action="store_true", help="v17 continuous issue")
     group.add_argument("--pipe", action="store_true", help="v16 pipelined PL DDR3")
     group.add_argument("--mig", action="store_true", help="v15 PL DDR3")
@@ -194,7 +198,7 @@ def main():
     args = ap.parse_args()
     if not 1 <= args.slots <= 16 or args.repeats<1 or (args.archive and not args.load):
         ap.error("expected 1..16 slots, positive repeats and --load with --archive")
-    name = (images.W7_DDR_FLOW if args.flow else images.W7_DDR_PIPE if args.pipe else images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
+    name = (images.W7_DDR_WIDE if args.wide else images.W7_DDR_FLOW if args.flow else images.W7_DDR_PIPE if args.pipe else images.W7_DDR_MIG if args.mig else images.W7_DDR_HP if args.hp else
             images.W7_DDR_AUTO if args.auto else images.W7_DDR_PL if args.proposals else images.W7_DDR)
     results = dict(transport="10G UDP", image_id=f"{images.RELEASES[name]:08X}",
                    server=images.W7_SERVERS[name], pl_hz=w7.PL_HZ)

@@ -1301,8 +1301,8 @@ class BoardB(Engine):
             return why
         if p.lattice is not None or not p.plain:
             return "requires a static non-lattice mass-action network"
-        if not (0 < p.M <= 40960 and 0 < p.N <= 2048):
-            return "W7 supports up to 40960 reactions and 2048 species with the DDR image"
+        if not (0 < p.M <= 61440 and 0 < p.N <= 2048):
+            return "W7 supports up to 61440 reactions and 2048 species with the DDR image"
         if p.max_order > 4:
             return "W7 supports at most fourth-order reactions"
         return None
@@ -1437,7 +1437,8 @@ class BoardB(Engine):
                      setup_bytes=sum(r.get("setup_bytes",0) for r in rows),
                      reused_lists=sum(r.get("reused_list",0) for r in rows),
                      dram=[{k: r[k] for k in ("thermal_before", "thermal_after", "edge_reads",
-                                              "written_lines", "recalibrated", "thermal_replay", "peak_reads", "scheduler_cycles") if k in r}
+                                              "written_lines", "recalibrated", "thermal_replay", "peak_reads", "scheduler_cycles",
+                                              "metadata_reads", "early_searches", "overlap_rounds") if k in r}
                            for r in rows if "thermal_after" in r],
                      descriptor_reads=sum(r.get("descriptor_reads",0) for r in rows),
                      cold_refreshes=sum(r.get("cold_refreshes",0) for r in rows),

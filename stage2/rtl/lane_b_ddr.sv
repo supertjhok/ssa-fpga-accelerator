@@ -2,9 +2,10 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0) (
     output wire dram_req,dram_wr,
-    output wire [14:0] dram_line,
+    output wire hold_reads,
+    output wire [15:0] dram_line,
     output wire [255:0] dram_payload,
     input wire [255:0] dram_result,
     input wire dram_ack,dram_bad,dram_ready,
@@ -37,7 +38,9 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     logic [7:0] pins [CACHE];
     logic [10:0] species;
     wire loading,cfg_we,hp_fault,cold_fault,hp_replay;
-    wire edge_req;
+    wire edge_req,meta_req;
+    wire [15:0] meta_line;
+    logic [31:0] meta_reads,early_searches,across_rounds;
     wire [13:0] edge_line;
     logic [31:0] edge_reads;
     wire mem_error = MIG && dram_ack && dram_bad;
@@ -100,7 +103,14 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire overlap = MIG && ((state==DRAIN && delay_count==36) || state==COLD);
     wire [15:0] todo;
     wire more_reads;
-    wire launch = HP && (state==CHECK || overlap || (PIPE && state==WAIT_HP && more_reads))
+    // The group/leaf engines run independently of resident selection.
+    // A credit covers a whole search, from initial pick to actual replay.
+    // Hold checked responses at the clock crossing until the hot burst
+    // clears the population port. The four-credit limit still applies.
+    assign hold_reads = WIDE && (state==ISSUE || state==DRAIN);
+    wire early = (state==ISSUE || state==DRAIN || state==WAIT_HP) && more_reads;
+    wire launch = HP && (WIDE ? early :
+                  (state==CHECK || overlap || (PIPE && state==WAIT_HP && more_reads)))
                   && !fault && !complete && |todo;
     wire last_replay = !(|(missed & ~(16'b1<<replay_slot)));
     // A slot's previous commit reaches dirty at +92. A new round
@@ -122,7 +132,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         dly #(.W(4)) d (.clk, .d(tag[t-1]), .q(tag[t]));
     end
     wire [3:0] retiring = tag[ACCOUNT];
-    wire blocked = FLOW && valid[DECIDE-1] && dirty[retiring];
+    wire blocked = FLOW && valid[DECIDE-1] && (dirty[retiring] || (WIDE && missed[retiring]));
     wire retire = valid[ACCOUNT-1] && (!FLOW || (state==ISSUE && !blocked && !fault));
     wire round_end;
     dly #(.W(1),.N(DECIDE+1)) end_tag (.clk,.d(turn && last_turn),.q(round_end));
@@ -181,7 +191,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
                     // Only the last slot may wrap. On partial restart
                     // pad through the end of the 50-cycle period.
                     if (turn) cursor <= last_turn ? 0 : cursor+1'b1;
-                    if (blocked || fault || complete || (round_end && |missed)) begin
+                    if (blocked || fault || complete || (round_end && (WIDE ? missed[0] : |missed))) begin
                         state <= DRAIN;
                         delay_count <= 54;
                         if (blocked) cursor <= retiring;
@@ -194,7 +204,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
                         delay_count <= 98;
                     end
                 end
-                DRAIN, COLD: if (launch) state <= WAIT_HP;
+                DRAIN, COLD: if (WIDE ? (overlap && |missed) : launch) state <= WAIT_HP;
                              else if (delay_count != 0) delay_count <= delay_count-1'b1;
                              else state <= !HP && state == COLD ? IDLE : CHECK;
                 default: state <= IDLE;
@@ -389,8 +399,8 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign table_word = op_data;
             assign table_data = data;
         end
-        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE)) repair (
-            .edge_req,.edge_line,.edge_valid(dram_ack),.edge_data(dram_result),.clk,.rst,.init,.load(table_we),.begin_rowset,.abort_job(fault),
+        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE)) repair (
+            .edge_req,.edge_line,.meta_req,.meta_line,.edge_valid(dram_ack && (!WIDE || state==SERVICE)),.edge_data(dram_result),.clk,.rst,.init,.load(table_we),.begin_rowset,.abort_job(fault),
             .bus_addr(table_addr),.bus_wdata(table_word),.hp_lookup,.data(table_data),.dirty,.done(done[15:0]),.cursor,.slots,
             .log_slot,.entry(exits[log_slot]),.fetch,.scan_slot,.result,.returned,
             .value(counts[23:0]),.species(auto_species),.range_we,.range_addr,.high(range_data[47:24]),
@@ -405,7 +415,8 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     if (HP) begin : direct_ddr
         wire request;
         wire [15:0] rx;
-        wire [3:0] search_slot;
+        wire [3:0] search_slot,result_slot;
+        wire can_start,reserve;
         wire [63:0] selected_mass;
         wire parity;
         if (PIPE) begin : queue
@@ -417,7 +428,16 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             logic [68:0] records [4];
             assign {hp_slot,parity,hp_record[191:128]} = records[head];
             assign todo = missed & ~queued;
-            assign more_reads = !searching && outstanding<4;
+            logic [2:0] credits;
+            assign more_reads = WIDE ? (can_start && credits<4) : (!searching && outstanding<4);
+            always_ff @(posedge clk) begin
+                if (rst || init) credits <= 0;
+                else case ({launch,hp_replay})
+                    2'b10: credits <= credits+1'b1;
+                    2'b01: credits <= credits-1'b1;
+                    default: ;
+                endcase
+            end
             always_ff @(posedge clk) begin
                 if (rst || init) begin
                     head <= 0;
@@ -426,9 +446,9 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
                     searching <= 0;
                 end else begin
                     if (launch) searching <= 1;
+                    if (WIDE ? reserve : request) queued[search_slot] <= 1;
                     if (request) begin
-                        records[tail] <= {search_slot,rx[0],selected_mass};
-                        queued[search_slot] <= 1;
+                        records[tail] <= {result_slot,rx[0],selected_mass};
                         tail <= tail+1'b1;
                         searching <= 0;
                     end
@@ -443,17 +463,18 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign more_reads = 0;
             assign {hp_slot,parity,hp_record[191:128]} = {search_slot,rx[0],selected_mass};
         end
-        lane_b_ddr_cold #(.PIPE(PIPE)) cold (.clk,.rst,.init,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
+        lane_b_ddr_cold #(.PIPE(PIPE),.WIDE(WIDE)) cold (.can_start,.reserve,.result_slot,.clk,.rst,.init,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
             .patch(auto_patch),.leaf,.delta,.missed(todo),.slot(search_slot),.entry(requests[search_slot]),
             .launch,.request,.rx,.lookup(hp_lookup),.mass(peek_mass),.selected(selected_mass),
             .fault(cold_fault),.hist_addr(bus_addr[6:0]),.histogram);
         wire copying,ps_replay,ps_fault;
-        wire [14:0] destination;
+        wire [15:0] destination;
         wire [31:0] ps_reads;
         wire [127:0] ps_descriptor;
         assign dram_wr = copying;
-        assign dram_req = MIG && (copying || (request && (!PIPE || state==WAIT_HP)) || edge_req);
-        assign dram_line = copying ? destination : edge_req ? (PIPE ? 15'd20480 : 15'd16384)+edge_line : rx[15:1];
+        assign dram_req = MIG && (copying || (request && (!PIPE || state==WAIT_HP || (WIDE && hold_reads))) || edge_req || meta_req);
+        assign dram_line = copying ? destination : meta_req ? meta_line :
+                           edge_req ? (WIDE ? 16'd30720 : PIPE ? 16'd20480 : 16'd16384)+edge_line : {1'b0,rx[15:1]};
         logic [31:0] dram_reads;
         always_ff @(posedge clk) begin
             if (rst || init) begin
@@ -468,7 +489,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         assign hp_replay = MIG ? (state==WAIT_HP && dram_ack && !dram_bad) : ps_replay;
         assign hp_record[127:0] = MIG ? (parity ? dram_result[255:128] : dram_result[127:0]) : ps_descriptor;
         assign hp_fault = ps_fault || mem_error;
-        lane_b_ddr_hp #(.MIG(MIG),.PIPE(PIPE)) reader (
+        lane_b_ddr_hp #(.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE)) reader (
             .copy(copying),.destination,.buffer_data(dram_payload),.copied(dram_ack),.copy_error(dram_bad),
             .clk,.rst,.wr(direct),.addr(bus_addr),.value(bus_wdata),
             .araddr(hp_araddr),.arlen(hp_arlen),.arvalid(hp_arvalid),.arready(hp_arready),
@@ -496,6 +517,17 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             SERVICE: servicing <= servicing+1;
             default: ;
         endcase
+    end
+    // Count useful overlap separately from the non-overlapping FSM
+    // totals. A prior-round miss is pending when a new slot zero retires.
+    always_ff @(posedge clk) if (WIDE) begin
+        if (rst || init) begin
+            meta_reads <= 0; early_searches <= 0; across_rounds <= 0;
+        end else begin
+            if (meta_req) meta_reads <= meta_reads+1;
+            if (launch && state==ISSUE) early_searches <= early_searches+1;
+            if (retire && retiring==0 && |missed) across_rounds <= across_rounds+1;
+        end
     end
     wire [3:0] which = bus_addr[5:2];
     always_ff @(posedge clk) begin
@@ -531,6 +563,9 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         if (FLOW && bus_addr==139) bus_rdata <= draining;
         if (FLOW && bus_addr==140) bus_rdata <= waiting;
         if (FLOW && bus_addr==141) bus_rdata <= servicing;
+        if (WIDE && bus_addr==142) bus_rdata <= meta_reads;
+        if (WIDE && bus_addr==143) bus_rdata <= early_searches;
+        if (WIDE && bus_addr==144) bus_rdata <= across_rounds;
         if (HP && bus_addr==128) bus_rdata <= hp_reads;
         if (HP && bus_addr[11:7]==2) bus_rdata <= histogram;
         if (result && !busy) begin

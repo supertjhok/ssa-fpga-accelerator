@@ -21,6 +21,8 @@ PL_HZ = 200e6
 
 
 def ddr_limit(variant):
+    if variant == images.W7_DDR_WIDE:
+        return 61440
     return 40960 if variant in images.PIPE_IMAGES else 32768
 
 
