@@ -1,6 +1,7 @@
-"""Run matched resident v19/v20 board measurements or audit saved trials."""
+"""Run matched resident W7 v19–v21 board measurements or audit saved trials."""
 import argparse
 import json
+import math
 import os
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +15,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from study.w7_prefetch import CASES, MODELS
 from study.w7_wide_compare import match, read, stats
+
+SERIES = {"pair": (19, 20), "quad": (20, 21)}
+FLAGS = {19: "--prefetch", 20: "--pair", 21: "--quad"}
+
+
+def release(version):
+    from ssafpga import images
+    return next(k for k in images.PREFETCH_IMAGES if images.W7_SERVERS[k] == version)
+
 
 TIMINGS = {k: CASES[k].replace("--repeat-mfk", "") for k in
            ("bcr", "one", "none", "four", "five", "decay60", "stride60", "repair60",
@@ -33,10 +43,10 @@ ENERGY = {
 }
 
 
-def timings(folder, version):
-    flag = {19: "--prefetch", 20: "--pair"}[version]
+def timings(folder, version, series="pair"):
+    flag = FLAGS[version]
     for name, options in TIMINGS.items():
-        target = folder/f"w7_pair_{version}_{name}.json"
+        target = folder/f"w7_{series}_{version}_{name}.json"
         print(target.name, flush=True)
         subprocess.run([sys.executable, "-u", "stage3/bench_w7_ddr.py", flag,
                         *options.split(), "--output", str(target)], cwd=ROOT, check=True)
@@ -166,11 +176,11 @@ def public(variant, port):
     return dict(session=dict(**settings, trials=trials), files=dict(**settings, trials=files))
 
 
-def energy(folder, version, port):
+def energy(folder, version, port, series="pair"):
     from ssafpga import ddr, images, net, supervise, w7
-    variant = {19: images.W7_DDR_PREFETCH, 20: images.W7_DDR_PAIR}[version]
+    variant = release(version)
     images.verify(images.store()/variant)
-    target = folder/f"w7_pair_{version}_energy.json"
+    target = folder/f"w7_{series}_{version}_energy.json"
     # Restrict only the benchmark process to the requested release.
     w7.DDR_IMAGES = (variant,)
     link = net.Link()
@@ -203,11 +213,34 @@ def energy(folder, version, port):
         link.close()
 
 
-def compare(folder):
-    from ssafpga import gpp, images
-    print("Paired FPGA ms, staged M/s, first s and repeat ms")
+def audit_window(row, *, session=False):
+    """Check energy units and timed boundaries, including idle and short windows."""
+    from ssafpga import gpp
+
+    events, duration = row["board_events"], row["board_window_s"]
+    if (row["board_coarse"] or not math.isfinite(duration) or duration <= 0 or
+            not math.isclose(row["board_W"] * duration, row["board_gross_J"]) or
+            (events and not math.isclose(row["board_J_per_event"] * events, row["board_gross_J"]))):
+        raise ValueError("bad measurement window")
+    if session:
+        if row["production_s"] != duration or row["end_to_end_s"] < duration:
+            raise ValueError("bad session window")
+        return
+    if "end_to_end_s" in row and duration != row["end_to_end_s"]:
+        raise ValueError("incomplete file-to-JSON window")
+    trace = [gpp.Reading(*point) for point in row["trace_s_V_A_W"]]
+    check = gpp.integrate(trace, 0., duration, events)
+    if (not math.isclose(check["board_gross_J"], row["board_gross_J"], abs_tol=1.e-6)
+            or check["board_samples"] != row["board_samples"] or check["board_coarse"]):
+        raise ValueError("energy trace mismatch")
+
+
+def compare(folder, series="pair"):
+    from ssafpga import images
+    versions = SERIES[series]
+    print(f"v{versions[0]} / v{versions[1]}   FPGA ms, staged M/s, first s and repeat ms")
     for name in TIMINGS:
-        a, b = [read(folder, v, name, series="pair") for v in (19, 20)]
+        a, b = [read(folder, v, name, series=series) for v in versions]
         match(a, b)
         for x, y in zip(a["trials"], b["trials"], strict=True):
             for field in ("edge_reads", "metadata_reads"):
@@ -220,11 +253,13 @@ def compare(folder):
                     raise ValueError(f"{name} differs on {field}")
         print(name, *[f"{x}/{y}" for x, y in zip(stats(a), stats(b))])
     data = []
-    for v, variant in ((19, images.W7_DDR_PREFETCH), (20, images.W7_DDR_PAIR)):
-        d = json.loads((folder/f"w7_pair_{v}_energy.json").read_text())
+    for v in versions:
+        variant = release(v)
+        d = json.loads((folder/f"w7_{series}_{v}_energy.json").read_text())
         if (d["image"] != variant or d["server"] != v or d["transport"] != "10G UDP" or
                 d["board"]["image_id"] != images.RELEASES[variant]):
             raise ValueError("wrong resident release")
+        audit_window(d["staged"]["idle"])
         data.append(d)
     print("Idle W", *[d["staged"]["idle"]["board_W"] for d in data])
     for name in (*ENERGY, "session", "files"):
@@ -232,41 +267,43 @@ def compare(folder):
         a, b = [d["staged"][name] if name in ENERGY else d[name] for d in data]
         if {k:v for k,v in a.items() if k!="trials"} != {k:v for k,v in b.items() if k!="trials"}:
             raise ValueError(f"{name} settings differ")
+        if len(a["trials"]) != (4 if session else 3):
+            raise ValueError(f"{name} incomplete trials")
         for x, y in zip(a["trials"], b["trials"], strict=True):
             for key in ("board_meter", "board_channel", "board_events", "misses", "checked" if name in ENERGY else "pins"):
                 if x[key] != y[key]:
                     raise ValueError(f"{name} differs on {key}")
             for r in (x, y):
-                if r["board_coarse"] or r["board_gross_J"]/r["board_events"] != r["board_J_per_event"]:
-                    raise ValueError("bad measurement window")
-                if not session:
-                    trace = [gpp.Reading(*row) for row in r["trace_s_V_A_W"]]
-                    check = gpp.integrate(trace, 0., r["board_window_s"], r["board_events"])
-                    if abs(check["board_gross_J"]-r["board_gross_J"]) > 1.e-6:
-                        raise ValueError("energy trace mismatch")
+                audit_window(r, session=session)
         def summarize(d):
             rows = d["trials"][int(session):]
             rate = median(r["board_events"]/r["board_window_s"] for r in rows)
             nj = median(r["board_J_per_event"] for r in rows)*1.e9
             w = median(r["board_W"] for r in rows)
-            return f"{rate/1e6:.3f} M/s {w:.3f} W {nj:.2f} nJ"
+            latency = ""
+            if "end_to_end_s" in rows[0]:
+                latency = f" {median(r['end_to_end_s'] for r in rows):.4f} s end to end"
+            return f"{rate/1e6:.3f} M/s {w:.3f} W {nj:.2f} nJ{latency}"
         print(name, summarize(a), "/", summarize(b))
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("folder", nargs="?", type=Path, default=ROOT/"study/results")
-    ap.add_argument("--measure", type=int, choices=(19, 20))
+    ap.add_argument("--series", choices=SERIES, default="pair", help="pair compares v19/v20, quad compares v20/v21")
+    ap.add_argument("--measure", type=int, choices=FLAGS)
     ap.add_argument("--part", choices=("timings", "energy", "both"), default="both")
     ap.add_argument("--board-meter", default="auto")
     args = ap.parse_args()
     if args.measure:
+        if args.measure not in SERIES[args.series]:
+            ap.error(f"--series {args.series} expects versions {SERIES[args.series]}")
         from stage3.w7_memory_cases import generate
         generate(ROOT/MODELS)
         args.folder.mkdir(exist_ok=True, parents=True)
         if args.part != "energy":
-            timings(args.folder.resolve(), args.measure)
+            timings(args.folder.resolve(), args.measure, args.series)
         if args.part != "timings":
-            energy(args.folder.resolve(), args.measure, args.board_meter)
+            energy(args.folder.resolve(), args.measure, args.board_meter, args.series)
     else:
-        compare(args.folder)
+        compare(args.folder, args.series)

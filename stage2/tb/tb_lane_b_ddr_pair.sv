@@ -1,6 +1,11 @@
 `timescale 1ns/1ps
 // Check exact boundaries at both levels, independently of the SSA RNG.
 module tb_lane_b_ddr_pair;
+`ifdef DDR_QUAD
+    localparam bit QUAD=1;
+`else
+    localparam bit QUAD=0;
+`endif
     logic clk=0,rst=1,load=0,launch=0,patch=0;
     always #2.5 clk = ~clk;
     logic [11:0] addr;
@@ -12,15 +17,15 @@ module tb_lane_b_ddr_pair;
     wire [3:0] result_slot;
     wire request,fault,can_start;
     logic [63:0] memory[0:65535];
-    logic [127:0] pipeline[4];
+    logic [255:0] pipeline[4];
     always_ff @(posedge clk) begin
-        pipeline[0] <= {memory[lookup+1],memory[lookup]};
+        pipeline[0] <= {memory[lookup+3],memory[lookup+2],memory[lookup+1],memory[lookup]};
         for (int i=1;i<=3;i++) pipeline[i] <= pipeline[i-1];
     end
-    lane_b_ddr_cold #(.PIPE(1),.WIDE(1),.PAIR(1)) dut (
+    lane_b_ddr_cold #(.PIPE(1),.WIDE(1),.PAIR(1),.QUAD(QUAD)) dut (
         .clk,.rst,.load,.addr,.value,.data,.patch,.leaf,.delta,.launch,.init(1'b0),
         .entry({7'd127,residual}),.missed(16'h8000),.can_start,.request,.rx,.lookup,
-        .mass(pipeline[3][63:0]),.mass_odd(pipeline[3][127:64]),.selected,.result_slot,
+        .mass(pipeline[3][63:0]),.mass_odd(pipeline[3][127:64]),.mass_high(pipeline[3][255:128]),.selected,.result_slot,
         .fault,.hist_addr(7'd127),.histogram(),.slot(),.reserve());
     task automatic check(input logic [63:0] target, input int expected);
         if (!can_start) $fatal(1,"cold engine busy");
@@ -42,7 +47,7 @@ module tb_lane_b_ddr_pair;
         repeat(5) @(negedge clk);
     endtask
     initial begin
-        #100000;
+        #20000000;
         $fatal(1,"pair timeout");
     end
     initial begin
@@ -91,7 +96,36 @@ module tb_lane_b_ddr_pair;
         check(12,4160);
         check(64'h800000000000000c,4160);
         check(64'h800000000000000d,4224);
-        $display("PASS paired selector boundaries");
+        // Every group and leaf lane, with the page starting on each
+        // alignment. Poison preceding words so a missed mask is visible.
+        for (int offset=0;offset<4;offset++) begin
+            int base;
+            logic [63:0] sum;
+            base=4092+offset;
+            for (int i=1;i<=3;i++) memory[base-i]='1;
+            load=1;
+            addr=30;
+            value=(127<<16)+base;
+            @(negedge clk);
+            addr=31;
+            for (int g=0;g<64;g++) begin
+                value=(127<<6)+g;
+                data=0;
+                for (int k=0;k<64;k++) begin
+                    memory[base+64*g+k]=2+(17*g+11*k)%23;
+                    data+=memory[base+64*g+k];
+                end
+                @(negedge clk);
+            end
+            load=0;
+            sum=0;
+            for (int i=0;i<4096;i++) begin
+                check(sum,base+i);
+                sum+=memory[base+i];
+                check(sum-1,base+i);
+            end
+        end
+        $display("PASS paired selector boundaries and 32768 aligned and unaligned endpoints");
         $finish;
     end
 endmodule

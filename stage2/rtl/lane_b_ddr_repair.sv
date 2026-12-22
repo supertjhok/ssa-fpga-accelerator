@@ -2,7 +2,7 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0) (
     output logic [31:0] mixed_reads,meta_stalls,
     output logic [2:0] peak_meta,
     output wire edge_req,meta_req,
@@ -39,7 +39,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     output logic error,
     output logic [31:0] pauses,scans,updates,patches,cycles,
     output logic [127:0] stale,
-    output wire [63:0] peek_mass,peek_odd
+    output wire [63:0] peek_mass,peek_odd,
+    output wire [127:0] peek_high
 );
     typedef enum logic [4:0] {IDLE,CLEAR,NEXT_SLOT,FIELD,MARK,TEST,DROP,SCAN,WAIT_SCAN,
         SCALE,PRODUCT,ADD,WIDEN,WRITE_RANGE,LAUNCH,DRAIN,RESUME} state_t;
@@ -472,10 +473,11 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     localparam int BANKS = WIDE ? 15 : PIPE ? 10 : 8;
     wire [106:0] delayed_meta;
     dly #(.W(107),.N(7)) meta_pipe (.clk,.d(spill_data),.q(delayed_meta));
-    // Split the flat table by parity without duplicating any weights.
-    // Carry both halves through the bank mux and select the repair
-    // operand only after the registered read.
-    localparam int TOP = PAIR ? 234 : 170;
+    // Interleave consecutive masses across ports. Select the individual
+    // repair operand only after the registered bank read.
+    localparam int SHIFT = QUAD ? 2 : PAIR ? 1 : 0;
+    localparam int WORDS = 1 << SHIFT;
+    localparam int TOP = 106 + WORDS*64;
     wire [TOP:0] bank_data [16];
     for (genvar b=BANKS;b<16;b++) assign bank_data[b] = 0;
     for (genvar b=0;b<BANKS;b++) begin : info
@@ -487,13 +489,13 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
             held <= first;
         end
         assign bank_data[b][106:0] = held;
-        for (genvar p=0;p<(PAIR ? 2 : 1);p++) begin : weights
-            (* ram_style="block" *) logic [63:0] mass [PAIR ? 2048 : 4096];
+        for (genvar p=0;p<WORDS;p++) begin : weights
+            (* ram_style="block" *) logic [63:0] mass [4096/WORDS];
             logic [63:0] m0,m1;
             always_ff @(posedge clk) begin
-                if ((patch || fill || (load && bus_addr==27)) && dest[15:12]==b && (!PAIR || dest[0]==p))
-                    mass[dest[11:PAIR]] <= patch ? new_mass : data[191:128];
-                m0 <= mass[lookup[11:PAIR]];
+                if ((patch || fill || (load && bus_addr==27)) && dest[15:12]==b && ((dest & (WORDS-1))==p))
+                    mass[dest[11:SHIFT]] <= patch ? new_mass : data[191:128];
+                m0 <= mass[lookup[11:SHIFT]];
                 m1 <= m0;
             end
             assign bank_data[b][107+p*64 +: 64] = m1;
@@ -518,7 +520,14 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     end
     assign peek_mass = record[170:107];
     wire [63:0] repair_mass;
-    if (PAIR) begin : parity
+    if (!QUAD) assign peek_high = 0;
+    if (QUAD) begin : stripe
+        wire [1:0] lane;
+        dly #(.W(2),.N(4)) align (.clk,.d(lookup[1:0]),.q(lane));
+        assign peek_odd = record[234:171];
+        assign peek_high = record[362:235];
+        assign repair_mass = record[107+64*lane +: 64];
+    end else if (PAIR) begin : parity
         wire odd;
         dly #(.W(1),.N(4)) align (.clk,.d(lookup[0]),.q(odd));
         assign peek_odd = record[234:171];

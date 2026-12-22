@@ -12,6 +12,7 @@ param(
     [switch]$Wide,
     [switch]$Prefetch,
     [switch]$Pair,
+    [switch]$Quad,
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
@@ -23,31 +24,36 @@ try {
     $dest = "stage3/build/img_w7_1x4096_repair_net"
     $version = 7
     $defs = @("-DSSA_W7")
-    if ($Pipe -or $Flow -or $Wide -or $Prefetch -or $Pair) {
+    if ($Pipe -or $Flow -or $Wide -or $Prefetch -or $Pair -or $Quad) {
         if ($Five -or $Array -or $Paged -or $Proposals -or $Autonomous -or $Direct -or $Mig -or
-            (@($Pipe, $Flow, $Wide, $Prefetch, $Pair).Where({ $_.IsPresent }).Count -gt 1)) { throw "Use -Pipe, -Flow, -Wide, -Prefetch or -Pair alone" }
+            (@($Pipe, $Flow, $Wide, $Prefetch, $Pair, $Quad).Where({ $_.IsPresent }).Count -gt 1)) { throw "Use -Pipe, -Flow, -Wide, -Prefetch, -Pair or -Quad alone" }
         $dest = "stage3/build/img_w7_ddr_pipe_net"
         $version = 16
         $defs += @("-DSSA_W7_DDR", "-DSSA_W7_PROPOSALS", "-DSSA_W7_DDR_AUTO", "-DSSA_W7_DDR_HP", "-DSSA_W7_MIG", "-DSSA_W7_PIPE")
-        if ($Flow -or $Wide -or $Prefetch -or $Pair) {
+        if ($Flow -or $Wide -or $Prefetch -or $Pair -or $Quad) {
             $dest = "stage3/build/img_w7_ddr_flow_net"
             $version = 17
             $defs += "-DSSA_W7_FLOW"
         }
-        if ($Wide -or $Prefetch -or $Pair) {
+        if ($Wide -or $Prefetch -or $Pair -or $Quad) {
             $dest = "stage3/build/img_w7_ddr_wide_net"
             $version = 18
             $defs += "-DSSA_W7_WIDE"
         }
-        if ($Prefetch -or $Pair) {
+        if ($Prefetch -or $Pair -or $Quad) {
             $dest = "stage3/build/img_w7_ddr_prefetch_net"
             $version = 19
             $defs += "-DSSA_W7_PREFETCH"
         }
-        if ($Pair) {
+        if ($Pair -or $Quad) {
             $dest = "stage3/build/img_w7_ddr_pair_net"
             $version = 20
             $defs += "-DSSA_W7_PAIR"
+        }
+        if ($Quad) {
+            $dest = "stage3/build/img_w7_ddr_quad_net"
+            $version = 21
+            $defs += "-DSSA_W7_QUAD"
         }
     } elseif ($Mig) {
         if ($Five -or $Array -or $Paged -or $Proposals -or $Autonomous -or $Direct) { throw "Use -Mig alone" }

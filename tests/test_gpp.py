@@ -7,6 +7,26 @@ from ssafpga import cli, engines, gpp, supervise
 from ssafpga.moments import Moments
 
 
+def test_release_comparison_windows():
+    from study.w7_pair import SERIES, audit_window, release
+    from ssafpga import images
+    assert tuple(map(release, SERIES["quad"])) == (images.W7_DDR_PAIR, images.W7_DDR_QUAD)
+    rows = [[k/10, 12., 1., 12.] for k in range(-1, 22)]
+    readings = [gpp.Reading(*r) for r in rows]
+    trial = dict(gpp.integrate(readings, 0., 2., 10), trace_s_V_A_W=rows, end_to_end_s=2.)
+    audit_window(trial)
+    audit_window(dict(trial, production_s=2., end_to_end_s=2.3), session=True)
+    for bad in (dict(board_W=11.), dict(board_J_per_event=.1), dict(end_to_end_s=2.1),
+                dict(board_samples=10), dict(board_coarse=True)):
+        with pytest.raises(ValueError):
+            audit_window({**trial, **bad})
+    with pytest.raises(ValueError, match="session window"):
+        audit_window(dict(trial, production_s=1.5), session=True)
+    rows[10][3] = 9.
+    with pytest.raises(ValueError, match="trace mismatch"):
+        audit_window(trial)
+
+
 def test_window_and_gross_energy():
     rows = [gpp.Reading(t, 12., t, 12*t) for t in (0., 1., 3.)]
     r = gpp.integrate(rows, .5, 2.5, 9)

@@ -37,6 +37,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit FLOW=0;
 `endif
+`ifdef DDR_QUAD
+    localparam bit QUAD=1;
+`else
+    localparam bit QUAD=0;
+`endif
 `ifdef DDR_PAIR
     localparam bit PAIR=1;
 `else
@@ -58,7 +63,7 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];

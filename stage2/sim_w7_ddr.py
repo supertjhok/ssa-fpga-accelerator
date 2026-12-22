@@ -173,17 +173,20 @@ if __name__ == "__main__":
     parser.add_argument("--pipe", action="store_true")
     parser.add_argument("--flow", action="store_true")
     parser.add_argument("--wide", action="store_true")
+    parser.add_argument("--quad", action="store_true")
     parser.add_argument("--pair", action="store_true")
     parser.add_argument("--prefetch", action="store_true")
     args = parser.parse_args()
-    args.prefetch |= args.pair
-    args.wide |= args.prefetch
-    args.flow |= args.wide
-    args.pipe |= args.flow
-    args.mig |= args.pipe
-    hp = args.hp or args.mig
-    auto = args.auto or hp
-    build = HERE / ("build/w7_ddr_pair_sim" if args.pair else "build/w7_ddr_prefetch_sim" if args.prefetch else "build/w7_ddr_wide_sim" if args.wide else "build/w7_ddr_flow_sim" if args.flow else "build/w7_ddr_pipe_sim" if args.pipe else "build/w7_ddr_mig_sim" if args.mig else "build/w7_ddr_hp_sim" if hp else "build/w7_ddr_auto_sim" if auto else "build/w7_ddr_sim")
+    # Each generation retains the preceding generation's features.
+    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad")
+    enabled = [name for name in releases if getattr(args, name)]
+    suffix = ""
+    if enabled:
+        suffix = "_" + enabled[-1]
+        for name in releases[:releases.index(enabled[-1])+1]:
+            setattr(args, name, True)
+    hp, auto = args.hp, args.auto
+    build = HERE / f"build/w7_ddr{suffix}_sim"
     build.mkdir(parents=True, exist_ok=True)
     model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
     (build / "lane_model_pkg.sv").write_text(package(model, LaneConfig(count_bits=17), 50., 64, 16, 16))
@@ -208,15 +211,20 @@ if __name__ == "__main__":
                 print(f"5 {line:x} 0", file=f)
                 generate(f, 16, 73, auto, hp, args.pipe, wide=args.wide)
     rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr_repair", "lane_b_ddr_hp", "lane_b_ddr"]
-    run([tool("xvlog"), "-sv", *(["-d","DDR_PAIR"] if args.pair else []), *(["-d","DDR_PREFETCH"] if args.prefetch else []), *(["-d","DDR_WIDE"] if args.wide else []), *(["-d","DDR_FLOW"] if args.flow else []), *(["-d","DDR_PIPE"] if args.pipe else []), *(["-d", "DDR_MIG", str(HERE.parent/"stage3/rtl/ssa_mig_bridge.sv")] if args.mig else []),
-         *(["-d", "DDR_HP"] if hp else []), *(["-d", "DDR_AUTO"] if auto else []), "lane_model_pkg.sv", *(str(HERE/f"rtl/{s}.sv") for s in rtl),
-         str(HERE/"tb/tb_lane_b_ddr.sv"), *([str(HERE/"tb/tb_lane_b_ddr_pair.sv")] if args.pair else [])], build)
+    defines = [item for name in releases if getattr(args, name)
+               for item in ("-d", f"DDR_{name.upper()}")]
+    sources = [str(HERE.parent/"stage3/rtl/ssa_mig_bridge.sv")] if args.mig else []
+    sources += ["lane_model_pkg.sv", *(str(HERE/f"rtl/{s}.sv") for s in rtl),
+                str(HERE/"tb/tb_lane_b_ddr.sv")]
+    if args.pair:
+        sources.append(str(HERE/"tb/tb_lane_b_ddr_pair.sv"))
+    run([tool("xvlog"), "-sv", *defines, *sources], build)
     if args.pair:
         run([tool("xelab"), "-O3", "tb_lane_b_ddr_pair", "-s", "boundaries"], build)
         out = run([tool("xsim"), "boundaries", "--runall"], build)
         if "PASS paired selector boundaries" not in out or "Fatal:" in out:
             raise SystemExit(out[-2000:])
-        print("PASS paired selector boundaries")
+        print(next(line for line in out.splitlines() if "PASS paired selector boundaries" in line))
     run([tool("xelab"), "-O3", "tb_lane_b_ddr", "-s", "ddr"], build)
     out = run([tool("xsim"), "ddr", "--runall"], build)
     if "PASS DDR proposal" not in out or "Fatal:" in out:

@@ -97,7 +97,7 @@ longest interval intersecting the window. `board_coarse` flags windows
 shorter than one second, fewer than ten in-window readings or gaps above
 20% of the window. A zero-event job returns `None` for energy per event.
 Energy is gross DC at CH1, including idle, independent of the planner's
-`energy_basis`. See [measured v19 and v20 results](w7_ddr_pair.md).
+`energy_basis`. See [measured v20 and v21 results](w7_ddr_quad.md).
 
 ## Inspect board resources offline
 
@@ -117,7 +117,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   to change the default sibling directory `SSA_ZC706_images`.
 - `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
-  compares predicted repair traffic and chooses up to five blocks for v16 through v20.
+  compares predicted repair traffic and chooses up to five blocks for v16 through v21.
   The earlier proposal engines can accept up to four.
   `order` lists original zero-based reaction indices in packed order, `sizes`
   gives the length of each block, and `pins` lists resident block indices.
@@ -142,7 +142,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   includes the rejected sample, discarded wall time and reset details.
   Use `ddr.temperature(link)`
   for a live sample or `ddr.temperature(link, recalibrate=True)` to
-  recalibrate an idle v15–v20 server. Its next job repopulates PL memory.
+  recalibrate an idle v15–v21 server. Its next job repopulates PL memory.
   From [v16](w7_ddr_pipe.md), `peak_reads` gives the largest number of
   outstanding reads between the lane and memory bridge in each group.
   [v17](w7_ddr_flow.md) adds `scheduler_cycles` to each group in `dram`.

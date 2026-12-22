@@ -138,10 +138,38 @@ module lane_b_ddr_hp #(parameter bit MIG=0,PIPE=0,WIDE=0) (
     end
 endmodule
 
+// Inclusive prefixes, one quartet per clock. A partial tail may
+// contain stale entries. The consumer takes the earliest underflow,
+// so later prefixes cannot affect the winning index or residual.
+module lane_b_ddr_prefix (
+    input wire clk,
+    input wire [63:0] mass [4],
+    input wire [63:0] residual,
+    output wire [3:0] hit,
+    output wire [63:0] diff [4],
+    output logic [63:0] weight [4]
+);
+    logic [63:0] a [4],lo,hi,prefix [4];
+    always_ff @(posedge clk) begin
+        lo <= mass[0]+mass[1];
+        hi <= mass[2]+mass[3];
+        for (int i=0;i<4;i++) begin
+            a[i] <= mass[i];
+            weight[i] <= a[i];
+        end
+        prefix[0] <= a[0];
+        prefix[1] <= lo;
+        prefix[2] <= lo+a[2];
+        prefix[3] <= lo+hi;
+    end
+    for (genvar i=0;i<4;i++)
+        assign {hit[i],diff[i]} = {1'b0,residual}-{1'b0,prefix[i]};
+endmodule
+
 // After drain, walk up to 64 group sums then up to 64 exact masses via
 // the repair RAM's idle read port. Signed deltas are applied modulo 2^64
 // under the repair engine's checked global sum. No stale DDR tree copies.
-module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0) (
+module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0) (
     output wire can_start,reserve,
     output wire [3:0] result_slot,
     input wire clk,rst,init,load,
@@ -159,6 +187,7 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0) (
     output logic [15:0] rx,
     output logic [15:0] lookup,
     input wire [63:0] mass,mass_odd,
+    input wire [127:0] mass_high,
     output logic [63:0] selected,
     output logic fault,
     input wire [6:0] hist_addr,
@@ -178,33 +207,37 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0) (
             counts[map ? value[22:16] : page] <= map ? 0 : counts[page]+1;
     end
     logic [63:0] change_q,change_qq,revised;
-    wire [63:0] b,b_odd;
-    logic parity,parity_q;
+    localparam int SHIFT = QUAD ? 2 : PAIR ? 1 : 0;
+    localparam int WORDS = 1 << SHIFT;
+    wire [63:0] totals_q [WORDS];
+    wire [63:0] b = totals_q[0];
+    wire [63:0] b_odd;
+    logic [1:0] parity,parity_q;
     logic [12:0] dest;
     logic [2:0] updating;
     wire fill = load && addr==31;
     wire [12:0] read_g = patch ? leaf[18:6] : {page,group_idx};
     wire [12:0] write_g = fill ? value[12:0] : dest;
-    for (genvar p=0;p<(PAIR ? 2 : 1);p++) begin : totals
-        (* ram_style="block" *) logic [63:0] sums [PAIR ? 4096 : 8192];
+    for (genvar p=0;p<WORDS;p++) begin : totals
+        (* ram_style="block" *) logic [63:0] sums [8192/WORDS];
         logic [63:0] a,q;
         always_ff @(posedge clk) begin
-            a <= sums[read_g[12:PAIR]];
+            a <= sums[read_g[12:SHIFT]];
             q <= a;
-            if ((fill || updating[2]) && (!PAIR || write_g[0]==p))
-                sums[write_g[12:PAIR]] <= fill ? data : revised;
+            if ((fill || updating[2]) && ((write_g & (WORDS-1))==p))
+                sums[write_g[12:SHIFT]] <= fill ? data : revised;
         end
-        if (p==0) assign b = q;
-        else assign b_odd = q;
+        assign totals_q[p] = q;
     end
-    if (!PAIR) assign b_odd = 0;
+    if (PAIR) assign b_odd = totals_q[1];
+    else assign b_odd = 0;
     always_ff @(posedge clk) begin
-        parity <= read_g[0];
+        parity <= read_g[1:0] & (WORDS-1);
         parity_q <= parity;
         if (patch) dest <= leaf[18:6];
         change_q <= delta;
         change_qq <= change_q;
-        revised <= (PAIR && parity_q ? b_odd : b)+change_qq;
+        revised <= totals_q[parity_q]+change_qq;
         updating <= rst ? 0 : {updating[1:0],patch};
     end
 
@@ -220,6 +253,110 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0) (
         logic [5:0] gi,li;
         logic active,gerror,lerror;
         logic [3:0] owner;
+        wire take = phase==LEAVES && !active;
+        assign result_slot = owner;
+        assign fault = gerror || lerror;
+        if (QUAD) begin : four
+            // Scan aligned groups and leaves. Build four ordered prefixes in
+            // two pipelined adder stages, never materializing a second tree.
+            logic [3:0] gvalid;
+            logic [5:0] lvalid;
+            wire [3:0] gh,lh;
+            wire [63:0] gd [4],ld [4],weight [4];
+            wire [63:0] m [4];
+            wire [255:0] line = {mass_high,mass_odd,mass};
+            for (genvar k=0;k<4;k++) begin : mask
+                // Lookup is rounded down. Suppress the preceding page's
+                // words only on the first return from the four-stage RAM.
+                assign m[k] = !lvalid[4] && start[1:0]>k ? 64'd0 : line[k*64 +: 64];
+            end
+            lane_b_ddr_prefix groups (.clk,.mass(totals_q),.residual(gr),.hit(gh),.diff(gd),.weight());
+            lane_b_ddr_prefix leaves (.clk,.mass(m),.residual(lr),.hit(lh),.diff(ld),.weight);
+            // Register every group remainder before choosing the winner.
+            // This also preserves the decision while the leaf stage is busy.
+            logic [1:0] group_lane;
+            logic [63:0] rem [4];
+            wire [15:0] base = row+{group_lane,6'b0};
+            wire [13:0] word_index = start[15:2]+li;
+            wire [1:0] winner = lh[0] ? 0 : lh[1] ? 1 : lh[2] ? 2 : 3;
+            always_ff @(posedge clk) begin
+                gvalid <= {gvalid[2:0],phase==GROUPS};
+                if (rst || init) begin
+                    phase <= IDLE;
+                    gvalid <= 0;
+                    gerror <= 0;
+                end else case (phase)
+                    IDLE: if (launch) begin
+                        for (int i=15;i>=0;i--) if (missed[i]) slot <= i[3:0];
+                        phase <= PICK;
+                    end
+                    PICK: begin
+                        {page,gr} <= entry;
+                        group_idx <= 0;
+                        gi <= 0;
+                        phase <= BEGIN_GROUP;
+                    end
+                    BEGIN_GROUP: begin
+                        row <= first[page];
+                        phase <= GROUPS;
+                    end
+                    GROUPS: begin
+                        group_idx <= group_idx+4;
+                        if (gvalid[3]) begin
+                            rem[0] <= gr;
+                            for (int i=1;i<4;i++) rem[i] <= gd[i-1];
+                            if (|gh) begin
+                                group_lane <= gh[0] ? 0 : gh[1] ? 1 : gh[2] ? 2 : 3;
+                                phase <= LEAVES;
+                            end else if (gi==15) gerror <= 1;
+                            else begin
+                                row <= row+256;
+                                gr <= gd[3];
+                                gi <= gi+1'b1;
+                            end
+                        end
+                    end
+                    LEAVES: if (take) phase <= IDLE;
+                    default: phase <= IDLE;
+                endcase
+            end
+            always_ff @(posedge clk) begin
+                lvalid <= {lvalid[4:0],active};
+                request <= 0;
+                if (rst || init) begin
+                    lvalid <= 0;
+                    active <= 0;
+                    lerror <= 0;
+                end else if (take) begin
+                    lvalid <= 0;
+                    active <= 1;
+                    owner <= slot;
+                    start <= base;
+                    lookup <= {base[15:2],2'b00};
+                    lr <= rem[group_lane];
+                    li <= 0;
+                end else if (active) begin
+                    lookup <= lookup+4;
+                    if (lvalid[5]) begin
+                        if (|lh) begin
+                            // Only the low start[1:0] lanes of a 17th
+                            // read belong to the selected 64-leaf group.
+                            if (li==16 && winner>=start[1:0]) lerror <= 1;
+                            else begin
+                                selected <= weight[winner];
+                                rx <= {word_index,winner};
+                                request <= 1;
+                            end
+                            active <= 0;
+                        end else if (li==(start[1:0]==0 ? 15 : 16)) lerror <= 1;
+                        else begin
+                            lr <= ld[3];
+                            li <= li+1'b1;
+                        end
+                    end
+                end
+            end
+        end else begin : narrow
         // Compare the residual with both inclusive prefixes in parallel.
         // A partial final pair may contain stale data. The first match
         // always wins, including when the unused second word is unknown.
@@ -232,9 +369,6 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0) (
         // read. The 64th leaf then lives in the 33rd pair.
         wire [63:0] even_mass = PAIR && start[0] && !mv[4] ? 64'd0 : mass;
         wire [14:0] pair_index = start[15:1]+li;
-        wire take = phase==LEAVES && !active;
-        assign result_slot = owner;
-        assign fault = gerror || lerror;
         always_ff @(posedge clk) begin
             gw <= b;
             gsum <= b+b_odd;
@@ -312,6 +446,7 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0) (
                     end
                 end
             end
+        end
         end
     end else begin : serial
     assign can_start = 0;

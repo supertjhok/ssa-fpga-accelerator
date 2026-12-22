@@ -58,6 +58,15 @@ moments with standard errors. The result records the chosen methods and executio
   [work plan](docs/work_plan.md) describe growth, events, higher-order reactions,
   rational laws, [rate rules](docs/w3b_rate_rules.md) and spatial models.
 
+## System roadmap
+
+The [release roadmap](docs/work_plan.md#release-roadmap-and-current-priorities)
+tracks adaptive hybrid MFK–SSA and statistical stopping under system v19,
+followed by large-scale spatial simulation and checkpointing under system
+v20. W8 covers scientific interoperability and the user interface in
+parallel. Those milestones remain open. The W7 version numbers below
+identify FPGA images and their matching ARM servers.
+
 ## ZC706 execution over 10G
 
 The supervisor can reuse a running image or load a compatible
@@ -70,7 +79,7 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_pair.md) | 61,440 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_quad.md) | 61,440 reactions, 2,048 species | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
@@ -115,7 +124,14 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [BCR](docs/w7_ddr_wide.md#zc706-results-over-10g) | Concurrent cold search, four reused blocks, v18 | **43.749 M/s** |
 | [61,440-reaction decay](study/results/w7_wide_18_decay60.json) | Five resident blocks, v18 | 2.716 M/s |
 | [61,440-reaction decay](study/results/w7_prefetch_19_decay60.json) | Concurrent repair reads, v19 | 3.235 M/s |
-| [61,440-reaction decay](study/results/w7_pair_20_decay60.json) | Paired cold selection, v20 | **4.456 M/s** |
+| [61,440-reaction decay](study/results/w7_pair_20_decay60.json) | Paired cold selection, v20 | 4.456 M/s |
+| [61,440-reaction decay](study/results/w7_quad_21_decay60.json) | Four-way cold selection, W7 v21 | **5.337 M/s** |
+
+The [W7 v20 and v21 comparison](docs/w7_ddr_quad.md) used fresh measurements
+on both images. For 1,024 decay trajectories the warm file-to-JSON time
+fell from **4.653 to 3.960 s**. Gross board energy per accepted event fell
+from **3.936 to 3.357 µJ**. BCR showed little benefit. The short-job
+rates in the table exclude file parsing and JSON serialization.
 
 In the [v19 and v20 comparison](docs/w7_ddr_pair.md), searching two entries
 per clock reduced FPGA time for the decay model from **82.42 to 57.28 ms**.

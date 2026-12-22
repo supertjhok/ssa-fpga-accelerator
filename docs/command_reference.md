@@ -53,7 +53,7 @@ Compile the [DDR block plan](w7_design_b.md#ddr-proposal-engine) offline.
 `--slots N` selects the stream count (1–16, default 16) for adaptive residency.
 `--no-cache` bypasses both the cached layout and prior selection histogram.
 The text report shows the layout, cache status, pilot mode, decision source
-and up to five resident block IDs on v16 through v20.
+and up to five resident block IDs on v16 through v21.
 The predicted firing share estimates activity. The board measures the actual cache hit rate.
 `--json` writes the full plan including the packed reaction order to standard output.
 
@@ -206,16 +206,18 @@ and tables for the same model and T next time.
 
 ### Board (stage 3)
 
-Use `--pair` for [v20 paired cold search](w7_ddr_pair.md),
+Use `--quad` for [v21 four-way cold search](w7_ddr_quad.md),
+`--pair` for [v20 paired cold search](w7_ddr_pair.md),
 `--prefetch` for [v19 concurrent repair reads](w7_ddr_prefetch.md),
 `--wide` for [v18 concurrent cold searches and 61,440 reactions](w7_ddr_wide.md),
 `--flow` for [v17 continuous scheduling](w7_ddr_flow.md),
 `--pipe` for [v16 pipelined PL DRAM](w7_ddr_pipe.md) or `--mig` for
 [v15 PL DRAM](w7_ddr_mig.md) with both W7 DDR scripts. The benchmark
-accepts `--pin-count 5` on v16 through v20. `--session` times repeated
+accepts `--pin-count 5` on v16 through v21. `--session` times repeated
 supervisor calls with a private snapshot. Use `python stage3/w7_memory_cases.py`
 to generate the repair, five-block, mixed, strided and full-width decay inputs.
-Run `python study/w7_pair.py` to audit paired v19 and v20 timings and energy traces.
+Run `python study/w7_pair.py --series quad` to audit the v20 and v21 timings
+and energy traces. Omit `--series quad` for the v19 and v20 comparison.
 Run `python study/w7_prefetch.py` for the paired v18 and v19 timing table.
 `python stage3/w7_temperature.py` reports the XADC reading and calibration
 temperature over 10G. Add `--recalibrate` to reset the idle memory controller.

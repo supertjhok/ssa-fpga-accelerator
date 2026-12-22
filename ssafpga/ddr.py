@@ -217,7 +217,7 @@ def decode(program, command, out):
         words = (program.pin_limit+3)//4
         pins = [v-128 for word in command[-words:] for v in word.to_bytes(4, "little") if v]
     header = {
-        images.W7_DDR_PAIR: 33, images.W7_DDR_PREFETCH: 33, images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
+        **dict.fromkeys(images.PREFETCH_IMAGES, 33), images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
         images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16,
     }.get(program.variant, HEADER)
     if (len(out) != header+count+n*slots or out[7] != mode or out[10:12] != [n, count]

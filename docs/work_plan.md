@@ -1,4 +1,4 @@
-# Work plan (single source, 2026-12-18)
+# Work plan (updated 2026-12-22)
 
 This is the one plan for the system. It replaces the order-of-work lists in
 [model_interface.md](model_interface.md) §9, [supervisor_scope.md](supervisor_scope.md) §6 and
@@ -8,6 +8,44 @@ and nowhere else, when work lands.
 
 **Rule.** A feature counts as built when it runs **through the supervisor** on at least one engine and
 passes its check. A prototype under `study/` is not built.
+
+## Release roadmap and current priorities
+
+The system release plan and the W7 hardware build numbers diverged after
+v18. A W7 number identifies a compatible bitstream and ARM server. A
+system milestone requires its own supervisor features and validation.
+Keep the existing hardware IDs so archived bundles and results stay
+reproducible. Record future FPGA changes under W7 separately.
+
+| System milestone | Original objective | Evidence and remaining work |
+|---|---|---|
+| v17 | Supervisor latency and continuous FPGA scheduling | [Continuous scheduling and latency measurements](w7_ddr_flow.md) shipped. |
+| v18 | DDR-backed network capacity and adaptive residency | [Expanded capacity](w7_ddr_wide.md) and [measured residency](../ssafpga/ddr_cache.py) are available. |
+| **v19, next** | Adaptive hybrid MFK–SSA and statistical stopping | **Open.** The [supervisor](../ssafpga/supervise.py) estimates work with MFK. [Hybrid CPU](../study/hybrid.md) repartitions between RSSA and a Langevin solver. Neither advances a coupled MFK–SSA solution. Precision currently sizes the ensemble before production. [Staged checks](python_api.md) can stop exact reference collection only. |
+| **v20, after v19** | Large-scale spatial simulation and checkpointing | **Open.** [Lattice engines](../ssafpga/engines.py) run on CPU, GPU and FPGA. Demonstrate scaling on a larger spatial workload and durable restart across processes. A Session snapshot or a cached model cannot restore an interrupted trajectory. |
+| **W8, in parallel** | Scientific interoperability and user interface | **Partial.** The CLI, Python API, SBML import/export, trajectory CSV, supervisor JSON and [COPASI checks](../compiler/copasi_check.py) exist. Finish portable supervisor results, HDF5, SED-ML/OMEX and a reproducible COPASI round trip. |
+
+### Proposed acceptance checks
+
+1. **v19.** Separate Monte Carlo uncertainty from approximation bias.
+   Start with an exact, batched ensemble and disjoint streams. Specify
+   how repeated looks retain coverage, a maximum cost and an explicit
+   unresolved outcome. Check empirical coverage and stopping cost on
+   known distributions, including rare outcomes. For the coupled solver,
+   test adaptive repartition and fallback against independent exact SSA
+   trajectories across the requested time grid. Report bias, cost and
+   the stopping reason through the supervisor.
+2. **W8 alongside v19.** Give CLI and Python results the same portable
+   representation for times, species, units, moments, uncertainty, seeds
+   and provenance. Verify round trips on the same test models.
+3. **v20.** Use a spatial scaling sweep and restart at a completed
+   simulation barrier. Preserve time, populations, stochastic stream
+   state, pending schedule and accumulated statistics. Compare resumed
+   and uninterrupted trajectories and reject mismatched model versions.
+
+The [W7 v19 repair prefetch](w7_ddr_prefetch.md), [W7 v20 paired search](w7_ddr_pair.md)
+and [W7 v21 four-way search](w7_ddr_quad.md) are hardware work within W7.
+The supplied roadmap lists system objectives through v20.
 
 ## 1. Required model scope
 
@@ -64,10 +102,10 @@ Each phase ends with a check. Effort figures are estimates.
 | **W3b. Rate rules on species** — complete for smooth fixed-volume models on CPU and CUDA | Species driven by a rate rule (an ODE, or a rate that is not constant) integrated beside the stochastic part, on the CPU engines first (the hybrid's continuous machinery), then the GPU; importer stops refusing them. | R5 | W3, W4 | SBML Test Suite cases with species rate rules; closed-form ODE-driven cases against ir_ref. | 1 week, alongside |
 | **W5b. Board tier 1b** — verified on all three revision 3 images for affine sources, count thresholds and count observables, ramps and thresholds verified in XSIM (supervisor_scope §5 tier 1 item 4, tier 2 item 9) | Continuous forcing by thinning (a null channel per lane, bound per window); state events by a threshold comparator per lane that pauses the slot for the ARM (W5's pause/resume); observables evaluated on the ARM at grid records. lane_c and XSIM kept bit-exact. Rebuild the three images. | R4 forcing, R5, R7 observables on the board | W5 | Forcing and state-event cases against hybrid.c's exact mode; bit-exact against lane_c; lane count per image reported. | 1–2 weeks |
 | **W6. Space and approximations off the CPU** — CPU and GPU parts done 2026-12-18; voxel-slot lanes bit-exact on the board 2026-12-19 (4-lane image, 200 MHz), with growth and division, ensembles and the supervisor's route; exit test passed 2026-12-19 (voxel_lane.md §6) | Lattice and transport in the IR (so voxels keep growth, events, rational laws); CPU splitting on the IR; tau-leap and splitting on the GPU (supervisor_scope S4); binomial/Poisson sampler and voxel-slot image on the board (S3). | R6 (IR, GPU, board), R8 off the CPU | W4, W5 | IR lattices match the expanded exact network; GPU and board beat the CPU on the same harness at the same accuracy. | 3–5 weeks |
-| **W7. Larger networks on the board** — [in progress](w7_design_b.md) | Five 200 MHz lanes service exits autonomously. The separate [v20 DDR image](w7_ddr_pair.md) supports 61,440 reactions, five resident subtrees, paired cold searches and repair prefetch. HP0 loads setup commands from PS DDR. The PL SODIMM supplies descriptors, dependency lists and overflow repair records with thermal recalibration. The ARM stages models and reads final populations. | R9, networks > 32 reactions | W5 | egfr_net class at the predicted rate ± 50 %. | in progress |
-| **W8. User interface** | CLI as in model_interface §7; CSV/HDF5 results; SED-ML/OMEX. | usability | W2 | Round trip with COPASI on the test models. | 3–4 days, any time after W2 |
+| **W7. Larger networks on the board** — [in progress](w7_design_b.md) | Five 200 MHz lanes service exits autonomously. The separate [W7 v21 DDR image](w7_ddr_quad.md) supports 61,440 reactions, five resident subtrees, four-way cold searches and repair prefetch. HP0 loads setup commands from PS DDR. The PL SODIMM supplies descriptors, dependency lists and overflow repair records with thermal recalibration. The ARM stages models and reads final populations. | R9, networks > 32 reactions | W5 | egfr_net class at the predicted rate ± 50 %. | in progress |
+| **W8. Scientific interoperability and user interface** | CLI as in model_interface §7; CSV/HDF5 results; SED-ML/OMEX. | usability | W2 | Round trip with COPASI on the test models. | 3–4 days, any time after W2 |
 
-Order: W1 → W2 → W3 together (about two weeks), then W4 and W5 in parallel (W5 is the long pole),
+Original phase order: W1 → W2 → W3 together (about two weeks), then W4 and W5 in parallel (W5 is the long pole),
 W8 alongside. Then W6 (with space in the IR) → W5b → W7, W3b alongside (decided 2026-12-18).
 
 Every ✘ in §2 has a phase: R4 forcing, R5 and observables on the board → W5b; species rate rules → W3b;
@@ -91,14 +129,20 @@ through the supervisor).
 
 ## 5. Log
 
+- 2026-12-22. [W7 hardware v21](w7_ddr_quad.md) passed the ZC706
+  regression over 10G. The four-way search computed partial sums in
+  the pipeline. For 1,024 decay trajectories the warm file-to-JSON
+  time fell from 4.653 to 3.960 s and CH1 energy fell from 3.936 to
+  3.357 µJ/event. BCR changed little. Return to system v19 with W8
+  alongside, as listed in the roadmap above.
+
 - 2026-12-22. [v20 paired selection and CH1 metering](w7_ddr_pair.md)
   passed the maximum-capacity and 10G stress checks. On full-width decay,
   sustained throughput rose from 3.198 to 4.396 million accepted events/s.
   A warm 1,024-trajectory file-to-JSON job took 4.681 s and 3.914 µJ/event,
   down from 6.225 s and 5.124 µJ/event. Resident BCR stayed near 44 M/s.
-  Cold selection still costs 35.20 ms of 57.28 ms. Next, evaluate a
-  narrower search using additional partial sums against the remaining
-  38.5 RAM tiles. Measure whether the extra repair writes offset the gain.
+  Cold selection still costs 35.20 ms of 57.28 ms. The proposed follow-up was a narrower
+  search using partial sums within the 38.5 remaining RAM tiles.
 
 - 2026-12-22. [v19 concurrent repair reads](w7_ddr_prefetch.md) passed
   maximum capacity, all 16 stream counts and 90 stress runs over 10G.

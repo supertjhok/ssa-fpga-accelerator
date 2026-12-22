@@ -21,6 +21,7 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--quad", images.W7_DDR_QUAD, "four-way cold search"),
         ("--pair", images.W7_DDR_PAIR, "paired cold search"),
         ("--prefetch", images.W7_DDR_PREFETCH, "concurrent repair prefetch"),
         ("--wide", images.W7_DDR_WIDE, "extended DDR and concurrent cold search"),

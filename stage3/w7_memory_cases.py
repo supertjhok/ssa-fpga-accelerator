@@ -44,15 +44,13 @@ def generate(folder):
             print("end reactions", file=stream)
 
 
-def verify(folder, flow=False, sweep=False, wide=False, prefetch=False, pair=False):
+def verify(folder, variant, sweep=False):
     """Check changes in residency and stream state without re-uploading."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from ssafpga import Model, ddr, images, net
     from stage3.run_w7_ddr import validate
     from study.run_netstat import resolve
 
-    variant = (images.W7_DDR_PAIR if pair else images.W7_DDR_PREFETCH if prefetch else images.W7_DDR_WIDE if wide
-               else images.W7_DDR_FLOW if flow else images.W7_DDR_PIPE)
     link = net.Link()
     try:
         ddr.require_idle(link, variant)
@@ -90,7 +88,7 @@ def verify(folder, flow=False, sweep=False, wide=False, prefetch=False, pair=Fal
                         external = path.stem in ("mixed", "decay60", "stride60")
                         if bool(row["metadata_reads"]) != external:
                             raise RuntimeError(f"unexpected external repair traffic for {path.stem}")
-                        if (prefetch or pair) and external and (row["peak_metadata_reads"] < 2 or not row["mixed_reads"]):
+                        if variant in images.PREFETCH_IMAGES and external and (row["peak_metadata_reads"] < 2 or not row["mixed_reads"]):
                             raise RuntimeError(f"no concurrent repair reads for {path.stem}")
                     case["runs"].append(dict(seed=seed, **row))
                 print("PASS", path.stem, seed, "five consecutive launches", flush=True)
@@ -103,7 +101,7 @@ def verify(folder, flow=False, sweep=False, wide=False, prefetch=False, pair=Fal
         link.close()
 
 
-async def verify_session(flow, wide=False, prefetch=False, pair=False):
+async def verify_session(variant):
     """Exercise two groups per call and force a stale-model retry between calls."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import numpy as np
@@ -111,8 +109,6 @@ async def verify_session(flow, wide=False, prefetch=False, pair=False):
     from stage3.bench_w7_ddr import moments
     from study.run_netstat import resolve
 
-    variant = (images.W7_DDR_PAIR if pair else images.W7_DDR_PREFETCH if prefetch else images.W7_DDR_WIDE if wide
-               else images.W7_DDR_FLOW if flow else images.W7_DDR_PIPE)
     link = net.Link()
     old = w7.DDR_IMAGES, supervise.LOG, os.environ.get("SSA_MODEL_CACHE")
     try:
@@ -165,10 +161,10 @@ async def verify_session(flow, wide=False, prefetch=False, pair=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     release = parser.add_mutually_exclusive_group()
-    release.add_argument("--pair", action="store_true", help="v20 paired cold search")
-    release.add_argument("--prefetch", action="store_true", help="v19 concurrent repair prefetch")
-    release.add_argument("--wide", action="store_true", help="target v18")
-    release.add_argument("--flow", action="store_true", help="target v17 instead of v16")
+    for name, description in (("flow", "v17 continuous issue"), ("wide", "v18 large models"),
+                              ("prefetch", "v19 concurrent repair prefetch"), ("pair", "v20 paired cold search"),
+                              ("quad", "v21 four-way cold search")):
+        release.add_argument("--"+name, action="store_const", dest="release", const=name, help=description)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sweep", action="store_true", help="verify BCR at each slot count instead of pin stress")
     mode.add_argument("--session", action="store_true", help="verify async session and stale model recovery")
@@ -180,8 +176,11 @@ if __name__ == "__main__":
     folder = Path(__file__).resolve().parent/"build"/"w7_memory_cases"
     generate(folder)
     if args.verify:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from ssafpga import images
+        variant = getattr(images, "W7_DDR_" + (args.release or "pipe").upper())
         if args.session:
-            report = asyncio.run(verify_session(args.flow, args.wide, args.prefetch, args.pair))
+            report = asyncio.run(verify_session(variant))
         else:
-            report = verify(folder, args.flow, args.sweep, args.wide, args.prefetch, args.pair)
+            report = verify(folder, variant, args.sweep)
         args.verify.write_text(json.dumps(report, indent=2, allow_nan=False)+"\n")
