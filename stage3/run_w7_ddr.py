@@ -21,6 +21,7 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--compact", images.W7_DDR_COMPACT, "compact records and 16-group selection"),
         ("--window", images.W7_DDR_WINDOW, "32-token repair prefetch and seven shared reads"),
         ("--ii2", images.W7_DDR_II2, "two-clock repair and memory stall counters"),
         ("--burst", images.W7_DDR_BURST, "eight-way cold search and pipelined repair"),

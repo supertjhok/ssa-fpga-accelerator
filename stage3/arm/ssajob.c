@@ -65,7 +65,9 @@
 #define OUT_ADDR    0x08000000u
 #define JOB_MAGIC   0x4A4F4231u          /* "JOB1" */
 #define BOOT_MAGIC  0x55A0B007u
-#if defined(SSA_W7_WINDOW)
+#if defined(SSA_W7_COMPACT)
+#define VERSION     25u
+#elif defined(SSA_W7_WINDOW)
 #define VERSION     24u
 #elif defined(SSA_W7_II2)
 #define VERSION     23u

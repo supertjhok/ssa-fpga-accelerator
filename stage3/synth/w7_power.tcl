@@ -1,7 +1,7 @@
 # Apply only the solver's measured RTL activity to a matching routed image.
 # Use after sim_w7_ddr.py --activity completes successfully.
 set version [lindex $argv 0]
-if {$version ni {ii2 window}} {error "Expected ii2 or window"}
+if {$version ni {ii2 window compact}} {error "Expected ii2, window or compact"}
 set root [file normalize [file join [file dirname [info script]] ../..]]
 set sim [file join $root stage2 build w7_ddr_${version}_activity_sim]
 set image [file join $root stage3 build img_w7_ddr_${version}_net]

@@ -142,6 +142,14 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [61,440-reaction decay](study/results/w7_quad_21_decay60.json) | Four-way cold selection, W7 v21 | **5.337 M/s** |
 | [61,440-reaction decay](study/results/w7_burst_22_decay60.json) | Eight-way cold selection and pipelined repair, W7 v22 | **6.440 M/s** |
 
+[W7 v25](docs/w7_ddr_compact.md) adds programmable compact repair records
+and a 16-way group search. On the ZC706, 61,440-reaction strided repair
+reached **2.047 M events/s** (+27% over v24). Gross PL core and BRAM
+energy fell 8% and board energy fell 19% per event. BCR and coupled
+EGFR used more energy. The supervisor still prefers v24 after an
+[intermittent FPGA fault](docs/w7_ddr_compact.md#verification-and-open-issue)
+on v25. Both images are available separately.
+
 [W7 v24](docs/w7_ddr_window.md) expands programmable repair prefetch to
 32 tokens sharing seven reads. At 61,440 reactions, staged throughput
 rose **10.3%** on long repairs and **8.5%** on strided repairs versus

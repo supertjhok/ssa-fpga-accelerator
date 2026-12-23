@@ -42,6 +42,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit WINDOW=0;
 `endif
+`ifdef DDR_COMPACT
+    localparam bit COMPACT=1;
+`else
+    localparam bit COMPACT=0;
+`endif
 `ifdef DDR_II2
     localparam bit II2=1;
 `else
@@ -78,14 +83,14 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
     logic [127:0] payload_meta;
     logic [31:0] status, masks, field;
 `ifdef DDR_ACTIVITY
-    logic [63:0] commands [655360];
+    logic [63:0] commands [720896];
 `else
     logic [63:0] commands [4096];
 `endif
@@ -209,10 +214,31 @@ module tb_lane_b_ddr;
                     (scan<pos || scan-pos!=queued)) $fatal(1,"invalid CSR lookahead");
             if (dut.automatic_service.repair.issue) begin
                 index = long_edges[pos[8:4]][pos[3:0]*16 +: 16];
-                if (index>=24576 && dut.automatic_service.repair.spill_data !==
+                if (index>=24576 && (!COMPACT || !dut.automatic_service.repair.use_inline) && dut.automatic_service.repair.spill_data !==
                         memory[33792+(index>>1)][128*index[0] +: 107])
                     $fatal(1,"wrong repair metadata for reaction %d",index);
             end
+        end
+        if (COMPACT) begin : inline_check
+            bit [7:0] valid;
+            logic [106:0] expected_meta [8];
+            int inline_count;
+            always @(posedge clk) begin
+                valid <= {valid[6:0], !rst && !dut.init && !flip &&
+                          dut.automatic_service.repair.issue && dut.automatic_service.repair.use_inline};
+                if (dut.automatic_service.repair.issue && !flip) begin
+                    automatic logic [15:0] i = dut.automatic_service.repair.issue_id;
+                    expected_meta[0] <= memory[33792+(i>>1)][128*i[0] +: 107];
+                end
+                for (int k=1;k<8;k++) expected_meta[k] <= expected_meta[k-1];
+                if (valid[7]) begin
+                    inline_count++;
+                    if (dut.automatic_service.repair.record[106:0] !== expected_meta[7])
+                        $fatal(1,"compact metadata mismatch: %h expected %h",
+                            dut.automatic_service.repair.record[106:0],expected_meta[7]);
+                end
+            end
+            final if (inline_count==0) $fatal(1,"no compact record");
         end
         final begin
             $display("Peak repair tokens %0d",peak_tokens);
@@ -298,7 +324,7 @@ module tb_lane_b_ddr;
         logic [255:0] raw;
         logic [63:0] total;
         f=$fopen("activity.txt","r");
-        if ($fscanf(f,"%d %h",ncommands,total)!=2 || ncommands<16 || ncommands>655360)
+        if ($fscanf(f,"%d %h",ncommands,total)!=2 || ncommands<16 || ncommands>720896)
             $fatal(1,"missing setup");
         for (int i=0;i<ncommands;i++)
             if ($fscanf(f,"%h",commands[i])!=1) $fatal(1,"bad HP0 stream");
@@ -453,7 +479,7 @@ module tb_lane_b_ddr;
         if (PIPE && (BURST ? (high_water<4 || high_water>7) : (high_water!=4))) $fatal(1,"outstanding %d",high_water);
         if (PREFETCH && (!mixed_seen || !full_meta))
             $fatal(1,"missing prefetch coverage mixed=%b full=%b",mixed_seen,full_meta);
-        if (MIG && rejected!=(PREFETCH ? 4 : WIDE ? 3 : 2)) $fatal(1,"incomplete corruption checks");
+        if (MIG && rejected!=(COMPACT ? 3 : PREFETCH ? 4 : WIDE ? 3 : 2)) $fatal(1,"incomplete corruption checks");
         if (AUTO && !HP && !refreshes) $fatal(1,"no cold refreshes");
         if (!cold) $fatal(1,"no cold cases");
         $display("PASS DDR proposal transactions %d cold replays %d refreshes %d rejected %d peak %d",line_no,cold,refreshes,rejected,high_water);

@@ -1,0 +1,53 @@
+{
+  "image": "img_w7_ddr_compact_net",
+  "transport": "10G UDP",
+  "model": "BCR",
+  "T": 0.1,
+  "n": 32,
+  "trials": [
+    {
+      "seed": 73,
+      "events": 8858236.0,
+      "upload_s": 0.0,
+      "end_to_end_s": 2.1341380000085337,
+      "max_error": {
+        "mean": 1.1641532182693481e-10,
+        "var": 4.827597877010703e-09
+      },
+      "other_model_staged": false
+    },
+    {
+      "seed": 79,
+      "events": 8849251.0,
+      "upload_s": 0.0,
+      "end_to_end_s": 0.23074469999119174,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 7.894414011389017e-10
+      },
+      "other_model_staged": false
+    },
+    {
+      "seed": 89,
+      "events": 8855215.0,
+      "upload_s": 0.05701330000010785,
+      "end_to_end_s": 0.3252253999962704,
+      "max_error": {
+        "mean": 5.820766091346741e-11,
+        "var": 5.302354111336172e-10
+      },
+      "other_model_staged": true
+    },
+    {
+      "seed": 73,
+      "events": 8858236.0,
+      "upload_s": 0.0,
+      "end_to_end_s": 0.2256952000025194,
+      "max_error": {
+        "mean": 1.1641532182693481e-10,
+        "var": 4.827597877010703e-09
+      },
+      "other_model_staged": false
+    }
+  ]
+}

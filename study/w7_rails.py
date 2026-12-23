@@ -14,7 +14,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT/"stage3")]
 from ssafpga import ddr, net
-from study.w7_pair import audit_window, energy_cases, release, staged
+from study.w7_pair import SERIES, audit_window, energy_cases, release, staged
 import pwr
 
 
@@ -32,7 +32,7 @@ def summarize(row, samples, modes, hz):
     return w
 
 
-def measure(version, port):
+def measure(version, port, series):
     from net_power import PowerLog, RB
     if not RB.ELF1.is_file():
         raise FileNotFoundError(RB.ELF1)
@@ -45,7 +45,7 @@ def measure(version, port):
         ddr.require_idle(link, variant)
         log.start()
         try:
-            data = staged(link, variant, port, "window", mark=mark)
+            data = staged(link, variant, port, series, mark=mark)
         finally:
             records, modes, ctl = log.stop()
         ddr.require_idle(link, variant)
@@ -65,14 +65,14 @@ def measure(version, port):
     return dict(image=variant, transport="10G UDP", control=ctl, staged=data)
 
 
-def compare(folder):
-    for v in (23, 24):
-        report = json.loads((folder/f"w7_window_{v}_rails.json").read_text())
+def compare(folder, series="window"):
+    for v in SERIES[series]:
+        report = json.loads((folder/f"w7_{series}_{v}_rails.json").read_text())
         if report["image"] != release(v) or report["transport"] != "10G UDP":
             raise ValueError("unexpected image or link")
         ctl = report["control"]
         data = report["staged"]
-        main = json.loads((folder/f"w7_window_{v}_energy.json").read_text())["staged"]
+        main = json.loads((folder/f"w7_{series}_{v}_energy.json").read_text())["staged"]
         for case in data.values():
             for r in case.get("trials", [case]):
                 if summarize(r, r["raw"], ctl["scan_mode"], ctl["timer_hz"]) != r["rails"]:
@@ -82,7 +82,7 @@ def compare(folder):
         idle = [watts(data[k]) for k in ("idle", "idle_after")]
         print(v, "W VCCINT / five rails / DC idle before and after", *idle)
         base = [mean(pair) for pair in zip(*idle)]
-        for name in energy_cases("window"):
+        for name in energy_cases(series):
             case = data[name]
             rows = case["trials"]
             if (len(rows) != 3 or any(case[k] != main[name][k] for k in ("ticket","jobs","pins","T","seed")) or
@@ -98,13 +98,16 @@ def compare(folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", nargs="?", type=Path, default=ROOT/"study/results")
-    parser.add_argument("--measure", type=int, choices=(23,24))
+    parser.add_argument("--series", choices=("window", "compact"), default="window")
+    parser.add_argument("--measure", type=int, choices=(23,24,25))
     parser.add_argument("--board-meter", default="auto")
     args = parser.parse_args()
     if args.measure:
+        if args.measure not in SERIES[args.series]:
+            parser.error("wrong version for series")
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["SSA_MODEL_CACHE"] = tmp
-            result = measure(args.measure, args.board_meter)
-        (args.folder/f"w7_window_{args.measure}_rails.json").write_text(json.dumps(result, allow_nan=False)+"\n")
+            result = measure(args.measure, args.board_meter, args.series)
+        (args.folder/f"w7_{args.series}_{args.measure}_rails.json").write_text(json.dumps(result, allow_nan=False)+"\n")
     else:
-        compare(args.folder)
+        compare(args.folder, args.series)

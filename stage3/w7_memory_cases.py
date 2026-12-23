@@ -29,6 +29,10 @@ def generate(folder):
         # halves of each external pair and cannot reuse adjacent reads.
         ("stride60", ["1 A 4000", "2 B 4500", "3 C 4500"],
          (f"1,{2+j%2} 0 1e-7" for j in range(61440))),
+        # Interleave inline A+B, A+C, A+A and DDR escapes A+C+C.
+        ("escape60", ["1 A 4000", "2 B 4500", "3 C 4500"],
+         (("1,2 0 1e-7", "1,3 0 1e-7", "1,1 0 2e-7", "1,3,3 0 5e-11")[j%4]
+          for j in range(61440))),
         # Odd length leaves half a line unused. Alternate reactants and rates
         # so a stale or swapped half-record changes the computed repair.
         ("mixed", ["1 A 4000", "2 B 5000", "3 C 6000"],
@@ -75,6 +79,8 @@ def verify(folder, variant, sweep=False):
         if variant in images.WIDE_IMAGES:
             cases.extend([(folder/"mixed.net", .05), (folder/"decay60.net", .02)])
             cases.append((folder/"stride60.net", .04))
+        if variant == images.W7_DDR_COMPACT:
+            cases.append((folder/"escape60.net", .04))
         for path, horizon in cases:
             p = ddr.compile_model(Model.load(path), horizon, variant=variant)
             case = dict(model=path.stem, T=horizon, slots=16, ticket=p.ticket,
@@ -85,7 +91,8 @@ def verify(folder, variant, sweep=False):
                     row, counts = ddr.run(link, p, seed, 16, pins)
                     validate(row, counts, reference, p.sizes)
                     if variant in images.WIDE_IMAGES:
-                        external = path.stem in ("mixed", "decay60", "stride60")
+                        external = (path.stem == "escape60" if variant == images.W7_DDR_COMPACT
+                                    else path.stem in ("mixed", "decay60", "stride60"))
                         if bool(row["metadata_reads"]) != external:
                             raise RuntimeError(f"unexpected external repair traffic for {path.stem}")
                         if variant in images.PREFETCH_IMAGES and external and (row["peak_metadata_reads"] < 2 or not row["mixed_reads"]):
@@ -97,10 +104,50 @@ def verify(folder, variant, sweep=False):
             if variant in images.II2_IMAGES and path.stem == "repair":
                 if any(not r["repair_cycles"]["two_clock_issues"] for r in case["runs"]):
                     raise RuntimeError("local rows did not issue at interval two")
-            if variant in images.BURST_IMAGES and path.stem == "stride60":
+            if variant in images.BURST_IMAGES and variant != images.W7_DDR_COMPACT and path.stem == "stride60":
                 if max(r["peak_metadata_reads"] for r in case["runs"]) != 7:
                     raise RuntimeError("strided dependency rows did not exercise all seven read credits")
             report["cases"].append(case)
+        ddr.require_idle(link, variant)
+        return report
+    finally:
+        link.close()
+
+
+def verify_soak(folder, variant, output):
+    """Repeat the full 1,024-trajectory decay workload and retain any first fault."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from ssafpga import Model, ddr, net
+    from stage3.run_w7_ddr import validate
+
+    program = ddr.compile_model(Model.load(folder/"decay60.net"), .02, variant=variant)
+    pins = program.pins[:5]
+    link = net.Link()
+    report = dict(image=variant, model="decay60", transport="10G UDP", T=.02, slots=16,
+                  ticket=program.ticket, pins=pins, runs=[])
+    try:
+        ddr.require_idle(link, variant)
+        ddr.upload(link, program)
+        refs = {}
+        for repeat in range(8):
+            for seed in (73, 79, 89):
+                for first in range(0, 1024, 16):
+                    if not repeat:
+                        refs[seed, first] = program.lane.run(16, seed, first=first, deferred=True)
+                    trial = dict(repeat=repeat, seed=seed, first=first)
+                    report["runs"].append(trial)
+                    try:
+                        row, final = ddr.run(link, program, seed, 16, pins, first=first)
+                        validate(row, final, refs[seed, first], program.sizes)
+                    except Exception as exc:
+                        trial["error"] = str(exc)
+                        output.write_text(json.dumps(report, allow_nan=False)+"\n")
+                        trial["temperature"] = ddr.temperature(link, variant=variant)
+                        output.write_text(json.dumps(report, allow_nan=False)+"\n")
+                        raise
+                    trial.update({k: row[k] for k in ("checked", "events", "candidates", "updates",
+                                                       "thermal_before", "thermal_after", "recalibrated")})
+                print("PASS", repeat, seed, "1024 trajectories", flush=True)
         ddr.require_idle(link, variant)
         return report
     finally:
@@ -170,23 +217,29 @@ if __name__ == "__main__":
     for name, description in (("flow", "v17 continuous issue"), ("wide", "v18 large models"),
                               ("prefetch", "v19 concurrent repair prefetch"), ("pair", "v20 paired cold search"),
                               ("quad", "v21 four-way cold search"), ("burst", "v22 pipelined repair"),
-                              ("ii2", "v23 two-clock repair"), ("window", "v24 32-token repair")):
+                              ("ii2", "v23 two-clock repair"), ("window", "v24 32-token repair"),
+                              ("compact", "v25 compact records and group selector")):
         release.add_argument("--"+name, action="store_const", dest="release", const=name, help=description)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sweep", action="store_true", help="verify BCR at each slot count instead of pin stress")
+    mode.add_argument("--soak", action="store_true", help="repeat three 1024-trajectory decay cases eight times")
     mode.add_argument("--session", action="store_true", help="verify async session and stale model recovery")
     parser.add_argument("--verify", type=Path, metavar="JSON",
                         help="also stress the resident board over 10G and save validated runs")
     args = parser.parse_args()
-    if (args.sweep or args.session) and not args.verify:
-        parser.error("--sweep and --session require --verify JSON")
+    if (args.sweep or args.session or args.soak) and not args.verify:
+        parser.error("--sweep, --soak and --session require --verify JSON")
+    if args.soak and args.release not in ("window", "compact"):
+        parser.error("--soak requires --window or --compact")
     folder = Path(__file__).resolve().parent/"build"/"w7_memory_cases"
     generate(folder)
     if args.verify:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from ssafpga import images
         variant = getattr(images, "W7_DDR_" + (args.release or "pipe").upper())
-        if args.session:
+        if args.soak:
+            report = verify_soak(folder, variant, args.verify)
+        elif args.session:
             report = asyncio.run(verify_session(variant))
         else:
             report = verify(folder, variant, args.sweep)

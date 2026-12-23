@@ -135,7 +135,13 @@ static void interval(u32 i,u32 mn,u32 mx) {
 // Every command is one little-endian AXI beat. At maximum size this
 // covers 4*M edges, 7*M repair words, 10*4096 per pin, 23*N population
 // and CSR words, plus group, stream and root setup. Keep below PROG_ADDR.
+#ifdef SSA_W7_COMPACT
+// Every cold record now needs seven words. Allow also 5*4096 cached
+// entries, per-species state and all page, group and polynomial words.
+enum { COMMANDS=720896 };
+#else
 enum { COMMANDS=655360 };
+#endif
 static u64 commands[COMMANDS] __attribute__((aligned(128)));
 static u32 used;
 static inline void emit(u32 reg,u32 value) {

@@ -43,7 +43,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_WINDOW)
+#if defined(SSA_W7_COMPACT)
+    REG[0]=0x55c50101u;
+#elif defined(SSA_W7_WINDOW)
     REG[0]=0x55c40101u;
 #elif defined(SSA_W7_II2)
     REG[0]=0x55c30101u;

@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0) (
     output wire dram_req,dram_wr,
     output wire hold_reads,
     output wire [15:0] dram_line,
@@ -404,7 +404,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign table_word = op_data;
             assign table_data = data;
         end
-        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW)) repair (
+        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT)) repair (
             .profile(repair_profile),.peak_meta,.mixed_reads,.meta_stalls,
             .edge_req,.edge_line,.meta_req,.meta_line,.edge_valid(dram_ack && (!WIDE || state==SERVICE)),.edge_data(dram_result),.clk,.rst,.init,.load(table_we),.begin_rowset,.abort_job(fault),
             .bus_addr(table_addr),.bus_wdata(table_word),.hp_lookup,.data(table_data),.dirty,.done(done[15:0]),.cursor,.slots,
@@ -470,7 +470,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign more_reads = 0;
             assign {hp_slot,parity,hp_record[191:128]} = {search_slot,rx[0],selected_mass};
         end
-        lane_b_ddr_cold #(.PIPE(PIPE),.WIDE(WIDE),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2)) cold (.can_start,.reserve,.result_slot,.clk,.rst,.init,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
+        lane_b_ddr_cold #(.PIPE(PIPE),.WIDE(WIDE),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.COMPACT(COMPACT)) cold (.can_start,.reserve,.result_slot,.clk,.rst,.init,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
             .patch(auto_patch),.leaf,.delta,.missed(todo),.slot(search_slot),.entry(requests[search_slot]),
             .launch,.request,.rx,.lookup(hp_lookup),.mass(peek_mass),.mass_odd(peek_odd),.mass_high(peek_high),.mass_upper(peek_upper),.selected(selected_mass),
             .fault(cold_fault),.hist_addr(bus_addr[6:0]),.histogram);

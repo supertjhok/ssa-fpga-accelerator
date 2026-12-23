@@ -96,8 +96,12 @@ static void load_repair_tables(void) {
                 u32 rec[4]={(u32)f,(u32)(f>>32)|(r[0]<<24),(r[0]>>8)|(key<<24),key>>8};
 #ifdef SSA_W7_WIDE
                 if (j>=LOCAL_META) memcpy(spill[j-LOCAL_META],rec,sizeof rec);
+#ifndef SSA_W7_COMPACT
                 else
 #endif
+#endif
+                // v25 fills the on-chip compact table and escape bitmap
+                // on every immutable record load, including rate edits.
                     for (u32 w=0;w<4;w++) emit(16+w,rec[w]);
             }
             emit(20,masses[j]);
@@ -194,7 +198,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_WINDOW)
+#if defined(SSA_W7_COMPACT)
+    if (REG[0]!=0x55c50101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_WINDOW)
     if (REG[0]!=0x55c40101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_II2)
     if (REG[0]!=0x55c30101u || (REG[1]&1)) fail(39,0);

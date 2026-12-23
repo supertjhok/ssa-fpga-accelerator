@@ -138,6 +138,12 @@ through the supervisor).
 
 ## 5. Log
 
+- 2026-12-22. [W7 hardware v25](w7_ddr_compact.md) tested compact
+  repair records and 16-way group selection together over 10G.
+  Strided throughput rose 27% and the 1,024-trajectory diffuse decay
+  file-to-JSON median fell 4%. Keep v24 preferred until a first-fault
+  diagnostic resolves the intermittent PL error. Reduce idle power
+  and test costs on shorter blocks before promoting the wider selector.
 - 2026-12-22. [W7 hardware v24](w7_ddr_window.md) passed on the ZC706
   at 200 MHz. A 32-token window and four CSR buffers shared seven
   reads. Staged throughput rose 10.3% for long paired repairs and 8.5%

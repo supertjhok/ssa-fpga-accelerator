@@ -199,7 +199,7 @@ endmodule
 // After drain, walk up to 64 group sums then up to 64 exact masses via
 // the repair RAM's idle read port. Signed deltas are applied modulo 2^64
 // under the repair engine's checked global sum. No stale DDR tree copies.
-module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, II2=0) (
+module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, II2=0, COMPACT=0) (
     output wire can_start,reserve,
     output wire [3:0] result_slot,
     input wire clk,rst,init,load,
@@ -250,7 +250,7 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, 
     wire [12:0] read_g = patch ? leaf[18:6] : {page,group_idx};
     wire [12:0] commit_group = II2 ? dest_q : dest;
     wire [12:0] write_g = fill ? value[12:0] : commit_group;
-    for (genvar p=0;p<WORDS;p++) begin : totals
+    if (!COMPACT) for (genvar p=0;p<WORDS;p++) begin : totals
         (* ram_style="block" *) logic [63:0] sums [8192/WORDS];
         logic [63:0] a,q,forwarded;
         logic bypass,early_bypass;
@@ -299,27 +299,33 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, 
         assign result_slot = owner;
         assign fault = gerror || lerror;
         if (BURST) begin : eight
-            logic [4:0] gvalid;
+            localparam integer GW = COMPACT ? 16 : 8;
+            localparam integer GL = COMPACT ? 6 : 5;
+            logic [GL-1:0] gvalid;
             logic [6:0] lvalid;
-            wire [7:0] gh,lh;
-            wire [63:0] gd [8],ld [8],weight [8],m [8];
+            wire [GW-1:0] gh;
+            wire [7:0] lh;
+            wire [63:0] gd [GW],ld [8],weight [8],m [8];
             wire [511:0] line = {mass_upper,mass_high,mass_odd,mass};
             for (genvar k=0;k<8;k++) begin : mask
                 assign m[k] = !lvalid[4] && start[2:0]>k ? 64'd0 : line[k*64 +: 64];
             end
-            lane_b_ddr_prefix8 groups (.clk,.mass(totals_q),.residual(gr),.hit(gh),.diff(gd),.weight());
+            if (COMPACT) begin : packed_groups
+                lane_b_compact_groups sums (.clk,.rst,.init,.map,.fill,.patch,.value,.data,.delta,
+                    .read_g,.residual(gr),.hit(gh),.diff(gd));
+            end else lane_b_ddr_prefix8 groups (.clk,.mass(totals_q),.residual(gr),.hit(gh),.diff(gd),.weight());
             lane_b_ddr_prefix8 leaves (.clk,.mass(m),.residual(lr),.hit(lh),.diff(ld),.weight);
             function automatic [2:0] earliest(input logic [7:0] hits);
                 earliest=7;
                 for (int k=6;k>=0;k--) if (hits[k]) earliest=k[2:0];
             endfunction
-            logic [2:0] group_lane;
-            logic [63:0] rem [8];
+            logic [$clog2(GW)-1:0] group_lane;
+            logic [63:0] rem [GW];
             wire [15:0] base = row+{group_lane,6'b0};
             wire [12:0] word_index = start[15:3]+li;
             wire [2:0] winner = earliest(lh);
             always_ff @(posedge clk) begin
-                gvalid <= {gvalid[3:0],phase==GROUPS};
+                gvalid <= {gvalid[GL-2:0],phase==GROUPS};
                 if (rst || init) begin
                     phase <= IDLE;
                     gvalid <= 0;
@@ -342,17 +348,19 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, 
                         phase <= GROUPS;
                     end
                     GROUPS: begin
-                        group_idx <= group_idx+8;
-                        if (gvalid[4]) begin
+                        group_idx <= group_idx+GW;
+                        if (gvalid[GL-1]) begin
                             rem[0] <= gr;
-                            for (int i=1;i<8;i++) rem[i] <= gd[i-1];
+                            for (int i=1;i<GW;i++) rem[i] <= gd[i-1];
                             if (|gh) begin
-                                group_lane <= earliest(gh);
+                                if (COMPACT && !(|gh[7:0]))
+                                    group_lane <= {1'b1,earliest(gh[GW-1 -: 8])};
+                                else group_lane <= earliest(gh[7:0]);
                                 phase <= LEAVES;
-                            end else if (gi==7) gerror <= 1;
+                            end else if (gi==64/GW-1) gerror <= 1;
                             else begin
-                                row <= row+512;
-                                gr <= gd[7];
+                                row <= row+64*GW;
+                                gr <= gd[GW-1];
                                 gi <= gi+1'b1;
                             end
                         end
@@ -659,6 +667,69 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, 
             default: phase <= IDLE;
         endcase
     end
+    end
+endmodule
+// Each row of 16 group totals covers 1,024 reactions. Starting a
+// page at floor(first/1024)+page leaves room for its partial last row.
+// At 61,440 reactions and 128 pages every live row fits in 188 words.
+// Each bank accepts one forwarded patch every two clocks.
+module lane_b_compact_groups (
+    input wire clk, rst, init, map, fill, patch,
+    input wire [31:0] value,
+    input wire [63:0] data, delta, residual,
+    input wire [12:0] read_g,
+    output wire [15:0] hit,
+    output wire [63:0] diff [16]
+);
+    logic [7:0] bases [128];
+    wire [12:0] address = fill ? value[12:0] : read_g;
+    logic [7:0] row, row1, row2;
+    logic [3:0] column;
+    logic [63:0] value_q, change;
+    logic patch_q, fill_q;
+    always_ff @(posedge clk) begin
+        if (map) bases[value[22:16]] <= {1'b0,value[22:16]} + value[15:10];
+        row <= bases[address[12:6]] + address[5:4];
+        row1 <= row;
+        row2 <= row1;
+        column <= address[3:0];
+        patch_q <= !rst && !init && patch;
+        fill_q <= !rst && !init && fill;
+        value_q <= fill ? data : delta;
+        change <= value_q;
+    end
+    wire [63:0] sums [16];
+    for (genvar p=0;p<16;p++) begin : banks
+        (* ram_style="distributed" *) logic [63:0] ram [256];
+        logic [63:0] a, revised, forwarded;
+        logic bypass, update, commit;
+        always_ff @(posedge clk) begin
+            a <= ram[row];
+            bypass <= commit && row==row2;
+            forwarded <= revised;
+            update <= !rst && !init && patch_q && column==p;
+            commit <= !rst && !init && update;
+            if (update) revised <= (bypass ? forwarded : a)+change;
+            if (fill_q && column==p) ram[row] <= value_q;
+            else if (commit) ram[row2] <= revised;
+        end
+        assign sums[p] = a;
+    end
+    // Pipelined inclusive scan. Invalid trailing groups never affect
+    // an earlier prefix, even when the next page has already been filled.
+    logic [63:0] acc [4][16];
+    for (genvar k=0;k<16;k++) begin : scan
+        always_ff @(posedge clk) begin
+            if (k==0) acc[0][k] <= sums[k];
+            else acc[0][k] <= sums[k]+sums[k-1];
+        end
+        for (genvar j=1;j<4;j++) begin : level
+            always_ff @(posedge clk) begin
+                if (k<(1<<j)) acc[j][k] <= acc[j-1][k];
+                else acc[j][k] <= acc[j-1][k]+acc[j-1][k-(1<<j)];
+            end
+        end
+        assign {hit[k],diff[k]} = {1'b0,residual}-{1'b0,acc[3][k]};
     end
 endmodule
 `default_nettype wire

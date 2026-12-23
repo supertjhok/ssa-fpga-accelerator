@@ -20,7 +20,7 @@ def descriptor(r):
     return data
 
 
-def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, wide=False, long_rows=False, paired_case=None):
+def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, wide=False, long_rows=False, paired_case=None, compact=False):
     def rx(a, b, c):
         return Reaction(a, b, c, c, str(c))
 
@@ -39,6 +39,9 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
         flat[-1] = 61439 if wide else 40959
     if hp:
         leaves[-1] = 4095  # last leaf of the last 64-entry group
+    if compact:
+        # Compact addressing recovers the leaf relative to each page base.
+        flat[7] = flat[6]+leaves[7]
     if paired_case == "odd_start":
         flat[-1] -= 1  # odd page base, last reaction in the 33rd aligned pair
     if paired_case == "even_group":
@@ -115,13 +118,18 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
                     edge += 1
             load(22, i, first | (edge<<18))
         for index in extra:
-            load(24, index, 0, 6)
+            # True third-order escapes are interleaved with local tokens.
+            factors = sum((8192+i) << (14*k) for k,i in enumerate((a,b,c)))
+            load(24, index, factors if compact and index>=32000 else 0, 6)
         for j,r in enumerate(lane.channels):
             factors = sum((i | (dec<<11) | 8192) << (k*14) for k,(i,dec) in enumerate(r.factors))
             key = (j//2)<<12 | leaves[j]
             coeff = r.mantissa | ((r.shift & 255)<<24)
             load(24, flat[j], factors | (coeff<<56) | (key<<88) | (masses[j]<<128), 6)
     if hp:
+        if compact:
+            for page in range(4):
+                op(30, (page << 16) | flat[2*page])
         op(30, (4 << 16) | (flat[-1]-leaves[-1]))
         for g in range(64):
             load(31, 4*64+g, masses[-1] if g==leaves[-1]//64 else 0)
@@ -169,7 +177,7 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
     print(slots, "slots", len(trace), "proposals", len(pauses), "pauses")
 
 
-def activity(build, path, horizon, window):
+def activity(build, path, horizon, window, compact):
     """Use the native firmware to produce the same HP0 commands and MIG layout as hardware."""
     import shutil
     import struct
@@ -178,7 +186,7 @@ def activity(build, path, horizon, window):
     sys.path.insert(0, str(HERE.parent))
     from ssafpga import config, Model, images, ddr
 
-    variant = images.W7_DDR_WINDOW if window else images.W7_DDR_II2
+    variant = images.W7_DDR_COMPACT if compact else images.W7_DDR_WINDOW if window else images.W7_DDR_II2
     program = ddr.compile_model(Model.load(path), horizon, variant=variant)
     cmd = program.command(73, 16, program.pins[:5])
     ref = program.lane.run(16, 73, deferred=True)
@@ -187,6 +195,8 @@ def activity(build, path, horizon, window):
     flags = "PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2".split()
     if window:
         flags.append("WINDOW")
+    if compact:
+        flags.append("COMPACT")
     fw = build/"activity.exe"
     subprocess.run([gcc, "-O2", "-std=c11", "-DW7_ACTIVITY", *("-DSSA_W7_"+s for s in flags),
                     str(HERE.parent/"stage3/arm/test_ddr.c"), "-o", str(fw)], env=env, check=True)
@@ -220,14 +230,18 @@ if __name__ == "__main__":
     parser.add_argument("--quad", action="store_true")
     parser.add_argument("--burst", action="store_true")
     parser.add_argument("--ii2", action="store_true")
+    parser.add_argument("--compact", action="store_true")
     parser.add_argument("--window", action="store_true")
     parser.add_argument("--activity", help="capture a staged run on a .net model to W7 SAIF")
     parser.add_argument("--horizon", type=float, default=.02)
     parser.add_argument("--pair", action="store_true")
     parser.add_argument("--prefetch", action="store_true")
+    parser.add_argument("--no-saif", action="store_true", help="check the firmware replay without logging activity")
     args = parser.parse_args()
+    if args.no_saif and not args.activity:
+        parser.error("--no-saif requires --activity")
     # Each generation retains the preceding generation's features.
-    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2", "window")
+    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2", "window", "compact")
     enabled = [name for name in releases if getattr(args, name)]
     suffix = ""
     if enabled:
@@ -237,32 +251,32 @@ if __name__ == "__main__":
     hp, auto = args.hp, args.auto
     if args.activity:
         if not args.ii2:
-            parser.error("--activity requires --ii2 or --window")
-        suffix += "_activity"
+            parser.error("--activity requires --ii2, --window or --compact")
+        suffix += "_replay" if args.no_saif else "_activity"
     build = HERE / f"build/w7_ddr{suffix}_sim"
     build.mkdir(parents=True, exist_ok=True)
     model = CompiledModel.from_net_file(HERE.parent / "stage0/models/vilar_oscillator.net")
     (build / "lane_model_pkg.sv").write_text(package(model, LaneConfig(count_bits=17), 50., 64, 16, 16))
     with (build / "program.txt").open("w") as f:
         for slots in (16, 5, 1):
-            generate(f, slots, 73, auto, hp, args.pipe, wide=args.wide)
+            generate(f, slots, 73, auto, hp, args.pipe, compact=args.compact, wide=args.wide)
         if args.flow:
             for slots in (16, 13, 3):
-                generate(f, slots, 89, auto, hp, args.pipe, resident=True, wide=args.wide)
+                generate(f, slots, 89, auto, hp, args.pipe, compact=args.compact, resident=True, wide=args.wide)
         if args.pair:
             for case in ("odd_start", "even_group"):
-                generate(f, 5, 89, auto, hp, args.pipe, wide=True, paired_case=case)
+                generate(f, 5, 89, auto, hp, args.pipe, compact=args.compact, wide=True, paired_case=case)
         if args.prefetch:
             # Corrupt a repair line with later reads outstanding. A fresh
             # launch must start with both response queues empty.
             print(f"5 {33792+32000//2+3:x} 0", file=f)
-            generate(f, 5, 79, auto, hp, args.pipe, wide=True, long_rows=True)
+            generate(f, 5, 79, auto, hp, args.pipe, compact=args.compact, wide=True, long_rows=True)
             print("5 0 0", file=f)
-            generate(f, 5, 79, auto, hp, args.pipe, wide=True, long_rows=True)
+            generate(f, 5, 79, auto, hp, args.pipe, compact=args.compact, wide=True, long_rows=True)
         if args.mig:
-            for line in ((30719, 46078, 64511) if args.wide else (20479, 30718) if args.pipe else (16383, 24575)):
+            for line in ((30719, 46078) if args.compact else (30719, 46078, 64511) if args.wide else (20479, 30718) if args.pipe else (16383, 24575)):
                 print(f"5 {line:x} 0", file=f)
-                generate(f, 16, 73, auto, hp, args.pipe, wide=args.wide)
+                generate(f, 16, 73, auto, hp, args.pipe, compact=args.compact, wide=args.wide)
     rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr_repair", "lane_b_ddr_hp", "lane_b_ddr"]
     defines = [item for name in releases if getattr(args, name)
                for item in ("-d", f"DDR_{name.upper()}")]
@@ -272,10 +286,10 @@ if __name__ == "__main__":
     if args.pair:
         sources.append(str(HERE/"tb/tb_lane_b_ddr_pair.sv"))
     if args.activity:
-        activity(build, args.activity, args.horizon, args.window)
+        activity(build, args.activity, args.horizon, args.window, args.compact)
         run([tool("xvlog"), "-sv", *defines, "-d", "DDR_ACTIVITY", *sources], build)
         run([tool("xelab"), "-O3", "-debug", "typical", "tb_lane_b_ddr", "-s", "activity"], build)
-        (build/"trace.tcl").write_text("""run all
+        (build/"trace.tcl").write_text("run all\n"*3 + "quit\n" if args.no_saif else """run all
 open_saif w7.saif
 log_saif [get_objects -r /tb_lane_b_ddr/dut/*]
 run all
@@ -287,6 +301,8 @@ quit
         if "PASS W7 ACTIVITY" not in out or "Fatal:" in out or "ERROR:" in out:
             raise SystemExit(out[-2000:])
         print(*(line for line in out.splitlines() if "W7 ACTIVITY" in line), sep="\n")
+        if args.no_saif:
+            raise SystemExit(0)
         # The RTL dump includes every bit of unpacked RAMs (over 1 GB).
         # Only propagate signals with at most one index into the netlist.
         with (build/"w7.saif").open("rb") as raw, (build/"scalar.saif").open("wb") as out:

@@ -1,0 +1,94 @@
+{
+  "tool": "Vivado 2026.1 routed report_power",
+  "power_units": "W",
+  "impl": "vectorless",
+  "saif": "W7 RTL activity only, clocks constrained, one-dimensional and scalar nets",
+  "results": {
+    "24": {
+      "model": "repair60",
+      "T": 0.02,
+      "slots": 16,
+      "seed": 73,
+      "events": 294427,
+      "ticket": 3529751152,
+      "capture_ps": 8670185000,
+      "scalar_saif_sha256": "4fc87f81bcb1d3517ad271681bf2b09603d52e472aabd7076ac28efd4442b6ce",
+      "bitstream_bundle": {
+        "ssa_zc706.bit": "cab7a976a24cc772cd4948b040d694382a96cded58787f236b37456bda7a1f44",
+        "ssa_zc706_ps7_init.tcl": "bec6c7f4aba2189e34c5c2afc35c05adc64e3ece95166fd045723cb0f45ab706",
+        "image_id.txt": "8268f762ea14029532da49ab26ac4942ef20f9f3a585d1a3e38cee5e69682c61",
+        "ssajob.elf": "7bdccf613646e55135a34d396496c8c1a24a9cc557defb2ce2b738ee98c29fc6",
+        "ssajob.version": "f6bca0e7f46a94bd3349fdb86511cbec4a9091e409b62dd2d6b8c1fdb9a3ce00"
+      },
+      "impl": {
+        "Total On-Chip Power (W)": 8.946,
+        "Dynamic (W)": 8.587,
+        "Device Static (W)": 0.358,
+        "Confidence Level": "Low",
+        "Design Nets Matched": "NA",
+        "Block RAM": 1.983,
+        "PS7": 1.672,
+        "Vccint": 4.412,
+        "Vccbram": 0.145,
+        "g_b.g_ddr.u_b": 3.658,
+        "automatic_service.repair": 1.292
+      },
+      "saif": {
+        "Total On-Chip Power (W)": 7.852,
+        "Dynamic (W)": 7.51,
+        "Device Static (W)": 0.342,
+        "Confidence Level": "Low",
+        "Design Nets Matched": "15%   (25099/165981)",
+        "Block RAM": 1.924,
+        "PS7": 1.672,
+        "Vccint": 3.324,
+        "Vccbram": 0.145,
+        "g_b.g_ddr.u_b": 2.583,
+        "automatic_service.repair": 1.143
+      }
+    },
+    "25": {
+      "model": "repair60",
+      "T": 0.02,
+      "slots": 16,
+      "seed": 73,
+      "events": 294427,
+      "ticket": 3529751152,
+      "capture_ps": 8439545000,
+      "scalar_saif_sha256": "91877963c62e09c87f4460287db19d3e9e1efee264e1736423eff274c1736b3c",
+      "bitstream_bundle": {
+        "ssa_zc706.bit": "6410f534bcd126499ab148bedd1637bb77e8d677c5597b2891266971f83cef37",
+        "ssa_zc706_ps7_init.tcl": "bec6c7f4aba2189e34c5c2afc35c05adc64e3ece95166fd045723cb0f45ab706",
+        "image_id.txt": "8596e82044b8f6706674a74ff9b63ba4c7af0fece7b4366c1ae9f1cd94f7a48f",
+        "ssajob.elf": "963b26e858b2f9cb0e42735440f56187a847b775de869bfaeac802c84046f03c",
+        "ssajob.version": "50e1c70ff6acbb8a6c78e18ccc9428fb7b473a6be9320e52019a66cd32afba95"
+      },
+      "impl": {
+        "Total On-Chip Power (W)": 9.9,
+        "Dynamic (W)": 9.524,
+        "Device Static (W)": 0.376,
+        "Confidence Level": "Low",
+        "Design Nets Matched": "NA",
+        "Block RAM": 1.925,
+        "PS7": 1.672,
+        "Vccint": 5.362,
+        "Vccbram": 0.144,
+        "g_b.g_ddr.u_b": 4.602,
+        "automatic_service.repair": 1.503
+      },
+      "saif": {
+        "Total On-Chip Power (W)": 8.292,
+        "Dynamic (W)": 7.942,
+        "Device Static (W)": 0.35,
+        "Confidence Level": "Low",
+        "Design Nets Matched": "13%   (31807/239401)",
+        "Block RAM": 1.863,
+        "PS7": 1.672,
+        "Vccint": 3.765,
+        "Vccbram": 0.142,
+        "g_b.g_ddr.u_b": 3.023,
+        "automatic_service.repair": 1.31
+      }
+    }
+  }
+}
