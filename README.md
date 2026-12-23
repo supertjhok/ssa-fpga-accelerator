@@ -154,6 +154,13 @@ Jak2 and APC. The new selector detects excess padding in both Jak2 inputs
 and runs a bounded C pilot for APC. It keeps BCR and EGFR on v27.
 Reuse a `Session` to pay the classification cost once per model snapshot.
 
+The [bounded MFK layout pilot](docs/w7_layout.md) limits planning to
+64 accepted steps and 512 derivative evaluations. Across 15 published
+network and horizon combinations on the ZC706 over 10G, summed cold
+execution time fell from 311.14 to 40.71 s with the matching images
+already loaded. Fyn at T=100 fell from 152.01 to 2.61 s. The FPGA still
+simulates the complete network to the requested horizon.
+
 [W7 v27](docs/w7_ddr_ext.md) runs the full 58,276-reaction, 3,744-species
 FcεRI network. On the ZC706 over 10G, ARM batching and lossless readback
 raised median end-to-end throughput from 40.22 to 45.40 M events/s on

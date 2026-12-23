@@ -137,6 +137,8 @@ cached layout. Every other first call missed the host layout cache.
 The layout pilot took 156.45 of 158.73 s for Fyn at T=100 and 68.51
 of 69.82 s for APC. For one-off jobs on these inputs, bounding layout
 work is a larger opportunity than shortening the activity pilot.
+The [follow-up experiment](w7_layout.md) measures a bounded layout
+pilot against a new run of this baseline with matching image and cache states.
 
 ## Verification and scope
 

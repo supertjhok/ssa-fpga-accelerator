@@ -62,11 +62,12 @@ def dispatch(session, seed, before):
                candidates=info["hits"]+info["misses"], device_s=info["run_s"],
                programmed=info["programmed"], upload_s=info["upload_s"], cache=info["cache"],
                recalibrations=info.get("recalibrations", sum(r["recalibrated"] for r in info.get("dram", []))),
-               image_id=f'{info["image_id"]:08X}', bounds=policy)
+               image_id=f'{info["image_id"]:08X}', bounds=policy,
+               pins=info["pins"], warm_tables=info["warm_tables"])
     return row, profile, result.stats, variant
 
 
-def measure(name, directory):
+def measure(name, directory, *, capture_layout=False, seeds=SEEDS):
     model, horizon = model_for(name, directory)
     nw = model.network
     rule = None
@@ -82,16 +83,16 @@ def measure(name, directory):
     start = perf_counter()
     with Session(model, horizon, prefs) as session:
         snapshot = perf_counter()-start
-        cold, first_profile, stats, variant = dispatch(session, SEEDS[0], initial)
+        cold, first_profile, stats, variant = dispatch(session, seeds[0], initial)
         checks.append((cold, stats))
     print("first", name, cold, first_profile, flush=True)
     start = perf_counter()
     with Session(model, horizon, prefs) as session:
         reopen = perf_counter()-start
-        fresh, profile, stats, _ = dispatch(session, SEEDS[0], variant)
+        fresh, profile, stats, _ = dispatch(session, seeds[0], variant)
         checks.append((fresh, stats))
         warm = []
-        for seed in SEEDS:
+        for seed in seeds:
             row, again, stats, _ = dispatch(session, seed, variant)
             if again != profile:
                 raise RuntimeError("classifier changed within session")
@@ -100,7 +101,14 @@ def measure(name, directory):
     # C replay is outside all measured intervals. Match every accepted count,
     # candidate count, species mean and sample variance, including the first run.
     program = ddr.compile_model(model, horizon, variant=variant, bounds=cold["bounds"])
-    for seed in SEEDS:
+    layout = {}
+    if capture_layout:
+        if program.cache_status != "hit" or cold["cache"] != "miss":
+            raise ValueError(f"expected a new cached layout for {name}")
+        layout = dict(layout_pilot_s=program.plan["pilot"]["wall_s"],
+                      layout=dict(pilot=program.plan["pilot"], plan_s=program.plan["plan_s"],
+                                  chosen=program.plan["chosen"], sizes=program.sizes, ticket=program.ticket))
+    for seed in seeds:
         ref = program.lane.run(16, seed, deferred=True, timeout=900)
         x = np.asarray(ref["final"], dtype=float)
         for row, stats in checks:
@@ -119,7 +127,7 @@ def measure(name, directory):
     return dict(model=name, T=horizon, species=len(nw.x0), reactions=len(nw.reactions),
                 initial=initial, selected=variant, stopping=bool(rule), snapshot_s=snapshot,
                 reopen_s=reopen, first=cold, first_profile=first_profile,
-                fresh=fresh, profile=profile, warm=warm)
+                fresh=fresh, profile=profile, warm=warm, **layout)
 
 
 def previous_winners():
@@ -138,11 +146,11 @@ def previous_winners():
     return winners
 
 
-def summarize(row, winners):
+def summarize(row, winners, *, seeds=SEEDS):
     name = row["model"]
     warm = row["warm"]
     chosen = row["selected"]
-    if (row["T"] != ALL[name][0] or [r["seed"] for r in warm] != list(SEEDS)
+    if (row["T"] != ALL[name][0] or [r["seed"] for r in warm] != list(seeds)
             or any(r["programmed"] for r in (row["fresh"], *warm))
             or row["first"]["programmed"] != (row["initial"] != chosen)):
         raise ValueError(f"invalid schedule for {name}")

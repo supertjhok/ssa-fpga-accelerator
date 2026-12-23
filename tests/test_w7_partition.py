@@ -65,3 +65,41 @@ def test_high_order_fallback_and_catalyst_footprint():
     assert set(layouts) == {"input", "topology", "topology_density"}
     with pytest.raises(ValueError, match="species limit"):
         P.plan(m, .1, 2, species_limit=1)
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_layout_prefix_is_independent_of_address_width(extended):
+    m = model(rx({0: 1}, {1: 1}), rx({1: 1}, {0: 1}))
+    report, layouts = P.plan(m, 1e5, 1, extended_ddr=extended)
+    p = report["pilot"]["prefix"]
+    assert p["stop"] == "steps" and p["steps"] == p["limit"] == 64
+    assert 0 < p["through"] < p["horizon"] == 1e5
+    assert 0 < p["evaluations"] <= p["evaluation_limit"] == 512
+    # The total propensity stays 14, including beyond the short prefix.
+    assert report["pilot"]["expected_events"] == pytest.approx(14e5)
+    assert sorted(layouts[report["chosen"]]) == [0, 1]
+
+
+def test_layout_finishes_short_horizon():
+    m = model(rx({0: 1}, {}))
+    report, _ = P.plan(m, .01, 1)
+    p = report["pilot"]["prefix"]
+    assert p["stop"] == "horizon" and p["through"] == .01
+    assert p["steps"] < p["limit"]
+
+
+@pytest.mark.parametrize("limit, mode", [(3, "topology"), (11, "diag")])
+def test_layout_bounds_incomplete_steps(monkeypatch, limit, mode):
+    m = model(rx({0: 1}, {}))
+    monkeypatch.setattr(P, "PILOT_EVALUATIONS", limit)
+    report, _ = P.plan(m, 100., 1)
+    pilot = report["pilot"]
+    p = pilot["prefix"]
+    assert p["evaluations"] == limit and p["stop"] == "evaluations"
+    assert pilot["mode"] == mode
+    if mode == "diag":
+        assert p["steps"] == 1 and 0 < p["through"] < 100.
+        assert np.isfinite(pilot["expected_events"])
+    else:
+        assert p["steps"] == p["through"] == 0
+        assert "no accepted" in pilot["reason"]

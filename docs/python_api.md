@@ -156,8 +156,13 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   The earlier proposal engines can accept up to four.
   `order` lists original zero-based reaction indices in packed order, `sizes`
   gives the length of each block, and `pins` lists resident block indices.
-  `ticket` identifies the staged payload. Check `pilot` for an MFK estimate or
-  topology fallback. `cache` reports the host cache status. `decision` records
+  `ticket` identifies the staged payload. The [layout pilot](w7_layout.md)
+  stops after at most 64 accepted RK45 steps or 512 derivative evaluations.
+  Inspect `pilot["prefix"]` for the integration endpoint, work counts and
+  stop reason. `pilot["mode"]` distinguishes diagonal MFK from the topology
+  fallback. The pilot guides packing and initial residency only. It never
+  shortens the stochastic simulation. On a cache hit, `pilot["wall_s"]`
+  is the original planning measurement. `cache` reports the host cache status. `decision` records
   the source of the pin choice and the estimated savings by block. Set
   `cache=False` for an independent plan. No board is needed for this call.
 - For an actual DDR run, use `run(model, T=0.1, prefs=Preferences(devices=("board",), n=16))`.

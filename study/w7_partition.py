@@ -23,6 +23,16 @@ from study.mfk import MFK
 from ssa_model.lane_b import LaneB
 
 
+# Layout hints must be deterministic across hosts. Cap retries as well as
+# accepted steps. The stochastic solver always runs to its original horizon.
+PILOT_STEPS = 64
+PILOT_EVALUATIONS = 512
+
+
+class _EvaluationLimit(Exception):
+    pass
+
+
 def incidence(network):
     consumers = [[] for _ in network.species]
     sources = []
@@ -36,48 +46,58 @@ def incidence(network):
 
 
 def predict(model, horizon, sources, *, budget=None):
-    """Integrate per-channel activity and an approximate interval-exit weight."""
-    mfk = MFK(model)
+    """Estimate activity and exits from a bounded diagonal MFK prefix."""
+    from scipy.integrate import RK45
+
     if budget is None:
-        run = mfk.solve(horizon, mode="diag", method="RK45", rtol=1e-5, atol=1e-6)
-        if not run["success"]:
-            raise ValueError(run["message"])
-        sol = run["traj"]
-    else:
-        # An explicit diagonal pilot can take minutes on stiff networks.
-        # Bound accepted steps, independently of host speed. Only the page
-        # order and initial residency hint may depend on this prefix.
-        from scipy.integrate import RK45
-        from types import SimpleNamespace
-        y0 = np.r_[mfk.x0, np.zeros(mfk.N)]
-        mfk.nfev = 0
-        ode = RK45(mfk.rhs("diag"), 0., y0, horizon, rtol=1e-5, atol=1e-6)
-        times, states = [0.], [y0]
+        budget = {}
+    budget.update(limit=min(PILOT_STEPS, budget.get("limit", PILOT_STEPS)),
+                  evaluation_limit=min(PILOT_EVALUATIONS, budget.get("evaluation_limit", PILOT_EVALUATIONS)),
+                  evaluations=0, steps=0, through=0., horizon=horizon)
+    mfk = MFK(model)
+    rhs = mfk.rhs("diag")
+
+    def bounded_rhs(t, y):
+        if budget["evaluations"] >= budget["evaluation_limit"]:
+            raise _EvaluationLimit
+        budget["evaluations"] += 1
+        return rhs(t, y)
+
+    y0 = np.r_[mfk.x0, np.zeros(mfk.N)]
+    times, states = [0.], [y0]
+    try:
+        ode = RK45(bounded_rhs, 0., y0, horizon, rtol=1e-5, atol=1e-6)
         for _ in range(budget["limit"]):
             message = ode.step()
             if ode.status == "failed":
                 raise ValueError(message)
             times.append(ode.t)
             states.append(ode.y)
+            budget.update(steps=len(times)-1, through=ode.t)
             if ode.status == "finished":
                 break
-        budget.update(steps=len(times)-1, through=times[-1], horizon=horizon)
-        sol = SimpleNamespace(t=np.asarray(times), y=np.asarray(states).T)
+        budget["stop"] = "horizon" if ode.status == "finished" else "steps"
+    except _EvaluationLimit:
+        # RK45 can reject many trials within one step. Discard only the
+        # incomplete step, keeping the last accepted state for integration.
+        budget["stop"] = "evaluations"
+    if times[-1] <= 0:
+        raise ValueError("no accepted MFK step within layout budget")
     j, i, delta = np.array(sources, dtype=int).reshape(-1, 3).T
     activity = np.zeros(mfk.M)
     exits = np.zeros(len(sources))
     # Trapezoid weights on adaptive steps. Width approximates excursions
     # among slots plus the W7 10% margin. It is a ranking heuristic only.
-    dt = np.diff(sol.t)*.5
-    for y, t in zip(sol.y.T, np.r_[dt, 0.] + np.r_[0., dt]):
+    dt = np.diff(times)*.5
+    for y, t in zip(states, np.r_[dt, 0.] + np.r_[0., dt]):
         mu, var = y[:mfk.N], y[mfk.N:]
         firings = t*np.maximum(mfk.prop(mu, var), 0.)
         activity += firings
         width = 1 + .1*np.maximum(mu, 0.) + 2*np.sqrt(np.maximum(var, 0.))
         exits += firings[j]*np.minimum(1., (delta/width[i])**2)
-    if budget is not None:
-        activity *= horizon/sol.t[-1]
-        exits *= horizon/sol.t[-1]
+    if times[-1] < horizon:
+        activity *= horizon/times[-1]
+        exits *= horizon/times[-1]
     if not (np.isfinite(exits).all() and np.isfinite(activity).all()):
         raise ValueError("nonfinite MFK pilot")
     return activity, exits
@@ -193,16 +213,16 @@ def plan(model, horizon, capacity, objective="repairs", species_limit=512, *, ex
     consumers, sources = incidence(nw)
     unit = np.ones(len(sources))
     weights = {"topology": unit}
+    budget = {}
     try:
-        budget = dict(limit=64) if extended_ddr else None
         activity, exits = predict(model, horizon, sources, budget=budget)
         weights.update(mfk_activity=[activity[j] for j, _, _ in sources], mfk_excursions=exits)
         pilot = dict(mode="diag", expected_events=float(activity.sum()))
-        if budget is not None:
-            pilot["prefix"] = budget
     except (ValueError, FloatingPointError, OverflowError) as exc:
         activity = np.ones(m)
         pilot = dict(mode="topology", reason=str(exc))
+        budget.setdefault("stop", "fallback")
+    pilot["prefix"] = budget
     pilot["wall_s"] = time.perf_counter()-t0
     addresses = [set(rx.reactants) | set(rx.net()) for rx in nw.reactions]
     layouts, sizes = {}, {}

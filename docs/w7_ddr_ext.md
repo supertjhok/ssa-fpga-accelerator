@@ -158,7 +158,9 @@ ARM ELF, server version, image ID and integrity manifest.
   histograms refine residency. The full requested horizon, propensities
   and reaction list still go to W7. Reordering changes the mapping of
   uniform deviates to reaction identities, so a same-seed reference must
-  use the same order.
+  use the same order. The [bounded layout pilot](w7_layout.md) now
+  also limits work on smaller networks and counts rejected step attempts
+  toward a derivative evaluation budget.
 * **ARM.** A batch contains up to 16 independent 16-stream launch records
   for the same ticket and horizon. Core 0 starts the next group after
   readout, without a host round trip. The FPGA retains proposal generation,
