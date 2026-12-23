@@ -41,8 +41,7 @@ W7_DDR_COMPACT = "img_w7_ddr_compact_net"
 W7_DDR_SPARSE = "img_w7_ddr_sparse_net"
 W7_DDR_EXT = "img_w7_ddr_ext_net"
 W7_DDR_GUARD = "img_w7_ddr_guard_net"
-# Keep v24 first for automatic image selection pending investigation of
-# the v25 supervisor fault documented in docs/w7_ddr_compact.md.
+# Keep v24 ahead of v25 in the legacy fallback order (docs/w7_ddr_compact.md).
 # Prefer the 200 MHz v27 release for dense workloads. The supervisor
 # promotes v28 explicitly for low-copy models.
 EXTENDED_IMAGES = (W7_DDR_EXT, W7_DDR_SPARSE)

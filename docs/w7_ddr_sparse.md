@@ -58,13 +58,41 @@ can miss a rare subnetwork in a model with abundant background species
 or overpredict sparsity when populations rapidly increase. The threshold
 and padding cutoff are engineering choices tested on one sparse network.
 
-When choosing a verified DDR image for low-copy jobs, the supervisor
-prefers v28 in the candidate order. The resident scheduler still prices
-the cost of loading a different image and honors a loaded-only request.
+The fixed-ensemble supervisor and the exact-batch scheduler prefer v28
+for low-copy DDR jobs and v27 for dense DDR jobs. Both check capacity
+and retain fallback releases. For jobs beyond direct-lane capacity, the
+exact scheduler chooses the DDR version before comparing switching and
+execution costs across families. This can incur a reload even on short
+jobs. Its `board_image="loaded"` override prevents switches. An aligned
+EGFR ensemble can also use the five-lane array. Offline `partition`
+reports the preferred DDR image and bounds without checking installation.
+
 The launch uses bit 7 of the scale word, passed through as bit 15 of the
 PL initialization command. The immutable upload and its ticket stay
 the same. Switching invalidates the ARM mass tree and restore list.
 The host maintains separate residency feedback for each policy.
+
+### Automatic selection on the board
+
+The [10G selection check](../study/w7_selection.py) restricted the device
+to the ZC706 and left the image policy on `auto`. Planning left the
+live image unchanged. Each run used 16 trajectories and seed 8011.
+The [recorded results](../study/results/w7_selection.json) include the
+live image ID, whether programming occurred and the accepted count.
+Every count, species mean and sample variance matched the corresponding
+fixed-point C run.
+
+| Network | Schedule | Initial copies/species | Action | Accepted |
+|---|---|---:|---|---:|
+| FcεRI, T=10 | Statistical stopping | 1.82 | v27 → v28 sparse | 155,904 |
+| FcεRI, T=10 | Fixed ensemble | 1.82 | Reuse v28 sparse | 155,904 |
+| BCR, T=0.1 | Fixed ensemble | 1,604.28 | v28 → v27 legacy | 4,426,828 |
+| EGFR, T=1 | Statistical stopping | 5,089.89 | Reuse v27 legacy | 3,308,853 |
+
+Use `python study/w7_selection.py` to check plans against the live
+board. Add `--run --output stage3/build/selection.json` to exercise
+switching and compare with C. With a v27 or v28 starting image, the
+check switches twice and ends with the starting image.
 
 ## Validation on the complete published FcεRI network
 

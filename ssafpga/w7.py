@@ -31,10 +31,16 @@ def low_copy(initial):
 
 
 def ddr_candidates(initial, choices=DDR_IMAGES):
-    """Prefer the sparse-capable image for low-copy jobs when choosing a bundle."""
-    if images.W7_DDR_SPARSE in choices and low_copy(initial):
-        return (images.W7_DDR_SPARSE, *(v for v in choices if v != images.W7_DDR_SPARSE))
-    return choices
+    """Rank the two measured releases first, then retain the older fallback order."""
+    preferred = images.EXTENDED_IMAGES
+    if low_copy(initial):
+        preferred = preferred[::-1]
+    return tuple(v for v in preferred if v in choices) + tuple(v for v in choices if v not in preferred)
+
+
+def ddr_bounds(initial, variant):
+    """The automatic envelope used at compilation and reported during planning."""
+    return "sparse" if variant == images.W7_DDR_SPARSE and low_copy(initial) else "legacy"
 
 
 def species_limit(variant):

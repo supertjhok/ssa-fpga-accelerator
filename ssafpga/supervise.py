@@ -670,6 +670,12 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
             # resident image for a pilot. Include cold-start cost even when
             # a previous run supplied the throughput.
             ready = eng.probe(p)
+            if eng.paged:
+                from . import w7
+                prof["board_images"] = [dict(
+                    image=eng.variant, family="ddr", lanes=eng.width,
+                    load_s=0. if ready else E.Board.net_program_s,
+                    bounds=w7.ddr_bounds(p.network.x0, eng.variant))]
             slots = eng.streams(p)
             width = min(eng.width, max(1, -(-(prefs.n or eng.width*slots)//slots)))
             if lr and lr["image_id"] == eng.image_id and lr.get("width", 1) == width:

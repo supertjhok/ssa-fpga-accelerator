@@ -40,6 +40,46 @@ def test_image_choice_load_and_alignment(problem, saved):
     assert not best([4096], policy="direct")
 
 
+@pytest.mark.parametrize("name, expected, envelope", [
+    ("BCR", images.W7_DDR_EXT, "legacy"),
+    ("egfr_net", images.W7_DDR_EXT, "legacy"),
+    ("fceri_gamma2", images.W7_DDR_SPARSE, "sparse"),
+])
+def test_ddr_selection_on_published_networks(name, expected, envelope, saved):
+    model = Model.load(Path(__file__).parents[1]/"third_party/catalyst_models"/(name+".net"))
+    p = E.Problem(model, 1.)
+    for loaded in (images.W7_DDR_EXT, images.W7_DDR_SPARSE, DDR):
+        for policy in ("auto", "ddr"):
+            rows, _ = R.options(p, [16], loaded, policy, 1, 1000)
+            assert rows[0]["image"] == expected
+            assert rows[0]["bounds"] == envelope
+            assert bool(rows[0]["load_s"]) == (loaded != expected)
+        pinned, _ = R.options(p, [16], loaded, "loaded", 1, 1000)
+        if p.N > w7.species_limit(loaded):
+            assert not pinned
+        else:
+            assert len(pinned) == 1 and pinned[0]["image"] == loaded
+            assert pinned[0]["bounds"] == (envelope if loaded == expected else "legacy")
+    if name == "egfr_net":
+        # Aligned batches can use the resident array without a reload.
+        rows, _ = R.options(p, [256], images.W7_AUTO, "auto", 1, 1000)
+        assert rows[0]["image"] == images.W7_AUTO
+
+
+def test_ddr_preference_respects_verification_and_capacity(monkeypatch):
+    p = SimpleNamespace(M=5000, N=3000, lane_size=None, network=SimpleNamespace(x0=[1]*3000))
+
+    def installed(path):
+        if path.name == images.W7_DDR_SPARSE:
+            raise ValueError("corrupt bundle")
+        return images.store()/path.name
+
+    monkeypatch.setattr(images, "installed", installed)
+    rows, _ = R.options(p, [16], DDR, "auto", 1, 1000)
+    assert [r["image"] for r in rows] == [images.W7_DDR_EXT]
+    assert rows[0]["bounds"] == "legacy"
+
+
 def test_direct_protocol_and_flags(problem, monkeypatch):
     outputs = []
     def fake(link, words, **kwargs):

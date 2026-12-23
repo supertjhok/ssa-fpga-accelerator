@@ -122,6 +122,7 @@ def cmd_partition(a) -> int:
         print(json.dumps(p, indent=2, allow_nan=False))
     else:
         noun = "block" if p["blocks"] == 1 else "blocks"
+        print(f"Preferred DDR image {p['image']}, {p['bounds']} bounds")
         print(f"{p['blocks']} {noun}, layout {p['chosen']}, pilot {p['pilot']['mode']}")
         print(f"Model cache {p['cache']}  residency source {p['decision']['source']}")
         print("Resident blocks  " + ", ".join(map(str, p["pins"])))

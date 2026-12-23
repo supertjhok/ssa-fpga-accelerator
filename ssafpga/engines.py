@@ -1281,6 +1281,7 @@ class BoardB(Engine):
         self.width = 1
         self.private = False
         self.variant = self.program = self.staged_link = None
+        self._programmed = False
 
     @property
     def paged(self):
@@ -1395,7 +1396,11 @@ class BoardB(Engine):
             self.staged_link = None
         if Board.link is None:
             Board.link = net.Link()
-        return w7.activate(Board.link, self.width, self.private, variant=self.variant)
+        changed = w7.activate(Board.link, self.width, self.private, variant=self.variant)
+        # The supervisor calls prepare before dispatch. Preserve that load
+        # through the second idle check in run, once per first chunk.
+        self._programmed |= changed
+        return changed
 
     def _run_paged(self, p, n, seed, first, timeout, t0, programmed):
         from . import ddr, images, w7
@@ -1435,6 +1440,7 @@ class BoardB(Engine):
         return Chunk(self.name, len(samples), seed, first, moments, float(sum(r["events"] for r in rows)),
                      time.perf_counter()-t0, dict(path="10G", programmed=programmed, streams=len(samples),
                      image_id=self.image_id, active_lanes=[1]*len(rows), selector="DDR",
+                     bounds=self.program.policy,
                      pinned=next(iter(rows[0].get("pins", self.program.pins)), None),
                      blocks=len(self.program.sizes), upload_s=upload_s, uploads=uploads,
                      pins=rows[0].get("pins",self.program.pins),
@@ -1456,7 +1462,8 @@ class BoardB(Engine):
     def run(self, p, n, seed, first=0, threads=20, timeout=None):
         from . import w7
         t0 = time.perf_counter()
-        programmed = self.prepare(p)
+        self.prepare(p)
+        programmed, self._programmed = self._programmed, False
         first = first or 0
         if self.paged:
             return self._run_paged(p, n, seed, first, timeout, t0, programmed)

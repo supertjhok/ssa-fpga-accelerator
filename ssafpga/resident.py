@@ -164,7 +164,7 @@ def family(name):
 
 
 def options(p, counts, loaded, policy, reuse, events, *, scheduled=None):
-    """Price the schedule before sampling. A loaded image wins ties."""
+    """Select the DDR release, then price compatible families before sampling."""
     aligned = all(n % 64 == 0 for n in counts)
     direct = None
     if aligned:
@@ -173,7 +173,11 @@ def options(p, counts, loaded, policy, reuse, events, *, scheduled=None):
         except (ValueError, OverflowError):
             pass
     rows = []
-    candidates = w7.ddr_candidates(p.network.x0, images.AUTO_DDR_IMAGES)
+    # Keep the existing direct-lane cost comparison for small auto jobs.
+    # DDR execution estimates alone cannot distinguish rejection envelopes.
+    select_ddr = policy == "ddr" or (policy == "auto" and p.lane_size is None)
+    candidates = (w7.ddr_candidates(p.network.x0, images.AUTO_DDR_IMAGES)
+                  if select_ddr else images.AUTO_DDR_IMAGES)
     for name in dict.fromkeys((loaded, *DIRECT, *ARRAYS, *candidates)):
         kind = family(name)
         if policy not in ("auto", "loaded", kind) or (policy == "loaded" and name != loaded):
@@ -194,8 +198,18 @@ def options(p, counts, loaded, policy, reuse, events, *, scheduled=None):
         # Fallback sizes must fit but are mutually exclusive with one another.
         calls = costs(name, scheduled if scheduled is not None else counts, events)
         setup = 0. if name == loaded else E.Board.net_program_s
-        rows.append(dict(image=name, family=kind, lanes=width, load_s=setup,
-                         predicted_s=setup/reuse+sum(calls), calls_s=calls))
+        row = dict(image=name, family=kind, lanes=width, load_s=setup,
+                   predicted_s=setup/reuse+sum(calls), calls_s=calls)
+        if kind == "ddr":
+            row["bounds"] = w7.ddr_bounds(p.network.x0, name)
+        rows.append(row)
+    if select_ddr:
+        # Filter only after capacity and archive verification. A loaded
+        # older image remains a fallback when neither new release is usable.
+        available = {r["image"] for r in rows}
+        target = next((v for v in candidates if v in images.EXTENDED_IMAGES and v in available), None)
+        if target:
+            rows = [r for r in rows if r["family"] != "ddr" or r["image"] == target]
     return sorted(rows, key=lambda q: q["predicted_s"]), direct
 
 

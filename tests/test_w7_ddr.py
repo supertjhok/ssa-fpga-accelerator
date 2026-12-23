@@ -465,7 +465,8 @@ def test_supervisor_reuses_and_recovers_staged_model(model, tmp_path, monkeypatc
     assert engine.eligible(p) is None and engine.variant == images.W7_DDR_PL
     images.server(w7.image(variant=images.W7_DDR_PL)).write_bytes(b"bad")
     assert engine.eligible(p) is None and engine.variant == images.W7_DDR
-    monkeypatch.setattr(w7, "activate", lambda *a, **kw: False)
+    activations = iter([True, False, False, False])
+    monkeypatch.setattr(w7, "activate", lambda *a, **kw: next(activations))
     monkeypatch.setattr(ddr, "compile_model", lambda *a: model)
     calls = []
 
@@ -480,9 +481,12 @@ def test_supervisor_reuses_and_recovers_staged_model(model, tmp_path, monkeypatc
 
     monkeypatch.setattr(ddr, "run", submit)
     monkeypatch.setattr(ddr, "upload", lambda *a: {"wall_s": .1})
+    assert engine.prepare(p)
     one = engine.run(p, 17, 73)
+    assert one.info["programmed"]
     assert one.n == 32 and one.work == 10 and one.info["upload_s"] == .2
-    assert engine.run(p, 16, 73, first=32).info["upload_s"] == 0
+    two = engine.run(p, 16, 73, first=32)
+    assert not two.info["programmed"] and two.info["upload_s"] == 0
     with pytest.raises(net.NetError, match="timeout"):
         engine.run(p, 16, 73, first=48)
     assert calls == [0, 16, 16, 32, 48]
@@ -618,16 +622,39 @@ def test_sparse_priority_and_preflight(monkeypatch):
     assert w7.pl_hz(images.W7_DDR_SPARSE) == 1e9/6
     assert w7.pl_hz(images.W7_DDR_EXT) == 200e6
     monkeypatch.setenv("SSA_MODEL_CACHE", "off")
-    for initial, preferred in [([0, 16], images.W7_DDR_SPARSE), ([0, 17], images.W7_DDR_WINDOW)]:
+    for initial, preferred in [([0, 16], images.W7_DDR_SPARSE), ([0, 17], images.W7_DDR_EXT)]:
         options = w7.ddr_candidates(initial)
         assert options[0] == preferred and sorted(options) == sorted(w7.DDR_IMAGES)
         extended = w7.ddr_candidates(initial, images.EXTENDED_IMAGES)
-        assert extended[0] == (images.W7_DDR_SPARSE if sum(initial) == 16 else images.W7_DDR_EXT)
+        assert extended[0] == preferred
         network = Network("counts", ["x", "y"], initial, [Reaction({}, {0: 1}, 1., 1., "1")], {})
         problem = E.Problem(SimpleNamespace(network=network), 1.)
         engine = E.BoardB()
         engine.variant = images.W7_DDR_SPARSE
         assert engine.compile(problem).sparse_bounds == (preferred == engine.variant)
+
+
+@pytest.mark.parametrize("n", [513, 2050])
+def test_fixed_ddr_and_offline_plans_select_the_same_image(tmp_path, monkeypatch, n):
+    from ssafpga import partition
+    monkeypatch.setenv("SSA_IMAGE_STORE", str(tmp_path))
+    monkeypatch.setenv("SSA_MODEL_CACHE", str(tmp_path/"cache"))
+    monkeypatch.setattr(E.BoardB, "probe", lambda *_: True)
+    monkeypatch.setattr(w7, "image", lambda *args: None)
+    for variant in (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE):
+        (tmp_path/variant).mkdir()
+    board = E.BoardB()
+    for count, target, policy in [(9, images.W7_DDR_EXT, "legacy"),
+                                  (8, images.W7_DDR_SPARSE, "sparse"),
+                                  (9, images.W7_DDR_EXT, "legacy")]:
+        nw = Network("same", list(map(str, range(n))), [count]*n,
+                     [Reaction({0: 1}, {1: 1}, 1., 1., "1")], {})
+        model = SimpleNamespace(network=nw, name=nw.name, species=nw.species)
+        p = E.Problem(model, 1.)
+        plan = partition(model, 1.)
+        assert board.eligible(p) is None
+        assert board.variant == plan["image"] == target
+        assert board.program.policy == plan["bounds"] == policy
 
 
 def test_sparse_policy_switch(sparse_capture):

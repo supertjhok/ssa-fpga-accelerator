@@ -9,8 +9,10 @@ model transfers, polling and results use 10G. See the
 ## Image choice
 
 The adapter reads the installed release catalog and the live image ID,
-geometry, server version and idle state. `board_image="auto"` ranks
-compatible 10G bundles by estimated execution time plus image load time
+geometry, server version and idle state. For models beyond direct-lane
+capacity, `board_image="auto"` first selects the DDR version by initial
+copy number, as described below. It ranks compatible families by
+estimated execution time plus image load time
 divided by `board_runs` (default 1). This number expresses expected
 reuse. It does not submit extra ensembles. The device comparison still
 charges the first call for the full load. Estimates are priors for this
@@ -28,9 +30,14 @@ times depend on tool startup.
 - `array` selects a resident W7 array with four or five lanes. Up to
   4,096 reactions, 512 species and order four can fit. Each active lane
   runs 64 fresh paths. The ARM returns one page per group.
-- `ddr` selects W7 DDR versions 13–21, with capacity determined by
-  the release. Every job accepts 1–16 fresh streams including partial
-  tails. This family covers unaligned schedules.
+- `ddr` selects W7 DDR versions 13–28, with capacity determined by
+  the release. One group accepts 1–16 fresh streams including partial
+  tails. This family covers unaligned schedules. With at most eight
+  initial copies per species on average, prefer [v28](w7_ddr_sparse.md).
+  Otherwise prefer [v27](w7_ddr_ext.md). Use the other compatible version
+  if the preferred bundle is unavailable, then consider older releases.
+  Only v28 supports sparse bounds. A switch can dominate a short run.
+  Use `loaded` to keep the current compatible image.
 
 Every incremental look and possible fallback size must fit the chosen
 family. The supervisor never pads an ensemble. A 4,096-path direct run

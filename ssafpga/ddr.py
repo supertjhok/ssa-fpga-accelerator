@@ -43,9 +43,9 @@ def with_bounds(lane, variant, bounds="auto"):
         raise ValueError("bounds must be auto, legacy or sparse")
     if bounds == "sparse" and variant != images.W7_DDR_SPARSE:
         raise ValueError("sparse bounds require the v28 image")
-    enabled = variant == images.W7_DDR_SPARSE and (
-        bounds == "sparse" or
-        (bounds == "auto" and w7.low_copy(lane.initial)))
+    if bounds == "auto":
+        bounds = w7.ddr_bounds(lane.initial, variant)
+    enabled = bounds == "sparse"
     return lane if enabled == lane.sparse_bounds else replace(lane, sparse_bounds=enabled)
 
 
