@@ -2,7 +2,8 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0, GUARD=0) (
+    input wire mass_en,
     output logic [31:0] profile [8],
     output logic [31:0] mixed_reads,meta_stalls,
     output logic [2:0] peak_meta,
@@ -536,7 +537,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     wire [106:0] delayed_meta,inline_meta;
     wire inline_q;
     if (COMPACT) begin : compact_records
-        lane_b_inline records (.clk,.fill,.map(load && bus_addr==30),
+        lane_b_inline #(.GUARD(GUARD)) records (.clk,.fill,.map(load && bus_addr==30),
             .issue(issue && use_inline),.value(bus_wdata),.meta(data[106:0]),.index(issue_id),.decoded(inline_meta));
         dly #(.W(1),.N(7)) align (.clk,.d(use_inline),.q(inline_q));
     end else begin
@@ -556,7 +557,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         logic [106:0] first,held;
         always_ff @(posedge clk) begin
             if ((!WIDE || b<6) && fill && bus_wdata[15:12]==b) meta[bus_wdata[11:0]] <= data[106:0];
-            first <= (WIDE && b>=6) ? 107'd0 : meta[lookup[11:0]];
+            if (!GUARD || (state!=IDLE && lookup[15:12]==b))
+                first <= (WIDE && b>=6) ? 107'd0 : meta[lookup[11:0]];
             held <= first;
         end
         assign bank_data[b][106:0] = held;
@@ -566,7 +568,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
             always_ff @(posedge clk) begin
                 if ((patch || fill || (load && bus_addr==27)) && dest[15:12]==b && ((dest & (WORDS-1))==p))
                     mass[dest[11:SHIFT]] <= patch ? new_mass : data[191:128];
-                m0 <= mass[lookup[11:SHIFT]];
+                if (!GUARD || ((state!=IDLE || mass_en) && lookup[15:12]==b))
+                    m0 <= mass[lookup[11:SHIFT]];
                 m1 <= m0;
             end
             assign bank_data[b][107+p*64 +: 64] = m1;
@@ -700,7 +703,7 @@ endmodule
 // occupies 36 RAMB36s. A distributed 31-bit field carries order, two
 // species and block. Register every level of the mux tree. Neither mass
 // writes nor the idle cold reader address this storage.
-module lane_b_inline (
+module lane_b_inline #(parameter bit GUARD=0) (
     input wire clk, fill, map, issue,
     input wire [31:0] value,
     input wire [106:0] meta,
@@ -709,13 +712,14 @@ module lane_b_inline (
 );
     logic [11:0] base [128];
     logic [15:0] ix;
-    logic wr;
+    logic wr,read_bank;
     logic [62:0] packed_q;
     logic [1:0] order;
     always_comb order = meta[41] ? 3 : meta[27] ? 2 : meta[13] ? 1 : 0;
     always_ff @(posedge clk) begin
         if (map) base[value[22:16]] <= value[11:0];
         wr <= fill && value[15:0]>=24576;
+        read_bank <= issue;
         if (fill) begin
             ix <= value[15:0];
             packed_q <= {meta[87:56],meta[106:100],order,meta[24:14],meta[10:0]};
@@ -732,15 +736,16 @@ module lane_b_inline (
         (* ram_style="block" *) logic [31:0] coeff [1024];
         logic [9:0] addr;
         logic [62:0] wdata;
-        logic we;
+        logic we,read_enable;
         logic [31:0] c0,c1;
         logic [30:0] parts [4],fields;
         always_ff @(posedge clk) begin
             we <= wr && ix[15:10]==24+b;
+            read_enable <= read_bank && ix[15:10]==24+b;
             if (ix[15:10]==24+b) addr <= ix[9:0];
             if (wr && ix[15:10]==24+b) wdata <= packed_q;
             if (we) coeff[addr] <= wdata[62:31];
-            c0 <= coeff[addr];
+            if (!GUARD || read_enable) c0 <= coeff[addr];
             c1 <= c0;
             fields <= parts[r2[9:8]];
         end
@@ -748,7 +753,7 @@ module lane_b_inline (
             (* ram_style="distributed" *) logic [30:0] ram [256];
             always_ff @(posedge clk) begin
                 if (we && addr[9:8]==a) ram[addr[7:0]] <= wdata[30:0];
-                parts[a] <= ram[addr[7:0]];
+                if (!GUARD || read_enable) parts[a] <= ram[addr[7:0]];
             end
         end
         assign word[b] = {c1,fields};

@@ -10,6 +10,7 @@ from ssafpga.moments import Moments
 def test_release_comparison_windows():
     from study.w7_pair import SERIES, audit_window, release
     from ssafpga import images
+    assert tuple(map(release, SERIES["guard"])) == (images.W7_DDR_COMPACT, images.W7_DDR_GUARD)
     assert tuple(map(release, SERIES["compact"])) == (images.W7_DDR_WINDOW, images.W7_DDR_COMPACT)
     assert tuple(map(release, SERIES["window"])) == (images.W7_DDR_II2, images.W7_DDR_WINDOW)
     assert tuple(map(release, SERIES["ii2"])) == (images.W7_DDR_BURST, images.W7_DDR_II2)

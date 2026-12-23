@@ -177,7 +177,7 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
     print(slots, "slots", len(trace), "proposals", len(pauses), "pauses")
 
 
-def activity(build, path, horizon, window, compact):
+def activity(build, path, horizon, window, compact, guard):
     """Use the native firmware to produce the same HP0 commands and MIG layout as hardware."""
     import shutil
     import struct
@@ -186,7 +186,7 @@ def activity(build, path, horizon, window, compact):
     sys.path.insert(0, str(HERE.parent))
     from ssafpga import config, Model, images, ddr
 
-    variant = images.W7_DDR_COMPACT if compact else images.W7_DDR_WINDOW if window else images.W7_DDR_II2
+    variant = images.W7_DDR_GUARD if guard else images.W7_DDR_COMPACT if compact else images.W7_DDR_WINDOW if window else images.W7_DDR_II2
     program = ddr.compile_model(Model.load(path), horizon, variant=variant)
     cmd = program.command(73, 16, program.pins[:5])
     ref = program.lane.run(16, 73, deferred=True)
@@ -197,6 +197,8 @@ def activity(build, path, horizon, window, compact):
         flags.append("WINDOW")
     if compact:
         flags.append("COMPACT")
+    if guard:
+        flags.append("GUARD")
     fw = build/"activity.exe"
     subprocess.run([gcc, "-O2", "-std=c11", "-DW7_ACTIVITY", *("-DSSA_W7_"+s for s in flags),
                     str(HERE.parent/"stage3/arm/test_ddr.c"), "-o", str(fw)], env=env, check=True)
@@ -230,6 +232,7 @@ if __name__ == "__main__":
     parser.add_argument("--quad", action="store_true")
     parser.add_argument("--burst", action="store_true")
     parser.add_argument("--ii2", action="store_true")
+    parser.add_argument("--guard", action="store_true")
     parser.add_argument("--compact", action="store_true")
     parser.add_argument("--window", action="store_true")
     parser.add_argument("--activity", help="capture a staged run on a .net model to W7 SAIF")
@@ -241,7 +244,7 @@ if __name__ == "__main__":
     if args.no_saif and not args.activity:
         parser.error("--no-saif requires --activity")
     # Each generation retains the preceding generation's features.
-    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2", "window", "compact")
+    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2", "window", "compact", "guard")
     enabled = [name for name in releases if getattr(args, name)]
     suffix = ""
     if enabled:
@@ -251,7 +254,7 @@ if __name__ == "__main__":
     hp, auto = args.hp, args.auto
     if args.activity:
         if not args.ii2:
-            parser.error("--activity requires --ii2, --window or --compact")
+            parser.error("--activity requires --ii2, --window, --compact or --guard")
         suffix += "_replay" if args.no_saif else "_activity"
     build = HERE / f"build/w7_ddr{suffix}_sim"
     build.mkdir(parents=True, exist_ok=True)
@@ -286,7 +289,7 @@ if __name__ == "__main__":
     if args.pair:
         sources.append(str(HERE/"tb/tb_lane_b_ddr_pair.sv"))
     if args.activity:
-        activity(build, args.activity, args.horizon, args.window, args.compact)
+        activity(build, args.activity, args.horizon, args.window, args.compact, args.guard)
         run([tool("xvlog"), "-sv", *defines, "-d", "DDR_ACTIVITY", *sources], build)
         run([tool("xelab"), "-O3", "-debug", "typical", "tb_lane_b_ddr", "-s", "activity"], build)
         (build/"trace.tcl").write_text("run all\n"*3 + "quit\n" if args.no_saif else """run all

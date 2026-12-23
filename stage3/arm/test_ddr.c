@@ -43,7 +43,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_COMPACT)
+#if defined(SSA_W7_GUARD)
+    REG[0]=0x55c60101u;
+#elif defined(SSA_W7_COMPACT)
     REG[0]=0x55c50101u;
 #elif defined(SSA_W7_WINDOW)
     REG[0]=0x55c40101u;
@@ -93,6 +95,9 @@ int main(void) {
             fwrite(spill,1,sizeof spill,stdout);
         }
 #else
+#ifdef SSA_W7_GUARD
+        if (buf[0]==0x57474435u) fwrite(out,4,nout,stdout);
+#endif
         if (buf[0]==RUN) fwrite(out,4,HEADER,stdout);
 #endif
         continue;

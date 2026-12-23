@@ -98,8 +98,8 @@ def compare(folder, series="window"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", nargs="?", type=Path, default=ROOT/"study/results")
-    parser.add_argument("--series", choices=("window", "compact"), default="window")
-    parser.add_argument("--measure", type=int, choices=(23,24,25))
+    parser.add_argument("--series", choices=("window", "compact", "guard"), default="window")
+    parser.add_argument("--measure", type=int, choices=(23,24,25,26))
     parser.add_argument("--board-meter", default="auto")
     args = parser.parse_args()
     if args.measure:

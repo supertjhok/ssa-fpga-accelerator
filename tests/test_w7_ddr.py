@@ -14,6 +14,35 @@ from ssa_model.lane_b import EXE
 from bngnet import Network, Reaction
 
 
+def test_guard_first_fault(monkeypatch):
+    assert ddr.decode_fault([0]*8) is None
+    with pytest.raises(net.NetError):
+        ddr.decode_fault([1]*8)
+    words = [0x80000001 | 5<<12 | 9<<15 | 6<<19 | 7<<23 | 8<<27,
+             (321<<16)|654, 0x12345678, 5, 3, (2600<<12)|2601,
+             (1<<30)|(5<<27)|(1000<<16)|32222, (12<<27)|(1000<<8)]
+    snapshot = ddr.decode_fault(words)
+    assert snapshot["causes"] == ["dram_integrity"]
+    assert snapshot["return_line"] == 654 and snapshot["state"] == "service"
+    assert (snapshot["cursor"], snapshot["replay_slot"], snapshot["read_slot"], snapshot["write_slot"]) == (9,6,7,8)
+    assert snapshot["thermal"]["drift_c"] == pytest.approx(503.975/4096)
+    assert (snapshot["species"],snapshot["pending"],snapshot["scan_slot"],snapshot["leaf"]) == (1000,5,12,1000)
+    assert "return_line" not in ddr.decode_fault([0x80000004]+words[1:])
+    calls = []
+    def job(link, command, **kwargs):
+        calls.append(command[0])
+        if command[0] == ddr.RUN:
+            return SimpleNamespace(status=net.ST_ERROR, err=(46,124))
+        return SimpleNamespace(status=net.ST_DONE, out=words)
+    monkeypatch.setattr(net, "run_job", job)
+    monkeypatch.setattr(ddr, "require_idle", lambda *_: None)
+    p = SimpleNamespace(ticket=42, variant=images.W7_DDR_GUARD, command=lambda *_: [ddr.RUN])
+    with pytest.raises(ddr.HardwareFault) as ex:
+        ddr.run(None, p, 79, 16, first=32)
+    assert ex.value.context == dict(snapshot=snapshot, seed=79, first=32, slots=16, ticket=42)
+    assert calls == [ddr.RUN, ddr.FAULT]
+
+
 def test_inline_repair_study():
     from ssa_model.lane_b import Channel
     from study.w7_templates import coverage, decode_record, inline_record
@@ -37,7 +66,7 @@ def test_ddr_release_flags():
         assert parser.parse_args([]).variant == default
         for flag, version in (("--v12", 12), ("--proposals", 12), ("--auto", 13),
                               ("--hp", 14), ("--mig", 15), ("--pipe", 16),
-                              ("--flow", 17), ("--wide", 18), ("--prefetch", 19), ("--pair", 20), ("--quad", 21), ("--burst", 22), ("--ii2", 23), ("--window", 24), ("--compact", 25)):
+                              ("--flow", 17), ("--wide", 18), ("--prefetch", 19), ("--pair", 20), ("--quad", 21), ("--burst", 22), ("--ii2", 23), ("--window", 24), ("--compact", 25), ("--guard", 26)):
             assert images.W7_SERVERS[parser.parse_args([flag]).variant] == version
         with pytest.raises(SystemExit):
             parser.parse_args(["--wide", "--prefetch"])
@@ -152,7 +181,7 @@ def test_mig_drift_and_restore(tmp_path_factory, model):
         ddr.decode(p, cmd, raw)
 
 
-@pytest.mark.parametrize("variant,header", [(images.W7_DDR_PIPE,23), (images.W7_DDR_FLOW,27), (images.W7_DDR_WIDE,30), (images.W7_DDR_PREFETCH,33), (images.W7_DDR_PAIR,33), (images.W7_DDR_QUAD,33), (images.W7_DDR_BURST,33), (images.W7_DDR_II2,41), (images.W7_DDR_WINDOW,41), (images.W7_DDR_COMPACT,41)])
+@pytest.mark.parametrize("variant,header", [(images.W7_DDR_PIPE,23), (images.W7_DDR_FLOW,27), (images.W7_DDR_WIDE,30), (images.W7_DDR_PREFETCH,33), (images.W7_DDR_PAIR,33), (images.W7_DDR_QUAD,33), (images.W7_DDR_BURST,33), (images.W7_DDR_II2,41), (images.W7_DDR_WINDOW,41), (images.W7_DDR_COMPACT,41), (images.W7_DDR_GUARD,41)])
 def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, variant, header):
     from ssafpga import ddr_cache
     monkeypatch.setenv("SSA_MODEL_CACHE", str(tmp_path))
@@ -164,8 +193,12 @@ def test_pipe_capacity_and_pin_word(tmp_path_factory, tmp_path, monkeypatch, var
                *(["-DSSA_W7_QUAD"] if variant in (images.W7_DDR_QUAD, *images.BURST_IMAGES) else []),
                *(["-DSSA_W7_BURST"] if variant in images.BURST_IMAGES else []),
                *(["-DSSA_W7_II2"] if variant in images.II2_IMAGES else []),
-               *(["-DSSA_W7_WINDOW"] if variant in (images.W7_DDR_WINDOW, images.W7_DDR_COMPACT) else []),
-               *(["-DSSA_W7_COMPACT"] if variant==images.W7_DDR_COMPACT else []))
+               *(["-DSSA_W7_WINDOW"] if variant in (images.W7_DDR_WINDOW, images.W7_DDR_COMPACT, images.W7_DDR_GUARD) else []),
+               *(["-DSSA_W7_COMPACT"] if variant in (images.W7_DDR_COMPACT, images.W7_DDR_GUARD) else []),
+               *(["-DSSA_W7_GUARD"] if variant==images.W7_DDR_GUARD else []))
+    if variant == images.W7_DDR_GUARD:
+        assert fw([ddr.FAULT,0,0,0]).stdout == bytes(32)
+        assert b"error 30" in fw([ddr.FAULT,1,0,0]).stderr
     lhs = {0: 1, 1: 1, 2: 1, 3: 1}
     limit = 61440 if header>=30 else 40960
     nw = Network("large", list("abcd"), [1]*4, [Reaction(lhs, lhs, 0., 0., "0")]*limit, {})
@@ -299,7 +332,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:13] == (images.W7_DDR_WINDOW, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:14] == (images.W7_DDR_WINDOW, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())

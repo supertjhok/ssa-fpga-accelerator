@@ -16,7 +16,7 @@ from ssa_model.xoroshiro import stream_states
 STAGE, RUN = 0x57474431, 0x57474432
 NO_PIN, SOFTWARE, PROPOSALS = 128, 129, 130
 HEADER = 12
-THERMAL, RATES = 0x57474433, 0x57474434
+THERMAL, RATES, FAULT = 0x57474433, 0x57474434, 0x57474435
 
 
 class StaleModel(net.NetError):
@@ -212,10 +212,55 @@ def require_idle(link, variant=images.W7_DDR):
         raise net.NetError(f"expected idle DDR server v{images.W7_SERVERS[variant]}")
 
 
+class HardwareFault(net.NetError):
+    """Failure of a PL job, optionally including the first-fault registers."""
+
+    def __init__(self, status, context=None):
+        self.status = status
+        self.context = context
+        detail = f" {context}" if context is not None else ""
+        super().__init__(f"DDR job failed: (46, {status}){detail}")
+
+
+def decode_fault(words):
+    """Decode registers 160..167. Only a corrupt read identifies a returned line."""
+    if len(words) != 8:
+        raise net.NetError("invalid W7 fault snapshot length")
+    head, lines, slots, candidates, events, thermal, info, repair = words
+    if not head:
+        return None
+    if not head >> 31 or not head & 0xfff:
+        raise net.NetError("invalid W7 fault header")
+    names = ("dram_integrity", "hp", "cold_selector", "repair", "scan_not_ready",
+             "rate_range", "read_not_ready", "zero_mass", "count_overflow",
+             "write_not_ready", "candidate_overflow", "unexpected_replay")
+    states = ("idle", "issue", "drain", "check", "cold", "service", "wait_hp", "unknown")
+    result = dict(causes=[name for bit, name in enumerate(names) if head & (1 << bit)],
+                  state=states[(head >> 12) & 7], cursor=(head >> 15) & 15,
+                  replay_slot=(head >> 19) & 15, read_slot=(head >> 23) & 15,
+                  write_slot=(head >> 27) & 15, missed=slots >> 16, dirty=slots & 65535,
+                  candidates=candidates, events=events, pending=(info >> 27) & 7,
+                  loading=bool(info >> 31), lookup=info & 65535, species=(info >> 16) & 2047,
+                  scan_slot=repair >> 27, leaf=(repair >> 8) & 0x7ffff, raw=list(words))
+    if head & 1 and info & (1 << 30) and not result["loading"]:
+        result["return_line"] = lines & 65535
+    if thermal & 4095 and thermal & (4095 << 12):
+        result["thermal"] = _temperature(thermal)
+    return result
+
+
+def first_fault(link):
+    """Read the latest v26 job's snapshot before starting another job."""
+    require_idle(link, images.W7_DDR_GUARD)
+    return decode_fault(submit(link, [FAULT, 0, 0, 0]).out)
+
+
 def submit(link, words):
     result = net.run_job(link, words, cb=24, batches=1, poll=.002, timeout=135)
     if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] in (RUN, RATES):
         raise StaleModel("DDR model no longer staged")
+    if result.status == net.ST_ERROR and result.err[0] == 46 and words[0] == RUN:
+        raise HardwareFault(result.err[1])
     if result.status == net.ST_ERROR and result.err[0] == 51 and words[0] == RUN:
         raise ThermalDrift(result)
     if result.status != net.ST_DONE:
@@ -349,9 +394,23 @@ def run(link, program, seed, slots, mode=None, first=0):
     require_idle(link, program.variant)
     cmd = program.command(seed, slots, mode, first)
     recovery = None
+    def launch():
+        try:
+            return submit(link, cmd)
+        except HardwareFault as exc:
+            if program.variant != images.W7_DDR_GUARD:
+                raise
+            # Preserve the original job failure even if telemetry is unavailable.
+            context = dict(ticket=program.ticket, seed=seed, first=first, slots=slots)
+            try:
+                context["snapshot"] = first_fault(link)
+            except (net.NetError, OSError) as err:
+                context["snapshot_error"] = str(err)
+            raise HardwareFault(exc.status, context) from exc
+
     start = time.perf_counter()
     try:
-        r = submit(link, cmd)
+        r = launch()
     except ThermalDrift as exc:
         if program.variant not in images.MIG_IMAGES or cmd[3] != PROPOSALS:
             raise
@@ -360,7 +419,7 @@ def run(link, program, seed, slots, mode=None, first=0):
         recovery = dict(rejected_sample=exc.sample, discarded_s=exc.wall_s,
                         reset=temperature(link, recalibrate=True, variant=program.variant))
         require_idle(link, program.variant)
-        r = submit(link, cmd)
+        r = launch()
     row, final = decode(program, cmd, r.out)
     if recovery is not None:
         if row["warm_tables"]:

@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0) (
     output wire dram_req,dram_wr,
     output wire hold_reads,
     output wire [15:0] dram_line,
@@ -51,6 +51,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire [31:0] cfg_data,hp_reads,histogram;
     wire [3:0] hp_slot;
     wire [15:0] hp_lookup;
+    wire mass_en;
     wire [191:0] hp_record;
     wire init;
     logic [2:0] outstanding,peak;
@@ -404,7 +405,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign table_word = op_data;
             assign table_data = data;
         end
-        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT)) repair (
+        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD)) repair (.mass_en,
             .profile(repair_profile),.peak_meta,.mixed_reads,.meta_stalls,
             .edge_req,.edge_line,.meta_req,.meta_line,.edge_valid(dram_ack && (!WIDE || state==SERVICE)),.edge_data(dram_result),.clk,.rst,.init,.load(table_we),.begin_rowset,.abort_job(fault),
             .bus_addr(table_addr),.bus_wdata(table_word),.hp_lookup,.data(table_data),.dirty,.done(done[15:0]),.cursor,.slots,
@@ -470,7 +471,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign more_reads = 0;
             assign {hp_slot,parity,hp_record[191:128]} = {search_slot,rx[0],selected_mass};
         end
-        lane_b_ddr_cold #(.PIPE(PIPE),.WIDE(WIDE),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.COMPACT(COMPACT)) cold (.can_start,.reserve,.result_slot,.clk,.rst,.init,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
+        lane_b_ddr_cold #(.PIPE(PIPE),.WIDE(WIDE),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.COMPACT(COMPACT),.GUARD(GUARD)) cold (.mass_en,.can_start,.reserve,.result_slot,.clk,.rst,.init,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
             .patch(auto_patch),.leaf,.delta,.missed(todo),.slot(search_slot),.entry(requests[search_slot]),
             .launch,.request,.rx,.lookup(hp_lookup),.mass(peek_mass),.mass_odd(peek_odd),.mass_high(peek_high),.mass_upper(peek_upper),.selected(selected_mass),
             .fault(cold_fault),.hist_addr(bus_addr[6:0]),.histogram);
@@ -536,6 +537,47 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             if (retire && retiring==0 && |missed) across_rounds <= across_rounds+1;
         end
     end
+    // First fault of this HP setup/run. Shadow the in-order read queue so
+    // a corrupt return is tagged with its own DDR line, not a newer request.
+    wire [31:0] snapshot [8];
+    if (GUARD) begin : diagnostic
+        logic [15:0] lines [8];
+        logic [2:0] push, pop;
+        logic valid;
+        logic [31:0] saved [8];
+        wire [11:0] causes = {
+            replay && !missed[replay_slot], candidate && &candidates,
+            commit && !wr_ready, commit && |overflow, process_rx && !mass,
+            process_rx && !rd_ready, rate_valid && rate_bad, fetch && !rd_ready,
+            auto_fault, cold_fault, hp_fault && !mem_error, mem_error};
+        wire clear = direct && bus_addr==130;
+        always_ff @(posedge clk) begin
+            if (rst || init || clear) begin
+                valid <= 0;
+                saved[0] <= 0;
+                push <= 0;
+                pop <= 0;
+            end else begin
+                if (dram_req && !dram_wr) begin
+                    lines[push] <= dram_line;
+                    push <= push+1'b1;
+                end
+                if (dram_ack && !loading) pop <= pop+1'b1;
+                if (!valid && |causes) begin
+                    valid <= 1;
+                    saved[0] <= {1'b1,dest,slot,replay_slot,cursor,state,causes};
+                    saved[1] <= {dram_line,lines[pop]};
+                    saved[2] <= {missed,dirty};
+                    saved[3] <= candidates;
+                    saved[4] <= events;
+                    saved[5] <= thermal;
+                    saved[6] <= {loading,dram_ack,outstanding,auto_species,hp_lookup};
+                    saved[7] <= {scan_slot,leaf,8'd0};
+                end
+            end
+        end
+        for (genvar i=0;i<8;i++) assign snapshot[i] = saved[i];
+    end
     wire [3:0] which = bus_addr[5:2];
     always_ff @(posedge clk) begin
         bus_rvalid <= bus_re && !peek;
@@ -578,6 +620,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         if (PREFETCH && bus_addr==147) bus_rdata <= meta_stalls;
         if (II2) for (int i=0;i<8;i++)
             if (bus_addr==148+i) bus_rdata <= repair_profile[i];
+        if (GUARD && bus_addr[11:3]==20) bus_rdata <= snapshot[bus_addr[2:0]];
         if (HP && bus_addr==128) bus_rdata <= hp_reads;
         if (HP && bus_addr[11:7]==2) bus_rdata <= histogram;
         if (result && !busy) begin

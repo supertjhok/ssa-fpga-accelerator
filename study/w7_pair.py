@@ -1,4 +1,4 @@
-"""Run matched resident W7 v19–v25 board measurements or audit saved trials."""
+"""Run matched resident W7 v19–v26 board measurements or audit saved trials."""
 import argparse
 import json
 import math
@@ -16,8 +16,8 @@ sys.path.insert(0, str(ROOT))
 from study.w7_prefetch import CASES, MODELS
 from study.w7_wide_compare import match, read, stats
 
-SERIES = {"pair": (19, 20), "quad": (20, 21), "burst": (21, 22), "ii2": (22, 23), "window": (23, 24), "compact": (24, 25)}
-FLAGS = {19: "--prefetch", 20: "--pair", 21: "--quad", 22: "--burst", 23: "--ii2", 24: "--window", 25: "--compact"}
+SERIES = {"pair": (19, 20), "quad": (20, 21), "burst": (21, 22), "ii2": (22, 23), "window": (23, 24), "compact": (24, 25), "guard": (25, 26)}
+FLAGS = {19: "--prefetch", 20: "--pair", 21: "--quad", 22: "--burst", 23: "--ii2", 24: "--window", 25: "--compact", 26: "--guard"}
 
 
 def release(version):
@@ -72,23 +72,27 @@ def coupled_egfr(path):
 
 def timing_cases(series):
     cases = TIMINGS.copy()
-    if series in ("burst", "ii2", "window", "compact"):
+    if series in ("burst", "ii2", "window", "compact", "guard"):
         cases["egfr5"] = f"--model {MODELS}/egfr5.net --T .1 --fixed --repeats 8"
-    if series in ("ii2", "window", "compact"):
+    if series in ("ii2", "window", "compact", "guard"):
         cases["repair"] = CASES["repair"]
-    if series == "compact":
+    if series in ("compact", "guard"):
         cases["escape60"] = f"--model {MODELS}/escape60.net --T .04 --fixed --repeats 6"
+    if series == "guard":
+        cases["short8"] = f"--model {MODELS}/short8.net --T .5 --capacity 64 --pin-count 0 --repeats 8"
     return cases
 
 
 def energy_cases(series):
     cases = ENERGY.copy()
-    if series in ("burst", "ii2", "window", "compact"):
+    if series in ("burst", "ii2", "window", "compact", "guard"):
         cases["egfr5"] = ("egfr5", .1, 5, 30)
-    if series in ("ii2", "window", "compact"):
+    if series in ("ii2", "window", "compact", "guard"):
         cases["repair"] = ("repair", .1, 5, 180)
-    if series == "compact":
+    if series in ("compact", "guard"):
         cases["escape60"] = ("escape60", .04, 5, 100)
+    if series == "guard":
+        cases["short8"] = ("short8", .5, 0, 30)
     return cases
 
 
@@ -135,7 +139,9 @@ def staged(link, variant, port, series="pair", *, mark=None):
         print("Idle", report["idle"]["board_W"], "W", flush=True)
         for name, (model, horizon, count, jobs) in energy_cases(series).items():
             path = resolve(model) if model == "BCR" else ROOT/MODELS/f"{model}.net"
-            program = ddr.compile_model(Model.load(path), horizon, variant=variant)
+            program = ddr.compile_model(Model.load(path), horizon, 64 if name == "short8" else 4096, variant)
+            if name == "short8" and program.sizes != [64]*128:
+                raise ValueError("expected 128 single-group blocks")
             pins = program.pins[:count]
             oracle = program.lane.run(16, 73, deferred=True)
             ddr.upload(link, program)
@@ -167,7 +173,7 @@ def staged(link, variant, port, series="pair", *, mark=None):
                              thermal_replays=sum(bool(r.get("thermal_replay")) for r, _ in results),
                              first_c=results[0][0]["thermal_before"]["die_c"],
                              last_c=results[-1][0]["thermal_after"]["die_c"])
-                if series in ("ii2", "window", "compact"):
+                if series in ("ii2", "window", "compact", "guard"):
                     trial["updates"] = sum(r["updates"] for r, _ in results)
                     trial["service_cycles"] = sum(r["scheduler_cycles"]["service"] for r, _ in results)
                     if "repair_cycles" in results[0][0]:
@@ -178,7 +184,7 @@ def staged(link, variant, port, series="pair", *, mark=None):
                       round(trial["board_J_per_event"]*1e9, 2), "nJ/event", flush=True)
             report[name] = dict(model=model, T=horizon, seed=73, slots=16, pins=pins, jobs=jobs,
                                 ticket=program.ticket, trials=trials)
-        if mark or series in ("window", "compact"):
+        if mark or series in ("window", "compact", "guard"):
             report["idle_after"] = idle()
     return report
 
@@ -319,7 +325,7 @@ def compare(folder, series="pair"):
     versions = SERIES[series]
     print(f"v{versions[0]} / v{versions[1]}   FPGA ms, staged M/s, first s and repeat ms")
     names = list(timing_cases(series))
-    if series in ("burst", "ii2", "window", "compact") and any(folder.glob(f"w7_{series}_*_bcr_repeat.json")):
+    if series in ("burst", "ii2", "window", "compact", "guard") and any(folder.glob(f"w7_{series}_*_bcr_repeat.json")):
         names.append("bcr_repeat")
     for name in names:
         a, b = [read(folder, v, name, series=series) for v in versions]
@@ -361,7 +367,7 @@ def compare(folder, series="pair"):
                 d["board"]["image_id"] != images.RELEASES[variant]):
             raise ValueError("wrong resident release")
         audit_window(d["staged"]["idle"])
-        if series in ("window", "compact"):
+        if series in ("window", "compact", "guard"):
             audit_window(d["staged"]["idle_after"])
         data.append(d)
     print("Idle W", *[d["staged"]["idle"]["board_W"] for d in data])
@@ -377,7 +383,7 @@ def compare(folder, series="pair"):
             for key in ("board_meter", "board_channel", "board_events", "misses", "checked" if name in cases else "pins"):
                 if x[key] != y[key]:
                     raise ValueError(f"{name} differs on {key}")
-            if series in ("ii2", "window", "compact") and name in cases:
+            if series in ("ii2", "window", "compact", "guard") and name in cases:
                 if x["updates"] != y["updates"]:
                     raise ValueError(f"{name} updates differ")
                 for version, row in zip(versions, (x, y)):
@@ -395,13 +401,13 @@ def compare(folder, series="pair"):
                 latency = f" {median(r['end_to_end_s'] for r in rows):.4f} s end to end"
             return f"{rate/1e6:.3f} M/s {w:.3f} W {nj:.2f} nJ{latency}"
         print(name, summarize(a), "/", summarize(b))
-        if series in ("window", "compact") and not session:
+        if series in ("window", "compact", "guard") and not session:
             def incremental(d, case):
                 idle = (d["staged"]["idle"]["board_W"] + d["staged"]["idle_after"]["board_W"])/2
                 return median((r["board_W"]-idle)*r["board_window_s"]*1e9/r["board_events"]
                               for r in case["trials"])
             print("  DC above idle nJ/event", *(f"{incremental(d, case):.2f}" for d, case in zip(data, (a,b))))
-        if series in ("ii2", "window", "compact") and name in cases and b["trials"][0]["updates"]:
+        if series in ("ii2", "window", "compact", "guard") and name in cases and b["trials"][0]["updates"]:
             counters = [row["repair_cycles"] for row in b["trials"]]
             print(f"   v{versions[1]} cycles/update", *(f"{k}={median(c[k]/c['issue'] for c in counters):.3f}"
                                           for k in counters[0] if k not in ("issue", "gap")))
@@ -410,7 +416,7 @@ def compare(folder, series="pair"):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("folder", nargs="?", type=Path, default=ROOT/"study/results")
-    ap.add_argument("--series", choices=SERIES, default="pair", help="pair compares v19/v20, quad compares v20/v21, burst compares v21/v22, ii2 compares v22/v23, window compares v23/v24, compact compares v24/v25")
+    ap.add_argument("--series", choices=SERIES, default="pair", help="pair compares v19/v20, quad compares v20/v21, burst compares v21/v22, ii2 compares v22/v23, window compares v23/v24, compact compares v24/v25, guard compares v25/v26")
     ap.add_argument("--measure", type=int, choices=FLAGS)
     ap.add_argument("--part", choices=("timings", "energy", "both"), default="both")
     ap.add_argument("--board-meter", default="auto")
@@ -420,7 +426,7 @@ if __name__ == "__main__":
             ap.error(f"--series {args.series} expects versions {SERIES[args.series]}")
         from stage3.w7_memory_cases import generate
         generate(ROOT/MODELS)
-        if args.series in ("burst", "ii2", "window", "compact"):
+        if args.series in ("burst", "ii2", "window", "compact", "guard"):
             coupled_egfr(ROOT/MODELS/"egfr5.net")
         args.folder.mkdir(exist_ok=True, parents=True)
         if args.part != "energy":

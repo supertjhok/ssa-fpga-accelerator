@@ -182,9 +182,9 @@ def compare(folder, series="burst"):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("folder", nargs="?", type=Path, default=ROOT/"study/results")
-    ap.add_argument("--series", choices=("burst", "ii2", "window", "compact"), default="burst")
+    ap.add_argument("--series", choices=("burst", "ii2", "window", "compact", "guard"), default="burst")
     operation = ap.add_mutually_exclusive_group()
-    operation.add_argument("--measure", choices=(21,22,23,24,25), type=int)
+    operation.add_argument("--measure", choices=(21,22,23,24,25,26), type=int)
     operation.add_argument("--check-batches", action="store_true")
     ap.add_argument("--board-meter", default="auto")
     ap.add_argument("--cycles", type=int, default=10)

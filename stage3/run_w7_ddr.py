@@ -21,6 +21,7 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--guard", images.W7_DDR_GUARD, "first-fault recording, gated memory and early group selection"),
         ("--compact", images.W7_DDR_COMPACT, "compact records and 16-group selection"),
         ("--window", images.W7_DDR_WINDOW, "32-token repair prefetch and seven shared reads"),
         ("--ii2", images.W7_DDR_II2, "two-clock repair and memory stall counters"),
@@ -240,6 +241,10 @@ def main():
             results["calibration_checks"] = check_recalibration(link, name)
         if args.check_capacity:
             results["capacity_checks"] = check_capacity(link, name)
+        if name == images.W7_DDR_GUARD:
+            results["first_fault"] = ddr.first_fault(link)
+            if results["first_fault"] is not None:
+                raise RuntimeError(f"unexpected PL fault: {results['first_fault']}")
         results["startup_checks_s"] = time.perf_counter()-check_start
     try:
         before = time.perf_counter()

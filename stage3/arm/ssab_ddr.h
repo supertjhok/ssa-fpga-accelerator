@@ -359,6 +359,17 @@ static void simulate(void) {
 static void run_program(const u32 *a,u32 words) {
     if (nsp || nval || words<4) fail(30,words);
 #ifdef SSA_W7_MIG
+#ifdef SSA_W7_GUARD
+    // Read-only, valid until the next HP setup. Clear unused words
+    // when no snapshot is present. Do not disturb the current model.
+    if (a[0]==0x57474435u) {
+        if (words!=4 || a[1] || a[2] || a[3] || out_cap<8) fail(30,words);
+        out[0]=REG[160];
+        for (u32 i=1;i<8;i++) out[i]=out[0] ? REG[160+i] : 0;
+        nout=8;
+        return;
+    }
+#endif
     if (a[0]==THERMAL) {
         if (words!=4 || a[1]>1 || a[2] || a[3] || out_cap<2) fail(50,4);
         out[0]=temperature_status();

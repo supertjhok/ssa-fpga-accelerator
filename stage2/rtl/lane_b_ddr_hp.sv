@@ -199,7 +199,8 @@ endmodule
 // After drain, walk up to 64 group sums then up to 64 exact masses via
 // the repair RAM's idle read port. Signed deltas are applied modulo 2^64
 // under the repair engine's checked global sum. No stale DDR tree copies.
-module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, II2=0, COMPACT=0) (
+module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, II2=0, COMPACT=0, GUARD=0) (
+    output wire mass_en,
     output wire can_start,reserve,
     output wire [3:0] result_slot,
     input wire clk,rst,init,load,
@@ -227,12 +228,14 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, 
     typedef enum logic [2:0] {IDLE,PICK,BEGIN_GROUP,GROUPS,LEAVES} phase_t;
     phase_t phase;
     logic [15:0] first [128];
+    logic single_group [128];
     logic [31:0] counts [128];
     logic [6:0] page;
     logic [5:0] group_idx;
     assign histogram = counts[hist_addr];
     wire map = load && addr==30;
     always_ff @(posedge clk) begin
+        if (map && GUARD) single_group[value[22:16]] <= value[23];
         if (map) first[value[22:16]] <= PIPE ? value[15:0] : {1'b0,value[14:0]};
         if (map || phase==BEGIN_GROUP)
             counts[map ? value[22:16] : page] <= map ? 0 : counts[page]+1;
@@ -294,6 +297,7 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, 
         logic [5:0] gi,li;
         logic active,gerror,lerror;
         logic [3:0] owner;
+        assign mass_en = active;
         wire take = phase==LEAVES && !active;
         assign can_start = phase==IDLE || (BURST && take);
         assign result_slot = owner;
@@ -311,7 +315,9 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, 
                 assign m[k] = !lvalid[4] && start[2:0]>k ? 64'd0 : line[k*64 +: 64];
             end
             if (COMPACT) begin : packed_groups
-                lane_b_compact_groups sums (.clk,.rst,.init,.map,.fill,.patch,.value,.data,.delta,
+                lane_b_compact_groups #(.GUARD(GUARD)) sums (.clk,.rst,.init,.map,.fill,.patch,.value,.data,.delta,
+                    .pick(phase==PICK),.prefetch_page(entry[70:64]),
+                    .scanning(phase==BEGIN_GROUP || phase==GROUPS),
                     .read_g,.residual(gr),.hit(gh),.diff(gd));
             end else lane_b_ddr_prefix8 groups (.clk,.mass(totals_q),.residual(gr),.hit(gh),.diff(gd),.weight());
             lane_b_ddr_prefix8 leaves (.clk,.mass(m),.residual(lr),.hit(lh),.diff(ld),.weight);
@@ -325,7 +331,10 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, 
             wire [12:0] word_index = start[15:3]+li;
             wire [2:0] winner = earliest(lh);
             always_ff @(posedge clk) begin
-                gvalid <= {gvalid[GL-2:0],phase==GROUPS};
+                // Start prefetch two clocks early. PICK supplies the page
+                // index, BEGIN_GROUP reads its first row while the block
+                // start and histogram are being accessed.
+                gvalid <= {gvalid[GL-2:0],phase==GROUPS || (GUARD && (phase==PICK || phase==BEGIN_GROUP))};
                 if (rst || init) begin
                     phase <= IDLE;
                     gvalid <= 0;
@@ -345,7 +354,11 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, 
                     end
                     BEGIN_GROUP: begin
                         row <= first[page];
-                        phase <= GROUPS;
+                        if (GUARD && single_group[page]) begin
+                            group_lane <= 0;
+                            rem[0] <= gr;
+                            phase <= LEAVES;
+                        end else phase <= GROUPS;
                     end
                     GROUPS: begin
                         group_idx <= group_idx+GW;
@@ -673,7 +686,9 @@ endmodule
 // page at floor(first/1024)+page leaves room for its partial last row.
 // At 61,440 reactions and 128 pages every live row fits in 188 words.
 // Each bank accepts one forwarded patch every two clocks.
-module lane_b_compact_groups (
+module lane_b_compact_groups #(parameter bit GUARD=0) (
+    input wire pick, scanning,
+    input wire [6:0] prefetch_page,
     input wire clk, rst, init, map, fill, patch,
     input wire [31:0] value,
     input wire [63:0] data, delta, residual,
@@ -684,12 +699,21 @@ module lane_b_compact_groups (
     logic [7:0] bases [128];
     wire [12:0] address = fill ? value[12:0] : read_g;
     logic [7:0] row, row1, row2;
+    logic [3:0] pending;
+    logic scan_q;
+    wire next_row = scanning && |pending;
     logic [3:0] column;
     logic [63:0] value_q, change;
     logic patch_q, fill_q;
     always_ff @(posedge clk) begin
         if (map) bases[value[22:16]] <= {1'b0,value[22:16]} + value[15:10];
-        row <= bases[address[12:6]] + address[5:4];
+        // At most four rows. The first valid total covering the
+        // residual wins, so speculative reads can stop after row 3.
+        pending <= pick ? 4'b1111 : {1'b0,pending[3:1]};
+        scan_q <= next_row;
+        if (GUARD && pick) row <= bases[prefetch_page];
+        else if (GUARD && next_row) row <= row+1'b1;
+        else row <= bases[address[12:6]] + address[5:4];
         row1 <= row;
         row2 <= row1;
         column <= address[3:0];
@@ -704,7 +728,7 @@ module lane_b_compact_groups (
         logic [63:0] a, revised, forwarded;
         logic bypass, update, commit;
         always_ff @(posedge clk) begin
-            a <= ram[row];
+            if (!GUARD || next_row || patch_q) a <= ram[row];
             bypass <= commit && row==row2;
             forwarded <= revised;
             update <= !rst && !init && patch_q && column==p;
@@ -720,8 +744,10 @@ module lane_b_compact_groups (
     logic [63:0] acc [4][16];
     for (genvar k=0;k<16;k++) begin : scan
         always_ff @(posedge clk) begin
-            if (k==0) acc[0][k] <= sums[k];
-            else acc[0][k] <= sums[k]+sums[k-1];
+            if (!GUARD || scan_q) begin
+                if (k==0) acc[0][k] <= sums[k];
+                else acc[0][k] <= sums[k]+sums[k-1];
+            end
         end
         for (genvar j=1;j<4;j++) begin : level
             always_ff @(posedge clk) begin

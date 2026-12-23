@@ -68,7 +68,11 @@ static void load_repair_tables(void) {
     }
     for (u32 id=0;id<blocks;id++) {
 #ifdef SSA_W7_DDR_HP
-        emit(30,(id<<16)|page[id].first); // also resets the cold histogram
+        u32 mapping=(id<<16)|page[id].first; // also resets the cold histogram
+#ifdef SSA_W7_GUARD
+        if (page[id].size<=64) mapping|=1u<<23;
+#endif
+        emit(30,mapping);
 #endif
         if (warm && !(changed[id/32]&(1u<<(id%32)))) continue;
         Block p=page[id];
@@ -198,7 +202,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_COMPACT)
+#if defined(SSA_W7_GUARD)
+    if (REG[0]!=0x55c60101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_COMPACT)
     if (REG[0]!=0x55c50101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_WINDOW)
     if (REG[0]!=0x55c40101u || (REG[1]&1)) fail(39,0);

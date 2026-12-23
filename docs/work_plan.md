@@ -138,6 +138,11 @@ through the supervisor).
 
 ## 5. Log
 
+- 2026-12-22. [W7 hardware v26](w7_ddr_guard.md) added first-fault
+  telemetry, read enables and early cold selection. Both images passed
+  24,576 trajectories in a fresh comparison. Idle VCCINT dropped 28%
+  and all-cold BCR throughput rose 2.6% versus v25. The earlier fault
+  did not recur. Keep the diagnostic image available for longer runs.
 - 2026-12-22. [W7 hardware v25](w7_ddr_compact.md) tested compact
   repair records and 16-way group selection together over 10G.
   Strided throughput rose 27% and the 1,024-trajectory diffuse decay

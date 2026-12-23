@@ -1,6 +1,11 @@
 `timescale 1ns/1ps
 // Check exact boundaries at both levels, independently of the SSA RNG.
 module tb_lane_b_ddr_pair;
+`ifdef DDR_GUARD
+    localparam bit GUARD=1;
+`else
+    localparam bit GUARD=0;
+`endif
 `ifdef DDR_COMPACT
     localparam bit COMPACT=1;
 `else
@@ -37,7 +42,7 @@ module tb_lane_b_ddr_pair;
         pipeline[0] <= {memory[lookup+7],memory[lookup+6],memory[lookup+5],memory[lookup+4],memory[lookup+3],memory[lookup+2],memory[lookup+1],memory[lookup]};
         for (int i=1;i<=3;i++) pipeline[i] <= pipeline[i-1];
     end
-    lane_b_ddr_cold #(.PIPE(1),.WIDE(1),.PAIR(1),.QUAD(QUAD),.BURST(BURST),.II2(II2),.COMPACT(COMPACT)) dut (
+    lane_b_ddr_cold #(.PIPE(1),.WIDE(1),.PAIR(1),.QUAD(QUAD),.BURST(BURST),.II2(II2),.COMPACT(COMPACT),.GUARD(GUARD)) dut (
         .clk,.rst,.load,.addr,.value,.data,.patch,.leaf,.delta,.launch,.init(1'b0),
         .entry({7'd127,residual}),.missed(16'h8000),.can_start,.request,.rx,.lookup,
         .mass(pipeline[3][63:0]),.mass_odd(pipeline[3][127:64]),.mass_high(pipeline[3][255:128]),.mass_upper(pipeline[3][511:256]),.selected,.result_slot,
@@ -148,6 +153,24 @@ module tb_lane_b_ddr_pair;
                 check(sum,base+i);
                 sum+=memory[base+i];
                 check(sum-1,base+i);
+            end
+        end
+        if (GUARD) begin
+            // A block can end inside a group, at any leaf alignment.
+            // Poison the group totals so this must take the bypass.
+            for (int n=1;n<=64;n++) begin
+                load=1;
+                addr=30;
+                value=(1<<23)+(127<<16)+4095;
+                @(negedge clk);
+                addr=31;
+                value=127<<6;
+                data=0;
+                @(negedge clk);
+                load=0;
+                for (int i=0;i<n;i++) memory[4095+i]=1;
+                check(0,4095);
+                check(n-1,4094+n);
             end
         end
         $display("PASS paired selector boundaries and %0d aligned and unaligned endpoints", BURST ? 65536 : 32768);

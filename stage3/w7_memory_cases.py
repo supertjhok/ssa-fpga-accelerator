@@ -37,6 +37,9 @@ def generate(folder):
         # so a stale or swapped half-record changes the computed repair.
         ("mixed", ["1 A 4000", "2 B 5000", "3 C 6000"],
          (f"{j%3+1} 0 0.000{3+j%5}" for j in range(32769))),
+        # 128 all-cold, single-group blocks at capacity 64.
+        ("short8", [f"{j+1} A{j} 100000" for j in range(128)],
+         (f"0 {j%128+1} 10" for j in range(8192))),
         # Equal-weight blocks, 20% cold with four banks, all hot with five.
         ("five", [f"{j+1} A{j} 100000" for j in range(128)],
          (f"0 {j%128+1} 10" for j in range(20480))),
@@ -79,7 +82,7 @@ def verify(folder, variant, sweep=False):
         if variant in images.WIDE_IMAGES:
             cases.extend([(folder/"mixed.net", .05), (folder/"decay60.net", .02)])
             cases.append((folder/"stride60.net", .04))
-        if variant == images.W7_DDR_COMPACT:
+        if variant in (images.W7_DDR_COMPACT, images.W7_DDR_GUARD):
             cases.append((folder/"escape60.net", .04))
         for path, horizon in cases:
             p = ddr.compile_model(Model.load(path), horizon, variant=variant)
@@ -91,7 +94,7 @@ def verify(folder, variant, sweep=False):
                     row, counts = ddr.run(link, p, seed, 16, pins)
                     validate(row, counts, reference, p.sizes)
                     if variant in images.WIDE_IMAGES:
-                        external = (path.stem == "escape60" if variant == images.W7_DDR_COMPACT
+                        external = (path.stem == "escape60" if variant in (images.W7_DDR_COMPACT, images.W7_DDR_GUARD)
                                     else path.stem in ("mixed", "decay60", "stride60"))
                         if bool(row["metadata_reads"]) != external:
                             raise RuntimeError(f"unexpected external repair traffic for {path.stem}")
@@ -104,7 +107,7 @@ def verify(folder, variant, sweep=False):
             if variant in images.II2_IMAGES and path.stem == "repair":
                 if any(not r["repair_cycles"]["two_clock_issues"] for r in case["runs"]):
                     raise RuntimeError("local rows did not issue at interval two")
-            if variant in images.BURST_IMAGES and variant != images.W7_DDR_COMPACT and path.stem == "stride60":
+            if variant in images.BURST_IMAGES and variant not in (images.W7_DDR_COMPACT, images.W7_DDR_GUARD) and path.stem == "stride60":
                 if max(r["peak_metadata_reads"] for r in case["runs"]) != 7:
                     raise RuntimeError("strided dependency rows did not exercise all seven read credits")
             report["cases"].append(case)
@@ -218,7 +221,8 @@ if __name__ == "__main__":
                               ("prefetch", "v19 concurrent repair prefetch"), ("pair", "v20 paired cold search"),
                               ("quad", "v21 four-way cold search"), ("burst", "v22 pipelined repair"),
                               ("ii2", "v23 two-clock repair"), ("window", "v24 32-token repair"),
-                              ("compact", "v25 compact records and group selector")):
+                              ("compact", "v25 compact records and group selector"),
+                              ("guard", "v26 first fault, bank enables and short selection")):
         release.add_argument("--"+name, action="store_const", dest="release", const=name, help=description)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sweep", action="store_true", help="verify BCR at each slot count instead of pin stress")
@@ -229,8 +233,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if (args.sweep or args.session or args.soak) and not args.verify:
         parser.error("--sweep, --soak and --session require --verify JSON")
-    if args.soak and args.release not in ("window", "compact"):
-        parser.error("--soak requires --window or --compact")
+    if args.soak and args.release not in ("window", "compact", "guard"):
+        parser.error("--soak requires --window, --compact or --guard")
     folder = Path(__file__).resolve().parent/"build"/"w7_memory_cases"
     generate(folder)
     if args.verify:

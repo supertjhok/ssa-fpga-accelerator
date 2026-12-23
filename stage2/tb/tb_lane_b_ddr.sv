@@ -42,6 +42,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit WINDOW=0;
 `endif
+`ifdef DDR_GUARD
+    localparam bit GUARD=1;
+`else
+    localparam bit GUARD=0;
+`endif
 `ifdef DDR_COMPACT
     localparam bit COMPACT=1;
 `else
@@ -83,7 +88,7 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
@@ -422,6 +427,12 @@ module tb_lane_b_ddr;
                 if (flip && op==2) begin
                     do rd(1,status); while (status[0]);
                     if (!status[2]) $fatal(1,"undetected DQ25 corruption on line %d",flip);
+                    if (GUARD) begin
+                        rd(160,field);
+                        if ({field[31],field[11:0]}!==13'h1001) $fatal(1,"wrong first cause %h",field);
+                        rd(161,field);
+                        if (field[15:0]!==flip[15:0]) $fatal(1,"wrong failing line %h vs %d",field,flip);
+                    end
                     rejected++;
                     collect=1;
                     continue;
@@ -472,6 +483,10 @@ module tb_lane_b_ddr;
                 wr(130,1);
                 do rd(1,status); while (status[0]);
                 if (!status[2]) $fatal(1,"failed to reject HP read error %d",inject);
+                if (GUARD) begin
+                    rd(160,field);
+                    if ({field[31],field[11:0]}!==13'h1002) $fatal(1,"wrong HP cause %h",field);
+                end
             end
         end
         if (WINDOW && high_water!=7) $fatal(1,"missing seven-read coverage");

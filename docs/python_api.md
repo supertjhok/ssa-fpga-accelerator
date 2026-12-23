@@ -57,8 +57,8 @@ with Session("third_party/catalyst_models/BCR.net", 0.1,
     print(point.chunks[0]["w7"]["uploads"])
 ```
 
-A compiled v21–v25 W7 session preserves the reaction permutation and
-the initial partition. v22 through v25 can send one indexed update per changed rate
+A compiled v21–v26 W7 session preserves the reaction permutation and
+the initial partition. v22 through v26 can send one indexed update per changed rate
 in a single mailbox job. An incompatible or missing base requires the
 full packed model. For fixed-size W7-only sweeps the previous point's
 event count may supply a latency estimate, labeled `previous W7 rate point`.
@@ -143,9 +143,10 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   to change the default sibling directory `SSA_ZC706_images`.
 - `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
-  compares predicted repair traffic and chooses up to five blocks for v16 through v25. When both
-  v24 and [experimental v25](w7_ddr_compact.md) are installed, automatic
-  selection prefers v24. The board tools expose v25 via `--compact`.
+  compares predicted repair traffic and chooses up to five blocks for v16 through v26.
+  Automatic image selection still prefers v24 when installed. The board
+  tools expose [v25](w7_ddr_compact.md) via `--compact` and
+  [v26](w7_ddr_guard.md) via `--guard`.
   The earlier proposal engines can accept up to four.
   `order` lists original zero-based reaction indices in packed order, `sizes`
   gives the length of each block, and `pins` lists resident block indices.
@@ -160,7 +161,7 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   The [v13 counters](w7_ddr_auto.md) include `cache`, `pin_history`,
   `warm_tables` (groups that reused FPGA tables), `load_s`, `repair_s`
   and `cold_refreshes`. Service time is part of simulation time.
-  On [v23](w7_ddr_ii2.md), [v24](w7_ddr_window.md) and [v25](w7_ddr_compact.md), each FPGA group exposes
+  On [v23](w7_ddr_ii2.md), [v24](w7_ddr_window.md), [v25](w7_ddr_compact.md) and [v26](w7_ddr_guard.md), each FPGA group exposes
   `result.chunks[i]["w7"]["dram"][j]["repair_cycles"]`. At 200 MHz,
   multiply cycles by 5 ns. The launch total covers issue, mandatory
   separation, CSR line waits, token waits and metadata waits. Add row
@@ -177,7 +178,12 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   includes the rejected sample, discarded wall time and reset details.
   Use `ddr.temperature(link)`
   for a live sample or `ddr.temperature(link, recalibrate=True)` to
-  recalibrate an idle v15–v25 server. Its next job repopulates PL memory.
+  recalibrate an idle v15–v26 server. Its next job repopulates PL memory.
+  On an idle v26 board, `ddr.first_fault(link)` returns a decoded
+  snapshot or `None`. Read it before the next hardware setup. A PL
+  error 46 raises `ddr.HardwareFault`. On v26 its `context` carries
+  the job ticket, seed, first stream, slot count and snapshot or a
+  telemetry error. The failed job is never automatically retried.
   From [v16](w7_ddr_pipe.md), `peak_reads` gives the largest number of
   outstanding reads between the lane and memory bridge in each group.
   [v17](w7_ddr_flow.md) adds `scheduler_cycles` to each group in `dram`.

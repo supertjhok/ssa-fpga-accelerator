@@ -142,6 +142,14 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [61,440-reaction decay](study/results/w7_quad_21_decay60.json) | Four-way cold selection, W7 v21 | **5.337 M/s** |
 | [61,440-reaction decay](study/results/w7_burst_22_decay60.json) | Eight-way cold selection and pipelined repair, W7 v22 | **6.440 M/s** |
 
+[W7 v26](docs/w7_ddr_guard.md) records the first FPGA fault, enables
+memory banks on demand and starts cold selection earlier. In fresh
+10G measurements versus v25, idle PL core and BRAM power fell from
+**4.735 to 3.402 W**. On 1,024 trajectories of the 61,440-reaction
+decay case, warm file-to-JSON time fell from **3.235 to 3.159 s** and
+board input energy from **2.963 to 2.579 µJ/event**. Select the archived
+diagnostic image with `--guard` in the W7 board tools.
+
 [W7 v25](docs/w7_ddr_compact.md) adds programmable compact repair records
 and a 16-way group search. On the ZC706, 61,440-reaction strided repair
 reached **2.047 M events/s** (+27% over v24). Gross PL core and BRAM
