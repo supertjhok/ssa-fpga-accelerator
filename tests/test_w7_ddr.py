@@ -66,7 +66,8 @@ def test_ddr_release_flags():
         assert parser.parse_args([]).variant == default
         for flag, version in (("--v12", 12), ("--proposals", 12), ("--auto", 13),
                               ("--hp", 14), ("--mig", 15), ("--pipe", 16),
-                              ("--flow", 17), ("--wide", 18), ("--prefetch", 19), ("--pair", 20), ("--quad", 21), ("--burst", 22), ("--ii2", 23), ("--window", 24), ("--compact", 25), ("--guard", 26)):
+                              ("--flow", 17), ("--wide", 18), ("--prefetch", 19), ("--pair", 20), ("--quad", 21), ("--burst", 22), ("--ii2", 23), ("--window", 24), ("--compact", 25), ("--guard", 26),
+                              ("--ext", 27), ("--sparse", 28)):
             assert images.W7_SERVERS[parser.parse_args([flag]).variant] == version
         with pytest.raises(SystemExit):
             parser.parse_args(["--wide", "--prefetch"])
@@ -332,7 +333,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:15] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:16] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())
@@ -576,3 +577,80 @@ def test_ext_batch_round_trip(ext_capture, monkeypatch, model):
     assert [r["request"] for r, _ in groups] == [1, 0]
     assert [r["udp"]["retries"] for r, _ in groups] == [1, 0]
     assert all(len(x) == 16*len(p.lane.initial) for _, x in groups)
+
+
+@pytest.fixture(scope="module")
+def sparse_capture(tmp_path_factory):
+    flags = "PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 WINDOW COMPACT GUARD EXT SPARSE"
+    return build(tmp_path_factory, "-DW7_CAPTURE", *["-DSSA_W7_"+flag for flag in flags.split()])
+
+
+def sparse_program(x0=(1, 0), bounds="auto"):
+    # Interleaved disappearance/reappearance, a repeated factor and a
+    # source. Shared minima are often zero even when one slot is active.
+    reactions = [Reaction(a, b, c, c, str(c)) for a, b, c in [
+        ({0: 1}, {1: 1}, 3.), ({1: 1}, {0: 1}, 2.), ({0: 2}, {}, 1.),
+        ({}, {0: 1}, 1.), ({1: 1}, {}, .5)]]
+    nw = Network("boundary", ["x", "y"], list(x0), reactions, {})
+    return ddr.compile_model(SimpleNamespace(network=nw), 2., 2, images.W7_DDR_SPARSE,
+                             cache=False, bounds=bounds)
+
+
+@pytest.mark.skipif(not EXE.is_file(), reason="requires lane_b.exe")
+@pytest.mark.parametrize("slots", [1, 5, 16])
+@pytest.mark.parametrize("initial", [(1, 0), (7, 8)])
+def test_sparse_oracles(sparse_capture, slots, initial):
+    p = sparse_program(initial)
+    assert p.policy == "sparse"
+    assert [p.lane.upper(i) for i in (0, 1, 7, 8, 9, 10, 11, 0xffffff)] == [0, 1, 7, 9, 10, 11, 13, 0xffffff]
+    cmd = p.command(81, slots, ddr.SOFTWARE, first=9)
+    assert cmd[5] & 128
+    ref = p.lane.run(slots, 81, trace=True, deferred=True, first=9)
+    assert p.lane.reference(slots, 81, deferred=True, first=9) == (ref["trace"], ref["final"])
+    answer = sparse_capture(*p.chunks(), cmd)
+    answer.check_returncode()
+    row, final = ddr.decode(p, cmd, [v for v, in struct.iter_unpack("<I", answer.stdout[8:])])
+    row["events"], = struct.unpack("<Q", answer.stdout[:8])
+    validate(row, final, ref, p.sizes)
+
+
+def test_sparse_priority_and_preflight(monkeypatch):
+    assert w7.pl_hz(images.W7_DDR_SPARSE) == 1e9/6
+    assert w7.pl_hz(images.W7_DDR_EXT) == 200e6
+    monkeypatch.setenv("SSA_MODEL_CACHE", "off")
+    for initial, preferred in [([0, 16], images.W7_DDR_SPARSE), ([0, 17], images.W7_DDR_WINDOW)]:
+        options = w7.ddr_candidates(initial)
+        assert options[0] == preferred and sorted(options) == sorted(w7.DDR_IMAGES)
+        extended = w7.ddr_candidates(initial, images.EXTENDED_IMAGES)
+        assert extended[0] == (images.W7_DDR_SPARSE if sum(initial) == 16 else images.W7_DDR_EXT)
+        network = Network("counts", ["x", "y"], initial, [Reaction({}, {0: 1}, 1., 1., "1")], {})
+        problem = E.Problem(SimpleNamespace(network=network), 1.)
+        engine = E.BoardB()
+        engine.variant = images.W7_DDR_SPARSE
+        assert engine.compile(problem).sparse_bounds == (preferred == engine.variant)
+
+
+def test_sparse_policy_switch(sparse_capture):
+    from ssafpga import ddr_cache
+    p = sparse_program()
+    legacy = replace(p, bounds="legacy")
+    assert p.lane.sparse_bounds and not legacy.lane.sparse_bounds
+    assert legacy.upper_total > p.upper_total
+    assert p.ticket == legacy.ticket and p.identity == legacy.identity
+    assert ddr_cache.feedback_path(p, 16) != ddr_cache.feedback_path(legacy, 16)
+    assert sparse_program((500, 0)).policy == "legacy"
+    assert sparse_program((500, 0), "sparse").policy == "sparse"
+    with pytest.raises(ValueError):
+        replace(p, variant=images.W7_DDR_EXT, bounds="sparse")
+    with pytest.raises(ValueError):
+        replace(p, bounds="bad")
+    # Mock HP0 emits headers and 16 all-zero mask words, with no events.
+    cmds = [q.command(17, 16, [0]) for q in (p, p, legacy, legacy, p)]
+    reply = sparse_capture(*p.chunks(), *cmds)
+    reply.check_returncode()
+    width = 41 + len(p.sizes) + 16
+    raw = [v for v, in struct.iter_unpack("<I", reply.stdout)]
+    assert raw[12::width] == [0, 1, 0, 1, 0]
+    bad = cmds[0].copy()
+    bad[5] |= 256
+    assert b"error 44" in sparse_capture(*p.chunks(), bad).stderr

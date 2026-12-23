@@ -16,7 +16,7 @@ typedef struct {
     uint64_t lower;
 } Reaction;
 
-static int M, N, K, P = 1, ft, frac;
+static int M, N, K, P = 1, ft, frac, sparse_bounds;
 static uint64_t end, *tree, *tally, *selected;
 static uint32_t *x, *lo, *hi;
 static Reaction *rx;
@@ -69,7 +69,7 @@ static void update(int j) {
 
 static void bounds(int i, uint32_t a, uint32_t b) {
     lo[i] = a - a/10;
-    uint32_t v = b + (b+9)/10;
+    uint32_t v = sparse_bounds && b < 8 ? b : b + (b+9)/10;
     hi[i] = v < CMAX ? v : CMAX;
 }
 
@@ -176,7 +176,16 @@ static void simulate(Rng base, int banks, int trace, int deferred) {
                         if (y > mx) mx = y;
                         slow_reads++;
                     }
+                    uint32_t old_hi = hi[s], old_lo = lo[s];
                     bounds(s, mn, mx);
+                    if (sparse_bounds && old_hi == hi[s]) {
+                        // PL acceptance always tests the actual rate. Maintain
+                        // the C-only early acceptance shortcut independently.
+                        if (old_lo != lo[s])
+                            for (int q = start[s]; q < start[s+1]; q++)
+                                rx[edges[q]].lower = propensity(&rx[edges[q]], lo);
+                        continue;
+                    }
                     for (int q = start[s]; q < start[s+1]; q++) { update(edges[q]); updates++; }
                 }
                 ndirty = 0;
@@ -228,7 +237,7 @@ static void simulate(Rng base, int banks, int trace, int deferred) {
                 int s = r->dest[a], v = (int)row[s]+r->delta[a];
                 if (v < 0 || v > CMAX) die("count overflow");
                 row[s] = v;
-                if (row[s] >= lo[s] && row[s] <= hi[s]) continue;
+                if (row[s] >= lo[s] && row[s] <= hi[s] && !(sparse_bounds && !v)) continue;
                 exits++;
                 if (deferred) {
                     if (restart < 0) restart = k;
@@ -285,8 +294,12 @@ static void simulate(Rng base, int banks, int trace, int deferred) {
 }
 
 int main(int argc, char **argv) {
+    if ((argc == 8 || argc == 10) && !strcmp(argv[argc-1], "sparse")) {
+        sparse_bounds = 1;
+        argc--;
+    }
     if (argc != 6 && argc != 7 && argc != 9)
-        die("usage: lane_b MODEL SLOTS SEED BANKS TRACE [DEFERRED [S0 S1]]");
+        die("usage: lane_b MODEL SLOTS SEED BANKS TRACE [DEFERRED [S0 S1] [sparse]]");
     K = atoi(argv[2]);
     int banks = atoi(argv[4]);
     if (K < 1 || K > KMAX || !(banks == 1 || banks == 2 || banks == 4 || banks == 8))

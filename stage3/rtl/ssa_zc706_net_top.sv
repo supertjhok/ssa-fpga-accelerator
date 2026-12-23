@@ -2,7 +2,7 @@
 // the ARM sees at 0x4004_0000 (256 KiB) and the PC over UDP. The lane registers stay at 0x4000_0000.
 //
 // Original description (ssa_zc706_top.sv): the Zynq PS (block design ssa_ps, ARM at 800 MHz) drives the lane array
-// (ssa_top) through M_AXI_GP0 -> AXI4-Lite -> ssa_axil, all on FCLK_CLK0 = 200 MHz. The ARM loads
+// (ssa_top) through M_AXI_GP0 -> AXI4-Lite -> ssa_axil, all on FCLK_CLK0 (166.67 MHz for v28, 200 MHz otherwise). The ARM loads
 // models and slots, runs the lanes and drains their records; the only package pins are the PS's.
 // The record DMA (ssa_top's AXI4 write master) writes records into PS DDR through S_AXI_HP0.
 // Register map: stage2/rtl/ssa_regs.sv, at 0x4000_0000 (byte address = 4 x word address).
@@ -164,7 +164,7 @@ module ssa_zc706_net_top #(
 `endif
     if (DESIGN_B) begin : g_b
         if (DESIGN_B >= 3) begin : g_ddr
-            lane_b_ddr #(.IMAGE_ID(IMAGE_ID), .AUTO(DESIGN_B>=4), .HP(DESIGN_B>=5),.MIG(DESIGN_B>=6),.PIPE(DESIGN_B>=7),.FLOW(DESIGN_B>=8),.WIDE(DESIGN_B>=9),.PREFETCH(DESIGN_B>=10),.PAIR(DESIGN_B>=11),.QUAD(DESIGN_B>=12),.BURST(DESIGN_B>=13),.II2(DESIGN_B>=14),.WINDOW(DESIGN_B>=15),.COMPACT(DESIGN_B>=16),.GUARD(DESIGN_B>=17),.EXT(DESIGN_B>=18)) u_b (
+            lane_b_ddr #(.IMAGE_ID(IMAGE_ID), .AUTO(DESIGN_B>=4), .HP(DESIGN_B>=5),.MIG(DESIGN_B>=6),.PIPE(DESIGN_B>=7),.FLOW(DESIGN_B>=8),.WIDE(DESIGN_B>=9),.PREFETCH(DESIGN_B>=10),.PAIR(DESIGN_B>=11),.QUAD(DESIGN_B>=12),.BURST(DESIGN_B>=13),.II2(DESIGN_B>=14),.WINDOW(DESIGN_B>=15),.COMPACT(DESIGN_B>=16),.GUARD(DESIGN_B>=17),.EXT(DESIGN_B>=18),.SPARSE(DESIGN_B>=19)) u_b (
                 .hold_reads,.dram_req,.dram_wr,.dram_line,.dram_payload,.dram_ack,.dram_result,.dram_bad,.dram_ready,.thermal,.recal,
                 .hp_araddr(s_dma_araddr),.hp_arlen(s_dma_arlen),.hp_arvalid(s_dma_arvalid),
                 .hp_arready(s_dma_arready),.hp_rdata(s_dma_rdata),.hp_rvalid(s_dma_rvalid),
@@ -193,7 +193,7 @@ module ssa_zc706_net_top #(
         .m_wdata(d_wdata), .m_wstrb(d_wstrb), .m_wlast(d_wlast), .m_wvalid(d_wvalid), .m_wready(d_wready),
         .m_bresp(d_bresp), .m_bvalid(d_bvalid), .m_bready(d_bready));
 
-    ssa_net #(.IMAGE_ID(IMAGE_ID), .L(L), .M(MM), .N(NN)) u_net (
+    ssa_net #(.IMAGE_ID(IMAGE_ID), .L(L), .M(MM), .N(NN), .FCLK_DIV6(DESIGN_B==19)) u_net (
 `ifdef SSA_MIG
         .clk_200mhz_p(1'b0),.clk_200mhz_n(1'b0),
 `else

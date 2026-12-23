@@ -37,6 +37,18 @@ def pair(v):
     return v & 0xffffffff, (v >> 32) & 0xffffffff
 
 
+def with_bounds(lane, variant, bounds="auto"):
+    """Select the same envelope for overflow checks, reference and device."""
+    if bounds not in ("auto", "legacy", "sparse"):
+        raise ValueError("bounds must be auto, legacy or sparse")
+    if bounds == "sparse" and variant != images.W7_DDR_SPARSE:
+        raise ValueError("sparse bounds require the v28 image")
+    enabled = variant == images.W7_DDR_SPARSE and (
+        bounds == "sparse" or
+        (bounds == "auto" and w7.low_copy(lane.initial)))
+    return lane if enabled == lane.sparse_bounds else replace(lane, sparse_bounds=enabled)
+
+
 @dataclass
 class Program:
     lane: LaneB
@@ -49,6 +61,14 @@ class Program:
     cache_key: str | None = None
     cache_status: str = "disabled"
     rate_request: tuple = ()
+    bounds: str = "auto"
+
+    def __post_init__(self):
+        self.lane = with_bounds(self.lane, self.variant, self.bounds)
+
+    @property
+    def policy(self):
+        return "sparse" if self.lane.sparse_bounds else "legacy"
 
     @cached_property
     def positions(self):
@@ -60,7 +80,7 @@ class Program:
 
     def reprice(self, reactions):
         """Update indexed stochastic rates in the existing permutation and numeric format."""
-        from ssa_model.lane_b import compile_channel, MAX_COUNT, MAX_RATE
+        from ssa_model.lane_b import compile_channel, MAX_RATE
         words = self.words.copy()
         channels = self.lane.channels.copy()
         start = len(words)-9*len(channels)
@@ -77,7 +97,7 @@ class Program:
                 pairs.append((j, words[start+9*j]))
         if not pairs:
             return self
-        high = [min(MAX_COUNT, v+(v+9)//10) for v in self.lane.initial]
+        high = [self.lane.upper(v) for v in self.lane.initial]
         total = self.upper_total
         payload = bytearray(self.payload)
         for j, rate in pairs:
@@ -99,8 +119,7 @@ class Program:
 
     @cached_property
     def upper_total(self):
-        from ssa_model.lane_b import MAX_COUNT
-        high = [min(MAX_COUNT, v+(v+9)//10) for v in self.lane.initial]
+        high = [self.lane.upper(v) for v in self.lane.initial]
         return sum(r.propensity(high) for r in self.lane.channels)
 
     def residency(self, slots):
@@ -153,11 +172,18 @@ class Program:
         if not (1 <= slots <= 16 and 0 <= first <= 2**64-slots and 0 <= seed < 2**64):
             raise ValueError("expected 1..16 slots, unsigned 64-bit seed and stream indices")
         seeds = [w for state in stream_states(seed, first+slots, first) for x in state for w in pair(x)]
-        return [RUN, self.ticket, len(self.words), mode, slots, self.lane.frac+self.lane.ft,
+        scale = self.lane.frac+self.lane.ft
+        return [RUN, self.ticket, len(self.words), mode, slots, scale | (self.lane.sparse_bounds << 7),
                 *pair(self.lane.end), *self.identity, *seeds, *extra]
 
 
-def compile_model(model, horizon, capacity=4096, variant=images.W7_DDR, *, cache=None, lane=None):
+def compile_model(model, horizon, capacity=4096, variant=images.W7_DDR, *, cache=None, lane=None, bounds="auto"):
+    """Compile a DDR job. v28 supports auto, sparse and legacy envelopes."""
+    program = _cached_model(model, horizon, capacity, variant, cache, lane)
+    return program if bounds == "auto" else replace(program, bounds=bounds)
+
+
+def _cached_model(model, horizon, capacity, variant, cache, lane):
     """Reuse an immutable packed model. Seed, stream offset and pins are job inputs."""
     if variant not in w7.DDR_IMAGES:
         raise ValueError("expected a DDR image")
@@ -376,17 +402,17 @@ def decode(program, command, out):
         images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
         images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16,
     }.get(program.variant, HEADER)
-    if program.variant == images.W7_DDR_EXT:
+    if program.variant in images.EXTENDED_IMAGES:
         out = _expand(out, header+count, n, slots)
     if (len(out) != header+count+n*slots or out[7] != mode or out[10:12] != [n, count]
             or sum(out[header:header+count]) != out[0] or out[4]+out[5] != out[0]
             or out[4] != sum(out[header+b] for b in pins)):
         raise net.NetError("inconsistent DDR selector reply")
-    row = dict(candidates=out[0], barriers=out[1], scans=out[2], updates=out[3],
+    row = dict(bounds=program.policy, candidates=out[0], barriers=out[1], scans=out[2], updates=out[3],
                hits=out[4], misses=out[5], patches=out[6], mode=mode, pins=pins,
                load_s=(out[8] | out[9] << 32)/net.GT_HZ, selections=out[header:header+count])
     if header >= 16:
-        row.update(warm_tables=bool(out[12]), repair_s=out[13]/w7.PL_HZ,
+        row.update(warm_tables=bool(out[12]), repair_s=out[13]/w7.pl_hz(program.variant),
                    cold_refreshes=out[14], restored=out[15])
         if program.variant in images.DIRECT_DDR_IMAGES:
             if out[14] != (out[5] if mode == PROPOSALS else 0):
@@ -445,7 +471,7 @@ def run(link, program, seed, slots, mode=None, first=0):
 def run_groups(link, program, seed, remaining, first=0):
     """Submit up to 16 groups and return only complete acknowledged groups."""
     groups = min(16, remaining//16)
-    if program.variant != images.W7_DDR_EXT or groups <= 1:
+    if program.variant not in images.EXTENDED_IMAGES or groups <= 1:
         return [run(link, program, seed, min(remaining, 16), first=first)]
     return _launch(link, program, seed, 16, None, first, groups)
 
@@ -462,7 +488,7 @@ def _launch(link, program, seed, slots, mode, first, groups):
         try:
             return submit(link, cmd)
         except HardwareFault as exc:
-            if program.variant not in (images.W7_DDR_GUARD, images.W7_DDR_EXT):
+            if program.variant not in (images.W7_DDR_GUARD, *images.EXTENDED_IMAGES):
                 raise
             # Preserve the original job failure even if telemetry is unavailable.
             context = dict(ticket=program.ticket, seed=seed, first=first, slots=slots)

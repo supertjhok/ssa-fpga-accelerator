@@ -1,6 +1,7 @@
 """Matched 10G W7 sessions. Run with the requested bitstream already loaded."""
 
 import argparse
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -16,7 +17,7 @@ import numpy as np
 # ruff: noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "stage3")]
-from ssafpga import Model, Session, Preferences, StopRule, images, ddr, net, supervise as S
+from ssafpga import Model, Session, Preferences, StopRule, images, ddr, net, w7, supervise as S
 from ssafpga.gpp import GPP3323
 from study.w7_pair import window
 from net_power import PowerLog
@@ -70,12 +71,18 @@ def reference(program, seed, directory):
     return result
 
 
-def check(link, program, refs):
+def check(link, program, refs, switch=False):
     ddr.upload(link, program)
     checks = []
-    for seed in (8011, 8101):
-        row, flat = ddr.run(link, program, seed, 16, program.pins)
-        validate(row, flat, reference(program, seed, refs), program.sizes)
+    trials = [(program, 8011), (program, 8101)]
+    if switch:
+        alternate = replace(program, bounds="legacy" if program.policy == "sparse" else "sparse")
+        trials.extend([(alternate, 8011), (alternate, 8101), (program, 8011)])
+    for job, seed in trials:
+        row, flat = ddr.run(link, job, seed, 16, program.pins)
+        validate(row, flat, reference(job, seed, refs), program.sizes)
+        if checks and row["bounds"] != checks[-1]["bounds"] and (row["warm_tables"] or row["reused_list"]):
+            raise RuntimeError("stale tables after policy change")
         row["seed"] = seed
         checks.append(row)
         print("reference", seed, row["checked"], row["events"], flush=True)
@@ -97,12 +104,13 @@ def bench(args, variant, link, name):
     bound = float(np.dot(weights, netw.x0))
     out = dict(
         image=link.info(),
+        pl_hz=w7.pl_hz(variant),
         model=name,
         T=t,
         n=args.n,
         bound=bound,
         windows=[],
-        batching=not args.single and variant == images.W7_DDR_EXT,
+        batching=not args.single and variant in images.EXTENDED_IMAGES,
         sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
     )
 
@@ -179,8 +187,9 @@ def bench(args, variant, link, name):
                 )
                 print("first reference", out["first_reference"], flush=True)
                 save()
-            if args.check:
-                out["checks"] = check(link, ddr.compile_model(model, t, variant=variant), args.refs)
+            if args.check or args.switch_check:
+                out["checks"] = check(link, ddr.compile_model(model, t, variant=variant), args.refs,
+                                      args.switch_check)
                 save()
                 call(session, 7001, args.n, variant)
             if not args.repeat:
@@ -226,7 +235,7 @@ def bench(args, variant, link, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("version", choices=["26", "27"])
+    parser.add_argument("version", choices=["26", "27", "28"])
     parser.add_argument("folder", type=Path)
     parser.add_argument("models", nargs="+", choices=list(HORIZON))
     parser.add_argument("--n", type=int, default=256)
@@ -234,10 +243,13 @@ def main():
     parser.add_argument("--port", default="COM4")
     parser.add_argument("--repeat", type=int, default=5)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--switch-check", action="store_true", help="test both policies on one v28 upload")
     parser.add_argument("--audit-first", action="store_true", help="audit a 16-stream first call against C")
     parser.add_argument("--refs", type=Path, help="optional cache of native C comparisons keyed by launch")
     parser.add_argument("--single", action="store_true", help="disable ARM batching, keep encoding")
     args = parser.parse_args()
+    if args.switch_check and args.version != "28":
+        parser.error("--switch-check requires v28")
     if args.audit_first and args.n != 16:
         parser.error("--audit-first requires --n 16")
     if args.single:
@@ -245,7 +257,7 @@ def main():
             ddr.run(link, program, seed, min(16, remaining), first=first)
         ]
     args.folder.mkdir(exist_ok=True, parents=True)
-    variant = images.W7_DDR_GUARD if args.version == "26" else images.W7_DDR_EXT
+    variant = {"26": images.W7_DDR_GUARD, "27": images.W7_DDR_EXT, "28": images.W7_DDR_SPARSE}[args.version]
     link = net.Link()
     try:
         ddr.require_idle(link, variant)

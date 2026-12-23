@@ -7,7 +7,8 @@ module ssa_net #(
     parameter logic [31:0] IMAGE_ID = 32'h55A00000,
     parameter int          L        = 10,
     parameter int          M        = 16,
-    parameter int          N        = 16
+    parameter int          N        = 16,
+    parameter bit          FCLK_DIV6 = 0
 ) (
     input  wire        clk_200mhz_p,
     input  wire        clk_200mhz_n,
@@ -41,7 +42,9 @@ module ssa_net #(
     IBUFGDS #(.DIFF_TERM("FALSE"), .IBUF_LOW_PWR("FALSE")) u_sysclk_ibuf (
         .I(clk_200mhz_p), .IB(clk_200mhz_n), .O(clk_200m_ibufg));
 `endif
-    MMCME2_BASE #(.BANDWIDTH("OPTIMIZED"), .CLKIN1_PERIOD(5.0), .CLKFBOUT_MULT_F(6.25), .DIVCLK_DIVIDE(1),
+    // Keep the 1250 MHz VCO at either 200 or 166 2/3 MHz input.
+    MMCME2_BASE #(.BANDWIDTH("OPTIMIZED"), .CLKIN1_PERIOD(FCLK_DIV6 ? 6.0 : 5.0),
+                  .CLKFBOUT_MULT_F(FCLK_DIV6 ? 7.5 : 6.25), .DIVCLK_DIVIDE(1),
                   .CLKOUT0_DIVIDE_F(10.0), .CLKOUT1_DIVIDE(8)) u_sys_mmcm (
         .CLKIN1(clk_200m_ibufg), .CLKFBIN(clkfb), .CLKFBOUT(clkfb), .CLKOUT0(clk_125m_raw),
         .CLKOUT1(clk_156m_raw), .PWRDWN(1'b0), .RST(1'b0), .LOCKED(mmcm_locked),

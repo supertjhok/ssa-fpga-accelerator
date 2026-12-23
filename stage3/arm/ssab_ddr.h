@@ -48,6 +48,11 @@ typedef struct { u64 a,b; } Stream;
 typedef struct { u32 first, size, base, offset; } Block;
 static u32 model[MODEL_WORDS], received, token, identity[4];
 static u32 n,m,blocks,mode,slots,scale;
+#ifdef SSA_W7_SPARSE
+static u32 sparse_bounds;
+#else
+enum { sparse_bounds=0 };
+#endif
 #ifdef SSA_W7_PROPOSALS
 enum { PROPOSALS=130 };
 static u32 pin[CACHE], packed[D_M][4] __attribute__((aligned(128)));
@@ -133,7 +138,7 @@ static u64 rate(u32 j,const u32 *x) {
 }
 static void interval(u32 i,u32 mn,u32 mx) {
     lo[i]=mn-mn/10;
-    mx+=(mx+9)/10;
+    if (!sparse_bounds || mx>=8) mx+=(mx+9)/10;
     hi[i]=mx>MAX_COUNT ? MAX_COUNT : mx;
 }
 #ifdef SSA_W7_DDR_HP
@@ -343,8 +348,10 @@ static void simulate(void) {
                     if (v<mn) mn=v;
                     if (v>mx) mx=v;
                 }
+                u32 old=hi[i];
                 interval(i,mn,mx);
                 scans++;
+                if (sparse_bounds && old==hi[i]) continue;
                 for (u32 e=ptr[i];e<ptr[i+1];e++) { update(edges[e],1); repairs++; }
             }
             restart=slots;
@@ -366,7 +373,7 @@ static void simulate(void) {
             u32 v=row[i]+(int16_t)(r[a]>>16);
             if (v>MAX_COUNT) fail(41,i);
             row[i]=v;
-            if ((v<lo[i] || v>hi[i]) && !marked[i]) {
+            if ((v<lo[i] || v>hi[i] || (sparse_bounds && !v)) && !marked[i]) {
                 if (restart==slots) restart=k;
                 dirty[ndirty++]=i;
                 marked[i]=1;
@@ -457,6 +464,10 @@ static void run_program(const u32 *a,u32 words) {
     }
     if (a[0]!=RUN || words<8+TAG || a[1]!=token || a[2]!=received || memcmp(identity,a+8,4*TAG)) fail(43,words);
     mode=a[3]; slots=a[4]; scale=a[5]; end=join(a+6);
+#ifdef SSA_W7_SPARSE
+    u32 policy=(scale>>7)&1;
+    scale &= ~128u;
+#endif
     u32 extra=0;
 #ifdef SSA_W7_PROPOSALS
     if (mode!=SOFTWARE && mode!=PROPOSALS) fail(44,mode);
@@ -477,6 +488,14 @@ static void run_program(const u32 *a,u32 words) {
         rng[k]=(Stream){join(a+8+TAG+4*k),join(a+10+TAG+4*k)};
         if (!(rng[k].a|rng[k].b)) fail(44,k);
     }
+#ifdef SSA_W7_SPARSE
+    // A changed envelope invalidates the initial mass tree, immutable
+    // setup prefix and PS restore list, even on an identical model ticket.
+    if (sparse_bounds!=policy) {
+        reusable=list_slots=0;
+        sparse_bounds=policy;
+    }
+#endif
     u64 before=ticks();
 #ifdef SSA_W7_MIG
     written_lines=0;

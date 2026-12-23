@@ -43,7 +43,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_EXT)
+#if defined(SSA_W7_SPARSE)
+    REG[0]=0x55c80101u;
+#elif defined(SSA_W7_EXT)
     REG[0]=0x55c70101u;
 #elif defined(SSA_W7_GUARD)
     REG[0]=0x55c60101u;
@@ -86,6 +88,9 @@ int main(void) {
         }
         run_program(buf,size);
 #ifdef W7_CAPTURE
+#ifdef SSA_W7_SPARSE
+        if (buf[0]==RUN && buf[3]==SOFTWARE) fwrite(&events,sizeof events,1,stdout);
+#endif
         if (buf[0]==RUN || buf[0]==BATCH) fwrite(out,4,nout,stdout);
 #elif defined(W7_ACTIVITY)
         // Capture the native firmware's actual cold setup and PL DDR

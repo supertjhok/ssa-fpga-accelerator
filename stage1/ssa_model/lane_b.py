@@ -68,6 +68,13 @@ class LaneB:
     ft: int
     end: int
     cfg: LaneConfig
+    sparse_bounds: bool = False
+
+    def upper(self, value):
+        """Only the small-count policy removes the positive one-copy pad."""
+        if self.sparse_bounds and value < 8:
+            return value
+        return min(MAX_COUNT, value+(value+9)//10)
 
     @classmethod
     def compile(cls, network, T, frac=40):
@@ -107,7 +114,7 @@ class LaneB:
             path = Path(td) / "lane_b.txt"
             path.write_text(self.text())
             r = subprocess.run([str(EXE), str(path), str(slots), str(seed), str(banks), str(int(trace)),
-                                str(int(deferred)), *state],
+                                str(int(deferred)), *state, *(["sparse"] if self.sparse_bounds else [])],
                                capture_output=True, text=True, timeout=timeout)
         if r.returncode:
             raise RuntimeError(r.stderr.strip())
@@ -134,14 +141,14 @@ class LaneB:
         rng = [Stream(*stream_state(seed, first+k)) for k in range(slots)]
         t = [0]*slots
         lo = [v-v//10 for v in self.initial]
-        hi = [min(MAX_COUNT, v+(v+9)//10) for v in self.initial]
+        hi = [self.upper(v) for v in self.initial]
         restart = None
         dirty = {}
 
         def refresh(i):
             live = [row[i] for h, row in enumerate(x) if t[h] < self.end]
             a, b = min(live), max(live)
-            lo[i], hi[i] = a-a//10, min(MAX_COUNT, b+(b+9)//10)
+            lo[i], hi[i] = a-a//10, self.upper(b)
 
         trace = []
         while min(t) < self.end:
@@ -190,7 +197,7 @@ class LaneB:
                         x[k][i] += change
                         if not 0 <= x[k][i] <= MAX_COUNT:
                             raise OverflowError("count overflow")
-                        if not lo[i] <= x[k][i] <= hi[i]:
+                        if not lo[i] <= x[k][i] <= hi[i] or (self.sparse_bounds and x[k][i] == 0):
                             if deferred:
                                 if restart is None:
                                     restart = k

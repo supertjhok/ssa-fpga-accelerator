@@ -188,6 +188,10 @@ class ExactBoard(E.Engine):
             if end == len(samples) or offset + slots == n:
                 for j in range(min(k, end)):
                     parts[j] = parts[j].merge(Moments.from_samples(samples[j:end:k]))
+            if "bounds" in row:
+                info["bounds"] = row["bounds"]
+                for field in ("barriers", "scans", "updates", "patches", "repair_s"):
+                    info[field] = info.get(field, 0) + row.get(field, 0)
             info["requests"] = info.get("requests", 0) + row.get("request", 1)
             info["datagrams"] = info.get("datagrams", 0) + row["udp"].get("requests", 0)
             info["result_words"] = info.get("result_words", 0) + row.get("result_words", 0)

@@ -61,3 +61,36 @@ The v21 traces attribute 52.8% of full-width decay FPGA time to cold waits
 and 79.6% of strided repair to service. Halving each phase in isolation
 would give about 1.36× and 1.66× FPGA speedups respectively. Reprofile
 after each change before committing to further hardware.
+
+## Future study of voltage, frequency and energy per accepted event
+
+Can the ZC706 finish a fixed solver workload with fewer joules by changing
+the PL clock and, if supported, the core voltage? Keep this experiment
+separate from the sparse-bounds comparison. No power settings have been
+changed for this proposal.
+
+* **Frequency.** Zynq provides two writable [FCLK0 divisors in
+  UG585](https://docs.amd.com/r/en-US/ug585-zynq-7000-SoC-TRM/Register-FPGA0_CLK_CTRL-Details).
+  Begin with separate, timing-checked frequency points at nominal voltage.
+  W7 shares FCLK0 with AXI. Check the affected interfaces, crossings,
+  timeouts and cycle conversions. Preserve 10G and DRAM reference clocks.
+  Consider between-job changes only after verifying the idle transition.
+* **Voltage.** The 12 V bench supply feeds onboard regulators. Keep that
+  input fixed. [UG954, pp. 75–77](https://docs.amd.com/api/khub/documents/m4fPXowvxKd5JZRfe046WQ/content#page=75)
+  describes U48, the nominal 1 V VCCINT rail and ±5% margining. The
+  [DS191 recommended range, Table 2](https://docs.amd.com/api/khub/documents/0QG6MaFUXxeum~9JNcCOPw/content#page=3)
+  for VCCINT and VCCBRAM on the standard XC7Z045-2 is 0.97–1.03 V.
+  The board's −5% margin would be 0.95 V, outside that range even at a
+  slower clock. The −2LI has a different rating. Verify board revision,
+  device marking, controller configuration, rail sharing and transient
+  headroom before considering any voltage experiment. Omit that sweep if
+  no finer, documented in-specification control is available.
+* **Decision metric.** Compare race-to-idle against reduced frequency
+  on full FcεRI, BCR and EGFR. Repeat identical seeds, pins and bounds
+  in randomized order, with idle brackets and temperature logs. Verify
+  all populations, event and repair counts, 10G integrity and DRAM
+  calibration. Report throughput, latency and gross and incremental
+  joules per accepted event separately on VCCINT and the 12 V input.
+  Include transition overhead. Dynamic power scales approximately with
+  voltage squared times frequency. A slower run gives background loads
+  longer to consume energy, so the two energy optima can differ.

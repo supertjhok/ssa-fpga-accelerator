@@ -1308,15 +1308,16 @@ class BoardB(Engine):
         return None
 
     def compile(self, p):
-        from ssa_model.lane_b import LaneB, MAX_COUNT, MAX_RATE
+        from ssa_model.lane_b import LaneB, MAX_RATE
         if self.problem is not p:
-            from . import ddr_cache, images
+            from . import ddr, ddr_cache, images
             self.program = self.staged_link = None
             if self.variant in images.AUTO_DDR_IMAGES and os.environ.get("SSA_MODEL_CACHE") != "off":
                 key = ddr_cache.key(p.network, p.T, 4096)
                 self.program = ddr_cache.lookup(key, self.variant)
             lane = self.program.lane if self.program else LaneB.compile(p.network, p.T)
-            high = [min(MAX_COUNT, v+(v+9)//10) for v in lane.initial]
+            lane = ddr.with_bounds(lane, self.variant)
+            high = [lane.upper(v) for v in lane.initial]
             if sum(r.propensity(high) for r in lane.channels) > MAX_RATE:
                 raise OverflowError("W7 initial upper rate sum overflows")
             self.lane, self.problem = lane, p
@@ -1348,7 +1349,7 @@ class BoardB(Engine):
             previous = self.variant
             self.width, self.private, self.variant = 1, False, None
             large = p.M > 4096 or p.N > 512
-            options = [(1, False, name) for name in w7.DDR_IMAGES] if large else (
+            options = [(1, False, name) for name in w7.ddr_candidates(p.network.x0)] if large else (
                 (5, False, images.W7_AUTO), (5, False, None), (5, True, None), (4, False, None))
             for width, private, variant in options:
                 if large and (p.M > w7.ddr_limit(variant) or p.N > w7.species_limit(variant)):

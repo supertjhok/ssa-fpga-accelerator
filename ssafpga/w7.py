@@ -20,8 +20,25 @@ HEADER = 20
 PL_HZ = 200e6
 
 
+def pl_hz(variant):
+    # v28 boots with IO PLL / 6. The ARM global timer stays at 400 MHz.
+    return 1e9/6 if variant == images.W7_DDR_SPARSE else PL_HZ
+
+
+def low_copy(initial):
+    """Use initial mean copies per species as a static, model-independent hint."""
+    return sum(initial) <= 8*len(initial)
+
+
+def ddr_candidates(initial, choices=DDR_IMAGES):
+    """Prefer the sparse-capable image for low-copy jobs when choosing a bundle."""
+    if images.W7_DDR_SPARSE in choices and low_copy(initial):
+        return (images.W7_DDR_SPARSE, *(v for v in choices if v != images.W7_DDR_SPARSE))
+    return choices
+
+
 def species_limit(variant):
-    return 4096 if variant == images.W7_DDR_EXT else 2048
+    return 4096 if variant in images.EXTENDED_IMAGES else 2048
 
 
 def ddr_limit(variant):

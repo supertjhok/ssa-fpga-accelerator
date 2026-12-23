@@ -2,8 +2,8 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0, GUARD=0, EXT=0, localparam int A=EXT ? 12 : 11) (
-    input wire mass_en,
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0, GUARD=0, EXT=0, SPARSE=0, localparam int A=EXT ? 12 : 11) (
+    input wire mass_en, sparse_bounds,
     output logic [31:0] profile [8],
     output logic [31:0] mixed_reads,meta_stalls,
     output logic [2:0] peak_meta,
@@ -60,6 +60,11 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     // v15 fetches a full line of 16 CSR edges only on a line change.
     logic [255:0] edge_buffer;
     logic [63:0] marked;
+    // A skipped row cannot leave edge requests or metadata tokens in
+    // flight. Start both readers only once the new upper is known.
+    wire same_upper;
+    wire prefetch_start = SPARSE && sparse_bounds ? state==WRITE_RANGE : state==TEST;
+    wire prefetch_row = pos<limit && !marked[species[5:0]] && !same_upper;
     wire edge_hit;
     // v18 keeps the first six banks of repair records in BRAM. Decode
     // the flat index first. A spill read follows any outstanding edge
@@ -161,8 +166,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 decoded <= 0;
                 prior_valid <= 0;
                 tail <= 0;
-            end else if (state==TEST) begin
-                scanning <= !marked[species[5:0]] && pos<limit;
+            end else if (prefetch_start) begin
+                scanning <= prefetch_row;
                 scan <= pos;
                 pickup <= pos;
                 sampled <= 0;
@@ -329,11 +334,11 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 active <= 0;
                 reserved <= 0;
                 available <= 0;
-            end else if (state==TEST) begin
+            end else if (prefetch_start) begin
                 next_line <= pos[17:4];
                 last_line <= last_edge[17:4];
                 returning <= pos[3+LB:4];
-                active <= !marked[species[5:0]] && pos<limit;
+                active <= prefetch_row;
                 reserved <= 0;
                 available <= 0;
             end else begin
@@ -380,6 +385,18 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     logic [A-7:0] clear_idx;
     (* ram_style="distributed" *) logic [63:0] seen [1<<(A-6)];
     logic [23:0] minimum,maximum;
+    // Capture the previous envelope during the scan, before WRITE_RANGE.
+    // An unchanged upper count leaves all selector masses unchanged. Lower
+    // bounds still need updating, since they trigger future repairs.
+    if (SPARSE) begin : sparse_repair
+        (* ram_style="block" *) logic [23:0] previous [1<<A];
+        logic [23:0] scanned;
+        always_ff @(posedge clk) begin
+            if (range_we) previous[range_addr] <= high;
+            if (fetch) scanned <= previous[species];
+        end
+        assign same_upper = sparse_bounds && scanned==limits[47:24];
+    end else assign same_upper = 1'b0;
     logic [24:0] x [2];
     logic [35:0] p [2];
     logic [36:0] q [2];
@@ -455,7 +472,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 // floor(x/10), exact over the 24-bit population range plus 9.
                 SCALE: begin
                     x[0] <= {1'b0,minimum};
-                    x[1] <= {1'b0,maximum}+25'd9;
+                    // A one-molecule pad doubles the rate bound at one copy.
+                    x[1] <= SPARSE && sparse_bounds && maximum<8 ? 0 : {1'b0,maximum}+25'd9;
                     state <= PRODUCT;
                 end
                 PRODUCT: begin
@@ -476,7 +494,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 end
                 WRITE_RANGE: begin
                     gap <= 1;
-                    state <= pos==limit ? FIELD : LAUNCH;
+                    state <= pos==limit || same_upper ? FIELD : LAUNCH;
                 end
                 LAUNCH: if (issue) begin
                     updates <= updates+1;

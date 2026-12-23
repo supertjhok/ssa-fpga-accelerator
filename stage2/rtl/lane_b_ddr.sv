@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0, EXT=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0, EXT=0, SPARSE=0) (
     output wire dram_req,dram_wr,
     output wire hold_reads,
     output wire [15:0] dram_line,
@@ -36,6 +36,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     logic [191:0] data;
     logic [63:0] total, horizon;
     logic [6:0] scale;
+    logic sparse_bounds;
     logic [7:0] pins [CACHE];
     logic [A-1:0] species;
     wire loading,cfg_we,hp_fault,cold_fault,hp_replay;
@@ -158,6 +159,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             slots <= op_data[4:0];
             disabled_slots <= 16'hffff << op_data[4:0];
             scale <= op_data[14:8];
+            sparse_bounds <= SPARSE && op_data[15];
             horizon <= data[63:0];
         end
         if (start) total <= HP ? gp_total : data[63:0];
@@ -361,7 +363,10 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             limits <= bounds[addr];
             changed <= |delta;
             over <= changed && value[24];
-            out_of_range <= changed && (value[23:0] < limits[23:0] || value[23:0] > limits[47:24]);
+            // Only accepted changes mark a slot dirty. Recheck the shared
+            // maximum when even the last copy in one slot disappears.
+            out_of_range <= changed && (value[23:0] < limits[23:0] || value[23:0] > limits[47:24]
+                                       || (SPARSE && sparse_bounds && value[23:0]==0));
         end
         dly #(.W(A),.N(WB-READ)) di (.clk, .d(addr), .q(addresses[A*i +: A]));
         dly #(.W(25),.N(WB-READ-1)) dv (.clk, .d({changed,value[23:0]}), .q({mask[i],updated[24*i +: 24]}));
@@ -412,7 +417,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign table_word = op_data;
             assign table_data = data;
         end
-        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT)) repair (.mass_en,
+        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT),.SPARSE(SPARSE)) repair (.mass_en,.sparse_bounds,
             .profile(repair_profile),.peak_meta,.mixed_reads,.meta_stalls,
             .edge_req,.edge_line,.meta_req,.meta_line,.edge_valid(dram_ack && (!WIDE || state==SERVICE)),.edge_data(dram_result),.clk,.rst,.init,.load(table_we),.begin_rowset,.abort_job(fault),
             .bus_addr(table_addr),.bus_wdata(table_word),.hp_lookup,.data(table_data),.dirty,.done(done[15:0]),.cursor,.slots,

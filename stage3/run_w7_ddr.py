@@ -21,6 +21,7 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--sparse", images.W7_DDR_SPARSE, "v28 programmable low-count bound repair"),
         ("--ext", images.W7_DDR_EXT, "4096 species and batched ARM results"),
         ("--guard", images.W7_DDR_GUARD, "first-fault recording, gated memory and early group selection"),
         ("--compact", images.W7_DDR_COMPACT, "compact records and 16-group selection"),
@@ -168,9 +169,9 @@ def check_capacity(link, variant=images.W7_DDR):
     return dict(upload=upload, runs=rows)
 
 
-def benchmark(link, model, horizon, slots, seed, repeats, capacity, variant=images.W7_DDR, audit_seeds=()):
+def benchmark(link, model, horizon, slots, seed, repeats, capacity, variant=images.W7_DDR, audit_seeds=(), bounds="auto"):
     t0 = time.perf_counter()
-    p = ddr.compile_model(Model.load(resolve(model)), horizon, capacity, variant)
+    p = ddr.compile_model(Model.load(resolve(model)), horizon, capacity, variant, bounds=bounds)
     compile_s = time.perf_counter()-t0
     ref = p.lane.run(slots, seed, deferred=True)
     print(model, len(p.sizes), "blocks, predicted hot", p.hot, "C events", ref["events"], flush=True)
@@ -216,6 +217,7 @@ def benchmark(link, model, horizon, slots, seed, repeats, capacity, variant=imag
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--bounds", choices=("auto", "legacy", "sparse"), default="auto")
     ap.add_argument("--model", default="BCR")
     ap.add_argument("--T", type=float, default=.1)
     ap.add_argument("--slots", type=int, default=8)
@@ -232,8 +234,10 @@ def main():
     if not 1 <= args.slots <= 16 or args.repeats<1 or (args.archive and not args.load):
         ap.error("expected 1..16 slots, positive repeats and --load with --archive")
     name = args.variant
+    if args.bounds == "sparse" and name != images.W7_DDR_SPARSE:
+        ap.error("--bounds sparse requires --sparse")
     results = dict(transport="10G UDP", image_id=f"{images.RELEASES[name]:08X}",
-                   server=images.W7_SERVERS[name], pl_hz=w7.PL_HZ)
+                   server=images.W7_SERVERS[name], pl_hz=w7.pl_hz(name))
     link = net.Link()
     def startup(*a):
         results["bringup_s"] = time.perf_counter()-before if args.load else 0.
@@ -243,7 +247,7 @@ def main():
             results["calibration_checks"] = check_recalibration(link, name)
         if args.check_capacity:
             results["capacity_checks"] = check_capacity(link, name)
-        if name in (images.W7_DDR_GUARD, images.W7_DDR_EXT):
+        if name in (images.W7_DDR_GUARD, *images.EXTENDED_IMAGES):
             results["first_fault"] = ddr.first_fault(link, name)
             if results["first_fault"] is not None:
                 raise RuntimeError(f"unexpected PL fault: {results['first_fault']}")
@@ -257,7 +261,7 @@ def main():
         results["loaded"] = bool(loaded)
         print("10G", link.info())
         results.update(benchmark(link, args.model, args.T, args.slots, args.seed, args.repeats, args.capacity,
-                                 name, args.audit_seeds))
+                                 name, args.audit_seeds, args.bounds))
         ddr.require_idle(link, name)
     finally:
         link.close()

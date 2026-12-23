@@ -16,12 +16,14 @@ param(
     [switch]$Burst,
     [switch]$II2,
     [switch]$Window,
+    [switch]$Sparse,
     [switch]$Ext,
     [switch]$Guard,
     [switch]$Compact,
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
+if ($Sparse) { $Ext = [switch]$true }
 if ($Ext) { $Guard = [switch]$true }
 $ErrorActionPreference = "Stop"
 $bsp = "$Workspace/zc706_ps/export/zc706_ps/sw/a9_0"
@@ -90,6 +92,11 @@ try {
                 $dest = "stage3/build/img_w7_ddr_ext_net"
                 $version = 27
                 $defs += "-DSSA_W7_EXT"
+                if ($Sparse) {
+                    $dest = "stage3/build/img_w7_ddr_sparse_net"
+                    $version = 28
+                    $defs += "-DSSA_W7_SPARSE"
+                }
             }
         }
     } elseif ($Mig) {

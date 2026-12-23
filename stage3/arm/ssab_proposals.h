@@ -215,7 +215,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_EXT)
+#if defined(SSA_W7_SPARSE)
+    if (REG[0]!=0x55c80101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_EXT)
     if (REG[0]!=0x55c70101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_GUARD)
     if (REG[0]!=0x55c60101u || (REG[1]&1)) fail(39,0);
@@ -254,7 +256,7 @@ static void load_pl(void) {
 #else
     if (REG[0]!=0x55b80101u || (REG[1]&1)) fail(39,0);
 #endif
-    write64(1,slots|(scale<<8),end);
+    write64(1,slots|(scale<<8)|(sparse_bounds<<15),end);
     for (u32 k=0;k<slots;k++) {
         emit(18,rng[k].b);
         emit(19,rng[k].b>>32);

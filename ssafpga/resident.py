@@ -173,7 +173,8 @@ def options(p, counts, loaded, policy, reuse, events, *, scheduled=None):
         except (ValueError, OverflowError):
             pass
     rows = []
-    for name in dict.fromkeys((loaded, *DIRECT, *ARRAYS, *images.AUTO_DDR_IMAGES)):
+    candidates = w7.ddr_candidates(p.network.x0, images.AUTO_DDR_IMAGES)
+    for name in dict.fromkeys((loaded, *DIRECT, *ARRAYS, *candidates)):
         kind = family(name)
         if policy not in ("auto", "loaded", kind) or (policy == "loaded" and name != loaded):
             continue

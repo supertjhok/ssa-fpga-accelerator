@@ -108,6 +108,8 @@ def _channels(encoded):
 
 def feedback_path(program, slots):
     suffix = f".v{images.W7_SERVERS[program.variant]}" if program.variant in images.BURST_IMAGES else ""
+    if program.variant == images.W7_DDR_SPARSE:
+        suffix += "."+program.policy
     return directory() / f"{program.cache_key}.{slots}{suffix}.json"
 
 

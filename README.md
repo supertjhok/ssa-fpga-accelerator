@@ -69,8 +69,8 @@ approximation against independent exact trajectories.
 selected population means meet a simultaneous absolute error target or
 the trajectory cap is reached. [Exact batches on CPU, persistent CUDA
 and ZC706 over 10G](docs/v19_execution.md) support both paths.
-The [programmable W7 v27 PL DDR3 release](docs/w7_ddr_ext.md) supports up to
-61,440 reactions and 4,096 species. System v20 covers large-scale spatial
+The [programmable W7 v27](docs/w7_ddr_ext.md) and [v28](docs/w7_ddr_sparse.md)
+images support up to 61,440 reactions and 4,096 species. System v20 covers large-scale spatial
 simulation and checkpointing.
 
 For W8, [fit rate constants to measured means](docs/forward.md) with
@@ -93,7 +93,7 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_ext.md) | 61,440 reactions, 4,096 species on v27 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_sparse.md) | 61,440 reactions, 4,096 species on v27 and v28 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
@@ -141,6 +141,12 @@ communication with the image already running. The DDR comparison reuses an uploa
 | [61,440-reaction decay](study/results/w7_pair_20_decay60.json) | Paired cold selection, v20 | 4.456 M/s |
 | [61,440-reaction decay](study/results/w7_quad_21_decay60.json) | Four-way cold selection, W7 v21 | **5.337 M/s** |
 | [61,440-reaction decay](study/results/w7_burst_22_decay60.json) | Eight-way cold selection and pipelined repair, W7 v22 | **6.440 M/s** |
+
+[W7 v28](docs/w7_ddr_sparse.md) tightens rejection bounds for sparse
+low-copy networks. On full FcεRI at T=100, warm 10G throughput rose from
+38,191 to **726,123 accepted events/s**, and board energy fell from 424.4
+to **20.3 µJ/event**. Use `--sparse` for v28. Its 166.67 MHz clock costs
+about 16% on EGFR and BCR, where the 200 MHz v27 image remains faster.
 
 [W7 v27](docs/w7_ddr_ext.md) runs the full 58,276-reaction, 3,744-species
 FcεRI network. On the ZC706 over 10G, ARM batching and lossless readback

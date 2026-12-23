@@ -1,4 +1,4 @@
-"""Validate and summarize raw v26, v27 and unbatched v27 session traces."""
+"""Validate and summarize raw v26 through v28 W7 session traces."""
 
 from pathlib import Path
 import argparse
@@ -10,6 +10,10 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ssafpga.gpp import Reading, integrate
 from stage3 import pwr
+
+
+def envelope(d):
+    return d["first"]["info"].get("bounds", "legacy")
 
 
 def summarize(d):
@@ -47,6 +51,8 @@ def summarize(d):
         info = [c["info"] for c in calls]
         if any(i["image_id"] != d["image"]["image_id"] or i["streams"] != d["n"] for i in info):
             raise ValueError("image or ensemble changed")
+        if any(i.get("bounds", "legacy") != envelope(d) for i in info):
+            raise ValueError("bounds changed within measurement")
         dt = w["board_window_s"]
         rail_t = (w["ticks"][1] - w["ticks"][0]) / d["logger"]["ctl"]["timer_hz"]
         if abs(rail_t - dt) > 0.01:
@@ -79,6 +85,8 @@ def summarize(d):
                 misses=avg("misses"),
                 retries=avg("retries"),
                 recalibrations=avg("recalibrations"),
+                **{key: avg(key) for key in ("candidates", "barriers", "scans", "updates",
+                                             "patches", "repair_s") if key in info[0]},
             )
         )
     total = sum(v["events"] for v in values)
@@ -99,12 +107,16 @@ def summarize(d):
         T=d["T"],
         n=d["n"],
         image=d["image"],
+        pl_hz=d.get("pl_hz", 200e6),
         sha256=d["sha256"],
         batching=d["batching"],
+        bounds=envelope(d),
     )
 
 
 def compare(left, right):
+    if envelope(left) != envelope(right):
+        raise ValueError("sample paths depend on bounds")
     if any(left[k] != right[k] for k in ("model", "sha256", "n", "T")):
         raise ValueError("unmatched experiments")
 
@@ -146,7 +158,22 @@ if __name__ == "__main__":
             if "windows" not in d:
                 continue
             name = d["model"]
-            key = (name, d["T"], d["n"])
+            # Different rejection envelopes consume different RNG draws.
+            key = (name, d["T"], d["n"], envelope(d))
+            if not d["windows"]:
+                # An untimed follow-up audit can force a fresh upload without
+                # changing the residency of a timed session.
+                prior = reference[key]
+                first = d["first"]
+                if (d["sha256"] != prior["sha256"] or d["image"] != prior["image"]
+                        or any(first[k] != prior["first"][k] for k in ("seed", "events", "moments_hash"))
+                        or first["info"]["warm_tables"] or first["info"]["upload_s"] <= 0
+                        or len(d["checks"]) < 2
+                        or any(c["checked"] != d["n"]*d["first_reference"]["species"] for c in d["checks"])):
+                    raise ValueError("inconsistent cold-start reference")
+                group[name] = dict(first_s=d["file_to_json_s"], bounds=envelope(d),
+                                   upload_s=first["info"]["upload_s"], checked=len(d["checks"]))
+                continue
             result = group[name] = summarize(d)
             if key in reference:
                 result["matched"] = compare(reference[key], d)
