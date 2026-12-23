@@ -143,8 +143,14 @@ print(layout["chosen"], layout["sizes"], layout["pins"])
   to change the default sibling directory `SSA_ZC706_images`.
 - `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
-  compares predicted repair traffic and chooses up to five blocks for v16 through v26.
-  Automatic image selection still prefers v24 when installed. The board
+  compares predicted repair traffic and chooses up to five blocks for v16 through v28.
+  The [automatic DDR policy](w7_activity.md) prefers v27 or v28. Inspect
+  `copy_profile` here or in the DDR entry of `result.profile["board_images"]`.
+  For networks with at least 512 reactions, `reason` explains the choice and
+  `classifier_s` includes `pilot_s`. The optional C activity pilot requires
+  a current `build_c(lane_b=True)`. The population rule remains available
+  when the pilot cannot run. A Session reuses the decision and reports the
+  original timings on subsequent calls. The board
   tools expose [v25](w7_ddr_compact.md) via `--compact` and
   [v26](w7_ddr_guard.md) via `--guard`.
   The earlier proposal engines can accept up to four.

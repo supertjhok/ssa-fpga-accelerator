@@ -1,6 +1,7 @@
 """Fresh-stream batches on verified resident 10G images for v19."""
 from __future__ import annotations
 
+from copy import deepcopy
 from functools import lru_cache
 from time import perf_counter
 import sys
@@ -203,7 +204,7 @@ def options(p, counts, loaded, policy, reuse, events, *, scheduled=None):
                    predicted_s=setup/reuse+sum(calls), calls_s=calls)
         if kind == "ddr":
             row["bounds"] = w7.ddr_bounds(p.network.x0, name, profile=profile)
-            row["copy_profile"] = profile.copy()
+            row["copy_profile"] = deepcopy(profile)
         rows.append(row)
     if select_ddr:
         # Filter only after capacity and archive verification. A loaded

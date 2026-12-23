@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from study.w7_classifier import RELEASES, measure
 from study.w7_selection import check
-from ssafpga import Model, images, w7, supervise as S
+from ssafpga import Model, images, supervise as S
+from ssafpga.w7_activity import classify
 
 # Horizon and SHA-256 of the complete expanded input, before any model parsing.
 CASES = {
@@ -134,13 +135,13 @@ def run(directory, mode, names):
         if mode == "replay":
             proposal_counts(directory, name, model, horizon)
             continue
-        profile = w7.copy_profile(nw.x0, reactions=nw.reactions)
-        print(mode, name, horizon, profile, flush=True)
+        print(mode, name, horizon, flush=True)
         if mode == "auto":
+            profile = classify(nw, horizon)
             expected = RELEASES[28 if profile["sparse"] else 27]
             # JI fits the array. An unaligned exact schedule requests DDR.
             row = check(name, horizon, name.removesuffix("_long") == "fceri_ji", *expected, True, model=model)
-            if row["copy_profile"] != profile:
+            if any(row["copy_profile"][k] != profile[k] for k in ("sparse", "score", "reason")):
                 raise ValueError("planner disagrees with network profile")
         else:
             row = measure(model, horizon, int(mode))

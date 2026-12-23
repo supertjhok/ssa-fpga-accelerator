@@ -187,8 +187,8 @@ class Problem:
 
     @_execution_property
     def ddr_profile(self):
-        from . import w7
-        return w7.copy_profile(self.network.x0, reactions=self.network.reactions)
+        from .w7_activity import classify
+        return classify(self.network, self.T)
 
     @_execution_property
     def lane_size(self):
@@ -1318,11 +1318,12 @@ class BoardB(Engine):
         if self.problem is not p:
             from . import ddr, ddr_cache, images
             self.program = self.staged_link = None
+            profile = p.ddr_profile if self.variant == images.W7_DDR_SPARSE else None
             if self.variant in images.AUTO_DDR_IMAGES and os.environ.get("SSA_MODEL_CACHE") != "off":
                 key = ddr_cache.key(p.network, p.T, 4096)
-                self.program = ddr_cache.lookup(key, self.variant)
+                self.program = ddr_cache.lookup(key, self.variant, profile=profile)
             lane = self.program.lane if self.program else LaneB.compile(p.network, p.T)
-            lane = ddr.with_bounds(lane, self.variant)
+            lane = ddr.with_bounds(lane, self.variant, profile=profile)
             high = [lane.upper(v) for v in lane.initial]
             if sum(r.propensity(high) for r in lane.channels) > MAX_RATE:
                 raise OverflowError("W7 initial upper rate sum overflows")

@@ -1,7 +1,7 @@
 """PS DDR-backed W7 block selector and model upload over the 10G mailbox."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import InitVar, dataclass, replace
 from functools import cached_property
 import hashlib
 import struct
@@ -37,14 +37,16 @@ def pair(v):
     return v & 0xffffffff, (v >> 32) & 0xffffffff
 
 
-def with_bounds(lane, variant, bounds="auto"):
+def with_bounds(lane, variant, bounds="auto", *, profile=None, order=None):
     """Select the same envelope for overflow checks, reference and device."""
     if bounds not in ("auto", "legacy", "sparse"):
         raise ValueError("bounds must be auto, legacy or sparse")
     if bounds == "sparse" and variant != images.W7_DDR_SPARSE:
         raise ValueError("sparse bounds require the v28 image")
     if bounds == "auto" and variant == images.W7_DDR_SPARSE:
-        profile = w7.copy_profile(lane.initial, channels=lane.channels)
+        if profile is None:
+            from .w7_activity import packed_profile
+            profile = packed_profile(lane, order if order is not None else range(len(lane.channels)))
         bounds = w7.ddr_bounds(lane.initial, variant, profile=profile)
     enabled = bounds == "sparse"
     return lane if enabled == lane.sparse_bounds else replace(lane, sparse_bounds=enabled)
@@ -64,8 +66,10 @@ class Program:
     rate_request: tuple = ()
     bounds: str = "auto"
 
-    def __post_init__(self):
-        self.lane = with_bounds(self.lane, self.variant, self.bounds)
+    profile: InitVar[dict | None] = None
+
+    def __post_init__(self, profile):
+        self.lane = with_bounds(self.lane, self.variant, self.bounds, profile=profile, order=self.order)
 
     @property
     def policy(self):
@@ -79,7 +83,7 @@ class Program:
     def payload(self):
         return struct.pack(f"<{len(self.words)}I", *self.words)
 
-    def reprice(self, reactions):
+    def reprice(self, reactions, *, profile=None):
         """Update indexed stochastic rates in the existing permutation and numeric format."""
         from ssa_model.lane_b import compile_channel, MAX_RATE
         words = self.words.copy()
@@ -102,7 +106,7 @@ class Program:
         for j, rate in pairs:
             struct.pack_into("<I", payload, 4*(start+9*j), rate)
         program = replace(self, lane=replace(self.lane, channels=channels), words=words,
-                          ticket=zlib.crc32(payload), cache_key=None, cache_status="rates", rate_request=())
+                          ticket=zlib.crc32(payload), cache_key=None, cache_status="rates", rate_request=(), profile=profile)
         program.positions = self.positions
         program.payload = bytes(payload)
         # Enabling or disabling channels can change the automatic bounds.
@@ -179,24 +183,30 @@ class Program:
                 *pair(self.lane.end), *self.identity, *seeds, *extra]
 
 
-def compile_model(model, horizon, capacity=4096, variant=images.W7_DDR, *, cache=None, lane=None, bounds="auto"):
+def compile_model(model, horizon, capacity=4096, variant=images.W7_DDR, *, cache=None, lane=None, bounds="auto", profile=None):
     """Compile a DDR job. v28 supports auto, sparse and legacy envelopes."""
-    program = _cached_model(model, horizon, capacity, variant, cache, lane)
+    if variant == images.W7_DDR_SPARSE and profile is None:
+        if bounds != "auto":
+            profile = dict(sparse=bounds == "sparse")
+        else:
+            from .w7_activity import classify
+            profile = getattr(model, "ddr_profile", None) or classify(model.network, horizon, lane=lane)
+    program = _cached_model(model, horizon, capacity, variant, cache, lane, profile)
     return program if bounds == "auto" else replace(program, bounds=bounds)
 
 
-def _cached_model(model, horizon, capacity, variant, cache, lane):
+def _cached_model(model, horizon, capacity, variant, cache, lane, profile):
     """Reuse an immutable packed model. Seed, stream offset and pins are job inputs."""
     if variant not in w7.DDR_IMAGES:
         raise ValueError("expected a DDR image")
     if cache is None:
         cache = variant in images.AUTO_DDR_IMAGES
     if not cache or os.environ.get("SSA_MODEL_CACHE") == "off":
-        return _compile(model, horizon, capacity, variant, lane)
+        return _compile(model, horizon, capacity, variant, lane, profile)
     key = ddr_cache.key(model.network, horizon, capacity)
-    program = ddr_cache.lookup(key, variant)
+    program = ddr_cache.lookup(key, variant, profile=profile)
     if program is None:
-        program = _compile(model, horizon, capacity, variant, lane)
+        program = _compile(model, horizon, capacity, variant, lane, profile)
         program.cache_key = key
         try:
             ddr_cache.save(program)
@@ -206,7 +216,7 @@ def _cached_model(model, horizon, capacity, variant, cache, lane):
     return program
 
 
-def _compile(model, horizon, capacity, variant, lane):
+def _compile(model, horizon, capacity, variant, lane, profile):
     from study.w7_partition import plan
     lane = lane or LaneB.compile(model.network, horizon)
     n, m = len(lane.initial), len(lane.channels)
@@ -233,7 +243,7 @@ def _compile(model, horizon, capacity, variant, lane):
             words.extend(i | ((d & 65535) << 16) for i, d in fields)
             words.extend([0xffffffff]*(4-len(fields)))
     ticket = zlib.crc32(struct.pack(f"<{len(words)}I", *words))
-    return Program(lane, report, order, sizes, words, ticket, variant)
+    return Program(lane, report, order, sizes, words, ticket, variant, profile=profile)
 
 
 def require_idle(link, variant=images.W7_DDR):

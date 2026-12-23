@@ -28,7 +28,14 @@ SOURCES = {
 
 
 def prepare(directory, name, perl, bng):
-    url, digest = SOURCES[name]
+    if name == "fceri_trimer":
+        from study.w7_activity_board import EXTRA
+        url = FC+"fceri_trimer.bngl"
+        digest = "3a89ac8ec3ee9f9aba4c5d3cb36addf11e7554647292de1b3127454133bde50a"
+        expected = EXTRA[name][1]
+    else:
+        url, digest = SOURCES[name]
+        expected = CASES[name][1]
     with urlopen(url, timeout=60) as response:
         data = response.read()
     if hashlib.sha256(data).hexdigest() != digest:
@@ -49,7 +56,7 @@ def prepare(directory, name, perl, bng):
         with target.with_suffix(".log").open("wb") as log:
             subprocess.run([perl, bng, source.name], cwd=directory, stdout=log,
                            stderr=subprocess.STDOUT, check=True)
-    if hashlib.sha256(target.read_bytes()).hexdigest() != CASES[name][1]:
+    if hashlib.sha256(target.read_bytes()).hexdigest() != expected:
         raise ValueError(f"unexpected expansion for {name}")
     print("verified", target, flush=True)
 
@@ -60,7 +67,7 @@ if __name__ == "__main__":
     parser.add_argument("--perl", default="perl")
     parser.add_argument("--bng", default="bionetgen/bng-win/BNG2.pl",
                         help="BNG2.pl path relative to the output directory or absolute")
-    parser.add_argument("names", nargs="*")
+    parser.add_argument("names", nargs="*", help="default: published holdouts; request fceri_trimer separately")
     args = parser.parse_args()
     args.directory.mkdir(parents=True, exist_ok=True)
     for key in args.names or SOURCES:

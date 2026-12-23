@@ -676,7 +676,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
                     image=eng.variant, family="ddr", lanes=eng.width,
                     load_s=0. if ready else E.Board.net_program_s,
                     bounds=w7.ddr_bounds(p.network.x0, eng.variant, profile=p.ddr_profile),
-                    copy_profile=p.ddr_profile.copy())]
+                    copy_profile=deepcopy(p.ddr_profile))]
             slots = eng.streams(p)
             width = min(eng.width, max(1, -(-(prefs.n or eng.width*slots)//slots)))
             if lr and lr["image_id"] == eng.image_id and lr.get("width", 1) == width:
@@ -1433,7 +1433,9 @@ class Session:
             board = E.BoardB(self._allow)
             base = self._board.program
             if self._board.problem is p and base and base.variant in (images.W7_DDR_QUAD, *images.BURST_IMAGES):
-                board.program = base.reprice(edited)
+                problem._execution_metadata = {}
+                profile = problem.ddr_profile if base.variant == images.W7_DDR_SPARSE else None
+                board.program = base.reprice(edited, profile=profile)
                 board.problem, board.variant, board.lane = problem, base.variant, board.program.lane
                 # Hash the full base model once. Preserve *unquantized* edits
                 # in the planner key, even if their FPGA words happen to match.
@@ -1454,8 +1456,8 @@ class Session:
                                               sweep_key=base_key, sweep_rates=rates)
                 if "sweep_hint" in previous:
                     problem._session_cache["sweep_hint"] = previous["sweep_hint"]
-                problem._execution_metadata = {k: v for k,v in getattr(p, "_execution_metadata", {}).items()
-                                               if k in ("plain", "features", "max_order", "lane_size")}
+                problem._execution_metadata.update({k: v for k,v in getattr(p, "_execution_metadata", {}).items()
+                                                    if k in ("plain", "features", "max_order", "lane_size")})
             for key in ("cuda_mfk", "v19_devices"):
                 worker = p._session_cache.pop(key, None)
                 if worker is not None:

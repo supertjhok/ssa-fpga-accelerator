@@ -53,15 +53,15 @@ def save(program):
     write(directory() / (program.cache_key+".bin"), hashlib.sha256(body).digest()+body)
 
 
-def lookup(cache_key, variant):
+def lookup(cache_key, variant, *, profile=None):
     """Missing or partially written cache entries simply require recompilation."""
     try:
-        return _read(cache_key, variant)
+        return _read(cache_key, variant, profile)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, struct.error, IndexError):
         return None
 
 
-def _read(cache_key, variant):
+def _read(cache_key, variant, profile=None):
     from .ddr import Program
     from .w7 import ddr_limit, species_limit
     path = directory() / (cache_key+".bin")
@@ -87,7 +87,7 @@ def _read(cache_key, variant):
     channels = list(_channels(payload[4*(start+n):].tobytes()))
     lane = LaneB(channels, initial, meta["frac"], meta["ft"], meta["end"], LaneConfig())
     return Program(lane, meta["plan"], meta["order"], sizes, words, zlib.crc32(payload), variant,
-                   cache_key=cache_key, cache_status="hit")
+                   cache_key=cache_key, cache_status="hit", profile=profile)
 
 
 @lru_cache(maxsize=2)

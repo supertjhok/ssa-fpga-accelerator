@@ -61,20 +61,17 @@ and unused species. Among these mutable reactants, multiply the **median
 positive initial count** by the **fraction initially occupied**. The
 median limits the effect of one abundant pool. The occupancy factor
 counts initially empty complexes without letting a majority of zeros
-force the score to zero. Prefer v28 sparse for scores ≤ 8 and v27 legacy
-otherwise. All-empty reactants score zero. When there are no mutable
+force the score to zero. Prefer v28 sparse for scores ≤ 8. Otherwise
+start with v27 legacy. All-empty reactants score zero. When there are no mutable
 reactants, use the original mean over all species.
 
 Inspect `copy_profile` in the DDR entry of `result.profile["board_images"]`
-or in `partition(model, T)`. The classifier runs before simulation and
-uses no random samples. Rate edits that enable or disable reactions can
-change the score. The packed model and the planner apply the same rule.
-The threshold remains empirical. The score does not weight reaction
-traffic, predict rapid population changes, or account for the horizon.
-It can miss a particularly fast minority of channels. The
-[additional published-network measurements](w7_holdout.md) test the
-frozen classifier at two horizons and examine the cost of padding
-fixed species.
+or in `partition(model, T)`. On networks with at least 512 reactions,
+the [activity check](w7_activity.md) can override v27 when initial
+padding inflates the proposal rate or a separately seeded C pilot
+predicts faster service on v28. Changing rates can alter the preferred
+image even when all reactions remain enabled. The [earlier paired
+measurements](w7_holdout.md) evaluate the population rule alone.
 
 The fixed-ensemble supervisor and the exact-batch scheduler prefer v28
 for low-copy DDR jobs and v27 for dense DDR jobs. Both check capacity

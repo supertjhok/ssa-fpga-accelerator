@@ -156,10 +156,9 @@ pad can keep a high upper rate after they vanish. Sparse bounds rescan
 on disappearance. Here, median proposals per accepted event fell from
 43.78 to 1.72. This is a different failure mode from the Jak2 cases.
 
-A future classifier could estimate the avoidable rate from padding fixed
-reactants at compile time, then look for fast channels fed by initially
-empty species in a short, separately seeded pilot. Any such policy needs
-testing on new inputs and must account for pilot and reload time.
+The [follow-up board run](w7_activity.md) measures the cost of checking
+initial padding and running a separate pilot for dormant channels.
+The paired measurements above predate that change.
 
 ## Reproduction
 
@@ -171,8 +170,10 @@ Git for Windows Perl 5.42.3. The default BNG2.pl path is relative to
 `stage3/build/mixed`. Input expansion and initial layout planning can
 take minutes. The generated files and cache remain under the build tree.
 
-Start with v28 idle and use the normal 10G environment. The automatic
-pass below ends on v27. The report step needs only the recorded JSON
+Use commit `bce94ef` to reproduce the population-only automatic pass.
+Start with v28 idle and use the normal 10G environment. That pass ends
+on v27. With the newer classifier, load v27 before the forced v27 pass.
+The report step needs only the recorded JSON
 files. Explicit case names after a mode permit resuming a subset.
 
 ```powershell

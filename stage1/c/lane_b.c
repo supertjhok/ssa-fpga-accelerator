@@ -24,7 +24,8 @@ static int *start, *edges;
 static SegPoly ln1p, inv1p;
 static int64_t ln2;
 static uint64_t events, candidates, quick, exits, updates, stalls, slow_reads, writes, lookups;
-static uint64_t barriers;
+static uint64_t barriers, scans;
+static int pilot;
 
 static void *array(size_t size, size_t length) {
     void *p = calloc(length, size);
@@ -164,8 +165,13 @@ static void simulate(Rng base, int banks, int trace, int deferred) {
     printf("{\"trace\":[");
     while (live) {
         for (int k = 0; k < K; k++) {
+            // Only the planning subprocess can stop mid-trajectory. Bound
+            // rejected proposals and repair traffic as well as acceptances.
+            if (pilot && (events >= 524288 || candidates >= 2097152 || updates >= 1048576))
+                goto done;
             if (k == restart) {
                 barriers++;
+                scans += ndirty;
                 for (int d = 0; d < ndirty; d++) {
                     int s = dirty[d];
                     marked[s] = 0;
@@ -262,6 +268,13 @@ static void simulate(Rng base, int banks, int trace, int deferred) {
         }
         round_no++;
     }
+done:
+    if (pilot) {
+        printf("],\"pilot\":1,\"events\":%" PRIu64 ",\"candidates\":%" PRIu64
+               ",\"updates\":%" PRIu64 ",\"scans\":%" PRIu64 ",\"barriers\":%" PRIu64 "}\n",
+               events, candidates, updates, scans, barriers);
+        return;
+    }
     printf("],\"events\":%" PRIu64 ",\"candidates\":%" PRIu64 ",\"quick\":%" PRIu64
            ",\"exits\":%" PRIu64 ",\"updates\":%" PRIu64 ",\"zero_ticks\":%" PRIu64
            ",\"slow_reads\":%" PRIu64 ",\"count_reads\":%" PRIu64 ",\"writes\":%" PRIu64
@@ -294,6 +307,11 @@ static void simulate(Rng base, int banks, int trace, int deferred) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 8 && (!strcmp(argv[7], "pilot") || !strcmp(argv[7], "pilot_sparse"))) {
+        pilot = 1;
+        sparse_bounds = !strcmp(argv[7], "pilot_sparse");
+        argc--;
+    }
     if ((argc == 8 || argc == 10) && !strcmp(argv[argc-1], "sparse")) {
         sparse_bounds = 1;
         argc--;

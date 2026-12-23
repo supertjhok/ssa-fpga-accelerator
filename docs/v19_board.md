@@ -35,7 +35,9 @@ times depend on tool startup.
   tails. This family covers unaligned schedules. Prefer
   [v28](w7_ddr_sparse.md#selection-and-compatibility) when the median
   positive count times the occupied fraction of mutable reactants is ≤ 8.
-  Otherwise prefer [v27](w7_ddr_ext.md). Use the other compatible version
+  Otherwise prefer [v27](w7_ddr_ext.md) unless the [activity check](w7_activity.md)
+  predicts a sparse advantage on networks of 512 reactions or more.
+  Use the other compatible version
   if the preferred bundle is unavailable, then consider older releases.
   Only v28 supports sparse bounds. A switch can dominate a short run.
   Use `loaded` to keep the current compatible image.
