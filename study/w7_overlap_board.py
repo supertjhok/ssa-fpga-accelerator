@@ -13,7 +13,8 @@ from study.w7_layout_board import GROUPS
 from study.w7_refine_board import SEEDS, metrics
 
 NEW = images.W7_DDR_OVERLAP
-CASES = {**GROUPS, 29: GROUPS[28]+GROUPS[27]}
+PROFILED = {29: NEW, 30: images.W7_DDR_PARALLEL}
+CASES = {**GROUPS, **dict.fromkeys(PROFILED, GROUPS[28]+GROUPS[27])}
 
 
 def run(root, directory, release, names):
@@ -24,7 +25,8 @@ def run(root, directory, release, names):
     from study import w7_partition  # noqa: F401
     from scipy.integrate import RK45  # noqa: F401
     overlap = release == 29
-    target = NEW if overlap else RELEASES[release][0]
+    target = PROFILED[release] if release in PROFILED else RELEASES[release][0]
+    os.environ["SSA_W7_PARALLEL"] = str(int(release == 30))
     os.environ["SSA_W7_OVERLAP"] = str(int(overlap))
     if live() != target:
         raise ValueError(f"expected idle {target}")
@@ -38,7 +40,7 @@ def run(root, directory, release, names):
                 raise ValueError(f"already recorded {path}")
             os.environ["SSA_MODEL_CACHE"] = str(Path(tmp).resolve()/name)
             row = measure(name, directory, capture_layout=True, seeds=SEEDS, series=len(SEEDS),
-                          overlap=overlap)
+                          overlap=overlap, parallel=release == 30)
             validate(name, row, release)
             path.write_text(json.dumps(row, indent=2, allow_nan=False)+"\n")
             print("saved", release, name, flush=True)
@@ -55,7 +57,7 @@ def run(root, directory, release, names):
 def validate(name, row, release):
     baseline = next(v for v in GROUPS if name in GROUPS[v])
     old, policy = RELEASES[baseline]
-    variant = NEW if release == 29 else old
+    variant = PROFILED.get(release, old)
     calls = row["calls"]
     if (name not in CASES[release] or name != row["model"] or row["T"] != ALL[name][0]
             or row["selected"] != variant or row["initial"] != variant
@@ -70,7 +72,14 @@ def validate(name, row, release):
                 or cycles["issue"] != c["updates"] or c["patches"] > c["updates"]
                 or abs(c["repair_s"]*w7.pl_hz(variant)-sum(cycles[k] for k in ("launch","drain","other"))) > .5):
             raise ValueError(f"invalid measurement for {name}")
-        if variant != NEW:
+        if release == 30:
+            counters = c["parallel_repair"]
+            z, p = counters["zero_products"], counters["zero_patches"]
+            if (cycles["gap"] or not 0 <= p <= min(z, c["patches"])
+                    or z-p > c["updates"]-c["patches"] or counters["multiplies"]+z != c["updates"]
+                    or not 0 <= counters["adjacent_issues"] <= c["updates"]-cycles["two_clock_issues"]):
+                raise ValueError(f"invalid parallel counters for {name}")
+        if release not in PROFILED:
             continue
         b = c["block_profile"]
         if (sum(b["sizes"]) != row["reactions"] or not 1 <= min(b["sizes"]) <= max(b["sizes"]) <= 4096
@@ -94,10 +103,10 @@ def summarize(row):
                 updates=sum(c["updates"] for c in calls), patches=sum(c["patches"] for c in calls))
 
 
-def compare(name, before, after):
-    release = next(v for v in GROUPS if name in GROUPS[v])
+def compare(name, before, after, *, candidate=29):
+    release = 29 if candidate == 30 else next(v for v in GROUPS if name in GROUPS[v])
     validate(name, before, release)
-    validate(name, after, 29)
+    validate(name, after, candidate)
     if before["layout"]["ticket"] != after["layout"]["ticket"]:
         raise ValueError(f"starting layout mismatch for {name}")
     for a, b in zip(before["calls"], after["calls"], strict=True):

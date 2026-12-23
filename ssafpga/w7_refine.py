@@ -170,6 +170,7 @@ class Counters:
         self.load_s = 0.
         self.blocks = {}
         self.cycles = {}
+        self.parallel = {}
 
     def add(self, row):
         if self.counts is None:
@@ -181,6 +182,8 @@ class Counters:
             for key in ("block_updates", "block_patches"):
                 before = self.blocks.get(key, [0]*len(self.counts))
                 self.blocks[key] = [a+b for a, b in zip(before, row[key], strict=True)]
+        for key, value in row.get("parallel_repair", {}).items():
+            self.parallel[key] = self.parallel.get(key, 0) + value
         for key, value in row["repair_cycles"].items():
             self.cycles[key] = self.cycles.get(key, 0) + value
         self.cold += row["scheduler_cycles"]["cold"]
@@ -203,6 +206,8 @@ def finish(engine, note, info, rows):
     if data.blocks:
         info["block_profile"] = dict(sizes=engine.program.sizes.copy(), selections=data.counts.copy(),
                                      **data.blocks)
+    if data.parallel:
+        info["parallel_repair"] = data.parallel
     info["repair_cycles"] = data.cycles
     if note is None:
         return

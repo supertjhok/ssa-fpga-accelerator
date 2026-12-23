@@ -21,6 +21,7 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--parallel", images.W7_DDR_PARALLEL, "v30 parallel repair and exact zero bypass"),
         ("--overlap", images.W7_DDR_OVERLAP, "v29 overlapped repair and per-block counters"),
         ("--sparse", images.W7_DDR_SPARSE, "v28 programmable low-count bound repair"),
         ("--ext", images.W7_DDR_EXT, "4096 species and batched ARM results"),
@@ -51,6 +52,9 @@ def validate(row, final, ref, sizes):
     for key, expected in checks.items():
         if row[key] != expected:
             raise RuntimeError(f"{key}: selector {row[key]}, C reference {expected}")
+    for field in ("zero_products", "zero_patches"):
+        if "parallel_repair" in row and row["parallel_repair"][field] != ref[field]:
+            raise RuntimeError(f"parallel repair {field} mismatch")
     pos = 0
     for i, size in enumerate(sizes):
         if row["selections"][i] != sum(ref["selected"][pos:pos+size]):
@@ -76,7 +80,7 @@ def check_server(link, *_, variant=images.W7_DDR):
             ({},{0:1},1.), ({1:1},{},.5)]], {}))
     p = ddr.compile_model(model, 4., 2, variant)
     ddr.upload(link, p)
-    ref = p.lane.run(5, 29, deferred=True, repair_profile=variant == images.W7_DDR_OVERLAP)
+    ref = p.lane.run(5, 29, deferred=True, repair_profile=variant in images.PROFILE_IMAGES)
     checks = {}
     accelerated = variant in w7.PROPOSAL_IMAGES
     modes = [ddr.SOFTWARE, ddr.NO_PIN, *range(len(p.sizes))]
@@ -111,7 +115,7 @@ def check_recalibration(link, variant=images.W7_DDR_MIG):
     """Reset only MIG and prove the next job restores PL data from the same PS ticket."""
     p = ddr.compile_model(Model.load(resolve("multisite2")), 1., 64, variant)
     ddr.upload(link, p)
-    ref = p.lane.run(8, 73, deferred=True, repair_profile=variant == images.W7_DDR_OVERLAP)
+    ref = p.lane.run(8, 73, deferred=True, repair_profile=variant in images.PROFILE_IMAGES)
     runs = []
     for step in range(3):
         if step == 2:
@@ -141,7 +145,7 @@ def check_capacity(link, variant=images.W7_DDR):
     if program.sizes != [size]*128 or program.order[-1] != limit-1:
         raise RuntimeError("capacity test requires 128 full blocks in input order")
     upload = ddr.upload(link, program)
-    ref = program.lane.run(16, 73, deferred=True, repair_profile=variant == images.W7_DDR_OVERLAP)
+    ref = program.lane.run(16, 73, deferred=True, repair_profile=variant in images.PROFILE_IMAGES)
     rows = []
     modes = [ddr.SOFTWARE, [0], [0, 1, 2, 127]] if variant in w7.PROPOSAL_IMAGES else [ddr.SOFTWARE, 0, 127]
     if variant in images.PIPE_IMAGES:
@@ -178,7 +182,7 @@ def benchmark(link, model, horizon, slots, seed, repeats, capacity, variant=imag
     t0 = time.perf_counter()
     p = ddr.compile_model(Model.load(resolve(model)), horizon, capacity, variant, bounds=bounds)
     compile_s = time.perf_counter()-t0
-    ref = p.lane.run(slots, seed, deferred=True, repair_profile=variant == images.W7_DDR_OVERLAP)
+    ref = p.lane.run(slots, seed, deferred=True, repair_profile=variant in images.PROFILE_IMAGES)
     print(model, len(p.sizes), "blocks, predicted hot", p.hot, "C events", ref["events"], flush=True)
     upload = ddr.upload(link, p)
     modes = [("arm", ddr.SOFTWARE), ("root", ddr.NO_PIN), ("resident", p.hot)]
@@ -210,7 +214,7 @@ def benchmark(link, model, horizon, slots, seed, repeats, capacity, variant=imag
     for s in audit_seeds:
         # Keep the channel order frozen. Exercise normal adaptive residency
         # on v13 and record its pins separately from same-work timings.
-        oracle = p.lane.run(slots, s, deferred=True, repair_profile=variant == images.W7_DDR_OVERLAP)
+        oracle = p.lane.run(slots, s, deferred=True, repair_profile=variant in images.PROFILE_IMAGES)
         row, final = ddr.run(link, p, s, slots)
         validate(row, final, oracle, p.sizes)
         audit.append(dict(seed=s, **row))
@@ -240,7 +244,7 @@ def main():
         ap.error("expected 1..16 slots, positive repeats and --load with --archive")
     name = args.variant
     if args.bounds == "sparse" and name not in images.SPARSE_IMAGES:
-        ap.error("--bounds sparse requires --sparse or --overlap")
+        ap.error("--bounds sparse requires --sparse, --overlap or --parallel")
     results = dict(transport="10G UDP", image_id=f"{images.RELEASES[name]:08X}",
                    server=images.W7_SERVERS[name], pl_hz=w7.pl_hz(name))
     link = net.Link()

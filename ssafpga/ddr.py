@@ -42,7 +42,7 @@ def with_bounds(lane, variant, bounds="auto", *, profile=None, order=None):
     if bounds not in ("auto", "legacy", "sparse"):
         raise ValueError("bounds must be auto, legacy or sparse")
     if bounds == "sparse" and variant not in images.SPARSE_IMAGES:
-        raise ValueError("sparse bounds require the v28 or v29 image")
+        raise ValueError("sparse bounds require the v28, v29 or v30 image")
     if bounds == "auto" and variant in images.SPARSE_IMAGES:
         if profile is None:
             from .w7_activity import packed_profile
@@ -415,7 +415,7 @@ def decode(program, command, out):
         pins = [v-128 for word in command[-words:] for v in word.to_bytes(4, "little") if v]
     header = {
         **dict.fromkeys(images.PREFETCH_IMAGES, 33), **dict.fromkeys(images.II2_IMAGES, 41),
-        images.W7_DDR_OVERLAP: 41+2*count,
+        images.W7_DDR_OVERLAP: 41+2*count, images.W7_DDR_PARALLEL: 44+2*count,
         images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
         images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16,
     }.get(program.variant, HEADER)
@@ -428,8 +428,9 @@ def decode(program, command, out):
     row = dict(bounds=program.policy, candidates=out[0], barriers=out[1], scans=out[2], updates=out[3],
                hits=out[4], misses=out[5], patches=out[6], mode=mode, pins=pins,
                load_s=(out[8] | out[9] << 32)/net.GT_HZ, selections=out[header:header+count])
-    if program.variant == images.W7_DDR_OVERLAP and mode == PROPOSALS:
-        for field, start in (("updates", 41), ("patches", 41+count)):
+    parallel = program.variant == images.W7_DDR_PARALLEL
+    if program.variant in images.PROFILE_IMAGES and mode == PROPOSALS:
+        for field, start in (("updates", header-2*count), ("patches", header-count)):
             bank = out[start:start+count]
             if (sum(bank) & 0xffffffff) != row[field]:
                 raise net.NetError(f"inconsistent W7 block {field}")
@@ -477,11 +478,18 @@ def decode(program, command, out):
                 # can wrap the launch and repair totals.
                 mask = 0xffffffff
                 if (launch != ((out[3]+gap+edge+token+out[32]) & mask) or fast > out[3]
-                        or gap != out[3] or (not out[27] and credit)):
+                        or gap != (0 if parallel else out[3]) or (not out[27] and credit)):
                     raise net.NetError("inconsistent W7 repair counters")
                 row["repair_cycles"] = dict(launch=launch, issue=out[3], gap=gap, edge_wait=edge,
                     token_wait=token, metadata_wait=out[32], drain=drain, other=(out[13]-launch-drain)&mask,
                     credit_blocked=credit, return_idle=idle, two_clock_issues=fast)
+                if parallel:
+                    zeros, cleared, adjacent = out[41:44]
+                    if (cleared > min(zeros, out[6]) or zeros-cleared > out[3]-out[6]
+                            or adjacent+fast > out[3]):
+                        raise net.NetError("inconsistent W7 parallel repair counters")
+                    row["parallel_repair"] = dict(zero_products=zeros, zero_patches=cleared,
+                        multiplies=out[3]-zeros, adjacent_issues=adjacent)
             if program.variant in images.FLOW_IMAGES:
                 row["scheduler_cycles"] = dict(zip(("issue", "drain", "cold", "service"), out[23:27]))
         row.update(memory="PL DDR3", thermal_before=before, thermal_after=after,

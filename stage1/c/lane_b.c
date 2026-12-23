@@ -26,7 +26,7 @@ static int64_t ln2;
 static uint64_t events, candidates, quick, exits, updates, stalls, slow_reads, writes, lookups;
 static uint64_t barriers, scans;
 static int pilot;
-static uint64_t *evaluated, *patched;
+static uint64_t *evaluated, *patched, zero_products, zero_patches;
 
 static void *array(size_t size, size_t length) {
     void *p = calloc(length, size);
@@ -64,6 +64,8 @@ static void update(int j) {
     uint64_t mass = propensity(r, hi);
     if (evaluated) {
         evaluated[j]++;
+        zero_products += mass == 0;
+        zero_patches += mass == 0 && tree[p] != 0;
         patched[j] += mass != tree[p];
     }
     tree[p] = mass;
@@ -303,7 +305,8 @@ done:
         }
         free(origins);
         if (evaluated) {
-            printf("],\"evaluated\":[");
+            printf("],\"zero_products\":%" PRIu64 ",\"zero_patches\":%" PRIu64
+                   ",\"evaluated\":[", zero_products, zero_patches);
             for (int j = 0; j < M; j++) printf("%s%" PRIu64, j?",":"", evaluated[j]);
             printf("],\"patched\":[");
             for (int j = 0; j < M; j++) printf("%s%" PRIu64, j?",":"", patched[j]);

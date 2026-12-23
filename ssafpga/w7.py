@@ -23,7 +23,7 @@ PL_HZ = 200e6
 
 
 def pl_hz(variant):
-    # v28 and v29 boot with IO PLL / 6. The ARM global timer stays at 400 MHz.
+    # v28-v30 boot with IO PLL / 6. The ARM global timer stays at 400 MHz.
     return 1e9/6 if variant in images.SPARSE_IMAGES else PL_HZ
 
 
@@ -69,6 +69,8 @@ def ddr_candidates(initial, choices=DDR_IMAGES, *, profile=None):
         preferred = preferred[::-1]
     if os.environ.get("SSA_W7_OVERLAP") == "1":
         preferred = (images.W7_DDR_OVERLAP, *preferred)
+    if os.environ.get("SSA_W7_PARALLEL") == "1":
+        preferred = (images.W7_DDR_PARALLEL, *preferred)
     return tuple(v for v in preferred if v in choices) + tuple(v for v in choices if v not in preferred)
 
 

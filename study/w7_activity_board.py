@@ -43,7 +43,7 @@ def model_for(name, directory):
     return model, horizon
 
 
-def dispatch(session, seed, before, *, overlap=False):
+def dispatch(session, seed, before, *, overlap=False, parallel=False):
     start = perf_counter()
     result = session.run(seed)
     elapsed = perf_counter()-start
@@ -52,7 +52,9 @@ def dispatch(session, seed, before, *, overlap=False):
     planned = result.profile["board_images"][0]
     profile = planned["copy_profile"]
     variant, policy = RELEASES[28 if profile["sparse"] else 27]
-    if overlap:
+    if parallel:
+        variant = images.W7_DDR_PARALLEL
+    elif overlap:
         variant = images.W7_DDR_OVERLAP
     if (planned["image"] != variant or info["image_id"] != images.RELEASES[variant]
             or live() != variant or info["path"] != "10G" or info["selector"] != "DDR"
@@ -68,7 +70,7 @@ def dispatch(session, seed, before, *, overlap=False):
                pins=info["pins"], warm_tables=info["warm_tables"],
                misses=info["misses"], updates=info["updates"], repair_s=info["repair_s"],
                refinement=info.get("refinement"))
-    for k in ("barriers", "scans", "patches", "repair_cycles", "block_profile"):
+    for k in ("barriers", "scans", "patches", "repair_cycles", "block_profile", "parallel_repair"):
         if k in info:
             row[k] = info[k]
     return row, profile, result.stats, variant
@@ -87,10 +89,14 @@ def check_blocks(row, ref):
         start = end
     if start != len(ref["selected"]) or row["updates"] != ref["updates"]:
         raise ValueError("invalid repair coverage")
+    if "parallel_repair" in row:
+        for k in ("zero_products", "zero_patches"):
+            if row["parallel_repair"][k] != ref[k]:
+                raise ValueError((row["seed"], k, "zero bypass mismatch"))
     row["checked_blocks"] = len(blocks["sizes"])
 
 
-def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None, overlap=False):
+def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None, overlap=False, parallel=False):
     model, horizon = model_for(name, directory)
     nw = model.network
     rule = None
@@ -106,12 +112,12 @@ def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None, 
     start = perf_counter()
     with Session(model, horizon, prefs) as session:
         snapshot = perf_counter()-start
-        cold, first_profile, stats, variant = dispatch(session, seeds[0], initial, overlap=overlap)
+        cold, first_profile, stats, variant = dispatch(session, seeds[0], initial, overlap=overlap, parallel=parallel)
         checks.append((cold, stats))
         print("first", name, cold, first_profile, flush=True)
         if series:
             for seed in seeds[1:]:
-                row, again, stats, _ = dispatch(session, seed, variant, overlap=overlap)
+                row, again, stats, _ = dispatch(session, seed, variant, overlap=overlap, parallel=parallel)
                 if again != first_profile:
                     raise RuntimeError("classifier changed within session")
                 checks.append((row, stats))
@@ -119,11 +125,11 @@ def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None, 
         start = perf_counter()
         with Session(model, horizon, prefs) as session:
             reopen = perf_counter()-start
-            fresh, profile, stats, _ = dispatch(session, seeds[0], variant, overlap=overlap)
+            fresh, profile, stats, _ = dispatch(session, seeds[0], variant, overlap=overlap, parallel=parallel)
             checks.append((fresh, stats))
             warm = []
             for seed in seeds:
-                row, again, stats, _ = dispatch(session, seed, variant, overlap=overlap)
+                row, again, stats, _ = dispatch(session, seed, variant, overlap=overlap, parallel=parallel)
                 if again != profile:
                     raise RuntimeError("classifier changed within session")
                 checks.append((row, stats))
@@ -140,14 +146,14 @@ def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None, 
                                   chosen=program.plan["chosen"], sizes=program.sizes, ticket=program.ticket))
     replay_start = perf_counter()
     for seed in seeds:
-        ref = program.lane.run(16, seed, deferred=True, timeout=900, repair_profile=overlap)
+        ref = program.lane.run(16, seed, deferred=True, timeout=900, repair_profile=overlap or parallel)
         x = np.asarray(ref["final"], dtype=float)
         for row, stats in checks:
             if row["seed"] != seed:
                 continue
             if any(row[k] != ref[k] for k in ("events", "candidates")):
                 raise ValueError((name, seed, "counter mismatch"))
-            if overlap:
+            if overlap or parallel:
                 check_blocks(row, ref)
             # Parallel merging rounds differently from NumPy at high means.
             # Require an exact match to the same reduction on the C samples.

@@ -4,7 +4,7 @@
 // Hold wr_valid through wr_ready. Writes quiesce and drain the pipeline
 // before changing any node. Keep requests off during a multi-word update.
 `default_nettype none
-module lane_b_select #(parameter int DEPTH = 12, parameter bit LATE_MUX = 0, II2 = 0) (
+module lane_b_select #(parameter int DEPTH = 12, parameter bit LATE_MUX = 0, II2 = 0, PARALLEL = 0) (
     input wire clk,
     input wire reset,
     input wire wr_valid,
@@ -30,12 +30,14 @@ module lane_b_select #(parameter int DEPTH = 12, parameter bit LATE_MUX = 0, II2
     assign residual[0] = target;
     assign prefix[0] = '0;
     logic patch_q, store;
-    logic [DEPTH-1:0] leaf_w;
+    logic [DEPTH-1:0] leaf_q, leaf_commit;
+    wire [DEPTH-1:0] leaf_w = PARALLEL ? leaf_commit : leaf_q;
     logic [63:0] change;
     always_ff @(posedge clk) begin
         patch_q <= !reset && patch;
         store <= !reset && patch_q;
-        if (patch) leaf_w <= leaf;
+        if (patch) leaf_q <= leaf;
+        leaf_commit <= leaf_q;
         change <= delta;
     end
     assign ready = !reset && !wr_valid && !patch && !patch_q && !store;
@@ -63,7 +65,9 @@ module lane_b_select #(parameter int DEPTH = 12, parameter bit LATE_MUX = 0, II2
         wire [AW-1:0] index = store ? store_addr : write_addr;
         logic [63:0] mem [SIZE];
         logic [63:0] revised;
-        logic collision;
+        logic collision, adjacent;
+        logic [63:0] forwarded;
+        wire [AW-1:0] pending_addr = d == 0 ? '0 : AW'(leaf_q >> (SIDE+1));
         logic [63:0] left, value;
         logic [DEPTH-1:0] path, next_path;
         wire [64:0] difference = {1'b0,value} - {1'b0,left};
@@ -75,7 +79,13 @@ module lane_b_select #(parameter int DEPTH = 12, parameter bit LATE_MUX = 0, II2
             // The old left value can be undefined on a same-address
             // BRAM collision. Keep the prior write until the next add.
             collision <= patch && store && !leaf_w[SIDE] && patch_addr==store_addr;
-            if (!II2 || patch_q) revised <= (II2 && collision ? revised : left) + change;
+            // Adjacent and two-apart writes can both alias this level.
+            // Only left-child deltas count. The newest hit wins.
+            adjacent <= patch && patch_q && !leaf_q[SIDE] && patch_addr==pending_addr;
+            forwarded <= revised;
+            if (PARALLEL && patch_q)
+                revised <= (adjacent ? revised : collision ? forwarded : left) + change;
+            else if (!II2 || patch_q) revised <= (II2 && collision ? revised : left) + change;
             value <= residual[d];
             path <= prefix[d];
             // Borrow selects the left child. Equality goes right, even

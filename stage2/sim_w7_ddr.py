@@ -177,7 +177,7 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
     print(slots, "slots", len(trace), "proposals", len(pauses), "pauses")
 
 
-def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, overlap):
+def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, overlap, parallel):
     """Use the native firmware to produce the same HP0 commands and MIG layout as hardware."""
     import shutil
     import struct
@@ -186,7 +186,7 @@ def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, 
     sys.path.insert(0, str(HERE.parent))
     from ssafpga import config, Model, images, ddr
 
-    variant = images.W7_DDR_OVERLAP if overlap else images.W7_DDR_SPARSE if sparse else images.W7_DDR_EXT if ext else images.W7_DDR_GUARD if guard else images.W7_DDR_COMPACT if compact else images.W7_DDR_WINDOW if window else images.W7_DDR_II2
+    variant = images.W7_DDR_PARALLEL if parallel else images.W7_DDR_OVERLAP if overlap else images.W7_DDR_SPARSE if sparse else images.W7_DDR_EXT if ext else images.W7_DDR_GUARD if guard else images.W7_DDR_COMPACT if compact else images.W7_DDR_WINDOW if window else images.W7_DDR_II2
     program = ddr.compile_model(Model.load(path), horizon, variant=variant, bounds=bounds)
     cmd = program.command(73, 16, program.pins[:5])
     ref = program.lane.run(16, 73, deferred=True, repair_profile=overlap)
@@ -205,6 +205,8 @@ def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, 
         flags.append("SPARSE")
     if overlap:
         flags.append("OVERLAP")
+    if parallel:
+        flags.append("PARALLEL")
     fw = build/"activity.exe"
     subprocess.run([gcc, "-O2", "-std=c11", "-DW7_ACTIVITY", *("-DSSA_W7_"+s for s in flags),
                     str(HERE.parent/"stage3/arm/test_ddr.c"), "-o", str(fw)], env=env, check=True)
@@ -223,6 +225,9 @@ def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, 
         if sparse:
             scans = sum(v for _, _, v in ref["repair_origins"])
             print(f'1 5 {ref["update_barriers"]:x}\n1 6 {scans:x}\n1 7 {ref["updates"]:x}', file=f)
+        if parallel:
+            for reg, key in ((156, "zero_products"), (157, "zero_patches")):
+                print(f"1 {reg:x} {ref[key]:x}", file=f)
         if overlap:
             start = 0
             for b, size in enumerate(program.sizes):
@@ -248,6 +253,7 @@ if __name__ == "__main__":
     parser.add_argument("--quad", action="store_true")
     parser.add_argument("--burst", action="store_true")
     parser.add_argument("--ii2", action="store_true")
+    parser.add_argument("--parallel", action="store_true")
     parser.add_argument("--overlap", action="store_true")
     parser.add_argument("--sparse", action="store_true")
     parser.add_argument("--bounds", choices=("auto", "sparse", "legacy"), default="auto")
@@ -264,7 +270,7 @@ if __name__ == "__main__":
     if args.no_saif and not args.activity:
         parser.error("--no-saif requires --activity")
     # Each generation retains the preceding generation's features.
-    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2", "window", "compact", "guard", "ext", "sparse", "overlap")
+    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2", "window", "compact", "guard", "ext", "sparse", "overlap", "parallel")
     enabled = [name for name in releases if getattr(args, name)]
     suffix = ""
     if enabled:
@@ -315,7 +321,7 @@ if __name__ == "__main__":
     if args.pair:
         sources.append(str(HERE/"tb/tb_lane_b_ddr_pair.sv"))
     if args.activity:
-        activity(build, args.activity, args.horizon, args.window, args.compact, args.guard, args.ext, args.sparse, args.bounds, args.overlap)
+        activity(build, args.activity, args.horizon, args.window, args.compact, args.guard, args.ext, args.sparse, args.bounds, args.overlap, args.parallel)
         run([tool("xvlog"), "-sv", *defines, "-d", "DDR_ACTIVITY", *sources], build)
         run([tool("xelab"), "-O3", "-debug", "typical", "tb_lane_b_ddr", "-s", "activity"], build)
         (build/"trace.tcl").write_text("run all\n"*3 + "quit\n" if args.no_saif else """run all

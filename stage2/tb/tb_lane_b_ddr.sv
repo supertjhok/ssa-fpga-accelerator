@@ -42,6 +42,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit WINDOW=0;
 `endif
+`ifdef DDR_PARALLEL
+    localparam bit PARALLEL=1;
+`else
+    localparam bit PARALLEL=0;
+`endif
 `ifdef DDR_OVERLAP
     localparam bit OVERLAP=1;
 `else
@@ -103,7 +108,7 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT),.SPARSE(SPARSE),.OVERLAP(OVERLAP)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT),.SPARSE(SPARSE),.OVERLAP(OVERLAP),.PARALLEL(PARALLEL)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
@@ -356,11 +361,20 @@ module tb_lane_b_ddr;
         rd(13,elapsed);
         rd(147,waiting);
         if (prof[0] !== issued+prof[1]+prof[2]+prof[3]+waiting ||
-            prof[1] !== issued || prof[0]+prof[4]>elapsed || prof[7]>issued)
+            prof[1] !== (PARALLEL ? 0 : issued) || prof[0]+prof[4]>elapsed || prof[7]>issued)
             $fatal(1,"bad II2 launch, gap, wait or drain accounting");
         fast_count += prof[7];
         if (OVERLAP) begin
             int updates, patches, sum_u, sum_p;
+            if (PARALLEL) begin
+                logic [31:0] zeros, changed, adjacent;
+                rd(156,zeros);
+                rd(157,changed);
+                rd(158,adjacent);
+                if (zeros>issued || changed>zeros || adjacent+prof[7]>issued)
+                    $fatal(1,"invalid parallel repair counters");
+                $display("W7 block totals %d bypassed %d to zero %d adjacent",zeros,changed,adjacent);
+            end
             sum_u=0;
             sum_p=0;
             for (int b=0;b<128;b++) begin

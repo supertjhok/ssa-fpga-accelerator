@@ -23,7 +23,9 @@ enum { ADDR_BITS=11 };
 enum { D_N=1<<ADDR_BITS, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
        COEFF=3072, MODEL_WORDS=3+BLOCKS+D_N+9*D_M+COEFF,
        RATES=0x57474434, STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128,
-#ifdef SSA_W7_II2
+#ifdef SSA_W7_PARALLEL
+       TAG=4, HEADER=44, THERMAL=0x57474433
+#elif defined(SSA_W7_II2)
        TAG=4, HEADER=41, THERMAL=0x57474433
 #elif defined(SSA_W7_PREFETCH)
        TAG=4, HEADER=33, THERMAL=0x57474433
@@ -580,6 +582,9 @@ static void run_program(const u32 *a,u32 words) {
     out[15]=mode==PROPOSALS ? restored : 0;
 #endif
 #ifdef SSA_W7_OVERLAP
+#ifdef SSA_W7_PARALLEL
+    for (u32 i=0;i<3;i++) out[41+i]=mode==PROPOSALS ? REG[156+i] : 0;
+#endif
     // Only transfer active pages, with zeros for the software path.
     for (u32 b=0;b<blocks;b++) {
         out[HEADER+b]=mode==PROPOSALS ? REG[512+b] : 0;

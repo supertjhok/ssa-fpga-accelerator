@@ -1,5 +1,5 @@
 # Build the ZC706 board image: block design ssa_ps (Zynq PS, ZC706 preset, ARM 800 MHz,
-# FCLK_CLK0 200 MHz or 166.67 MHz for v28/v29, M_AXI_GP0 -> AXI4-Lite port m_axil at 0x4000_0000; AXI4 slave port s_dma
+# FCLK_CLK0 200 MHz or 166.67 MHz for v28-v30, M_AXI_GP0 -> AXI4-Lite port m_axil at 0x4000_0000; AXI4 slave port s_dma
 # (64-bit, read/write on v14) -> interconnect (AXI4 to AXI3) -> S_AXI_HP0 -> PS DDR), the lane array
 # (stage2/rtl) behind stage3/rtl/ssa_axil.sv, placed and routed; writes the bitstream and the
 # block design's ps7_init.tcl (it sets FCLK_CLK0 when the board is initialised over JTAG). ARM
@@ -13,12 +13,12 @@
 # reaction count (16, 24 or 32), reported by the image over UDP. vxmask (decimal or 0x..): the lanes built
 # as voxel-slot lanes (lane_a + the diffusion unit; docs/voxel_lane.md); GEOM2 bits 31:16 report it.
 
-# Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair, 5 HP0, 6 PL DDR3, 7 pipelined PL DDR3, 8 continuous issue, 9 overlapped cold searches with repair spill, 10 concurrent repair prefetch, 11 paired cold selection, 12 four-way cold selection, 13 pipelined repair and eight-way cold selection, 14 two-clock repair with stall counters, 15 32-token repair prefetch, 16 compact records and grouped selection, 17 fault capture and gated memories, 18 full 12-bit species, 19 sparse bounds, 20 overlapped repair with per-block counters.
+# Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair, 5 HP0, 6 PL DDR3, 7 pipelined PL DDR3, 8 continuous issue, 9 overlapped cold searches with repair spill, 10 concurrent repair prefetch, 11 paired cold selection, 12 four-way cold selection, 13 pipelined repair and eight-way cold selection, 14 two-clock repair with stall counters, 15 32-token repair prefetch, 16 compact records and grouped selection, 17 fault capture and gated memories, 18 full 12-bit species, 19 sparse bounds, 20 overlapped repair with per-block counters, 21 parallel repair with exact zero bypass.
 # Seventh argument 1 enables pairwise descriptor and dependency sharing on W7 x5.
 # Eighth argument 1 enables autonomous service on the paired five-lane array.
 set design_b [lindex $argv 5]
 if {$design_b eq ""} {set design_b 0}
-if {$design_b ni {0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20}} {error "Unknown W7 architecture"}
+if {$design_b ni {0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21}} {error "Unknown W7 architecture"}
 set share_tables [expr {[lindex $argv 6] eq "1"}]
 set auto_service [expr {[lindex $argv 7] eq "1"}]
 set lanes [lindex $argv 0]
@@ -33,7 +33,7 @@ if {$vxmask == ""} { set vxmask 0 }
 set vxmask [expr {$vxmask}]
 set nn 16
 if {$design_b >= 2} {
-    if {!$use_net || $lanes != 1 || $vxmask || $mm != ($design_b>=9 ? 61440 : $design_b>=7 ? 40960 : 32768) || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3, 4, 5 or 6, or 1 2 1 40960 0 7 or 8, or 1 2 1 61440 0 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 or 20" }
+    if {!$use_net || $lanes != 1 || $vxmask || $mm != ($design_b>=9 ? 61440 : $design_b>=7 ? 40960 : 32768) || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3, 4, 5 or 6, or 1 2 1 40960 0 7 or 8, or 1 2 1 61440 0 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or 21" }
     set nn [expr {$design_b>=18 ? 4096 : 2048}]
 } elseif {$design_b} {
     if {!$use_net || $lanes ni {1 4 5} || $vxmask || $mm != 4096} { error "W7 requires -tclargs <1,4,5> 2 1 4096 0 1" }
@@ -45,6 +45,7 @@ set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$design_b} { set image_id "32'h55B30101" }
 if {$design_b == 2} { set image_id "32'h55B70101" }
 if {$design_b == 14} { set image_id "32'h55C30101" }
+if {$design_b == 21} { set image_id "32'h55CA0101" }
 if {$design_b == 20} { set image_id "32'h55C90101" }
 if {$design_b == 19} { set image_id "32'h55C80101" }
 if {$design_b == 18} { set image_id "32'h55C70101" }
@@ -240,7 +241,13 @@ if {$design_b >= 17} {
     open_checkpoint hp_opt.dcp
     set clk [get_clocks clk_fpga_0]
     set_clock_uncertainty -setup 0.220 $clk
-    place_design
+    # Spread v30's dual rate pipelines and adjacent-write forwarding.
+    # The default placer congested the southbound routing channels.
+    if {$design_b == 21} {
+        place_design -directive AltSpreadLogic_high
+    } else {
+        place_design
+    }
     phys_opt_design -directive AggressiveExplore
     write_checkpoint -force guard_placed.dcp
     set_clock_uncertainty -setup 0.075 $clk

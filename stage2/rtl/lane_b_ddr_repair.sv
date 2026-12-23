@@ -2,9 +2,10 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, localparam int A=EXT ? 12 : 11) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, PARALLEL=0, localparam int A=EXT ? 12 : 11) (
     input wire [7:0] profile_addr,
     output wire [31:0] block_profile,
+    output logic [31:0] zero_bypasses,zero_patches,adjacent_issues,
     input wire mass_en, sparse_bounds,
     output logic [31:0] profile [8],
     output logic [31:0] mixed_reads,meta_stalls,
@@ -102,15 +103,22 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         logic [17:0] pickup;
         logic [15:0] picked;
         logic escape;
+        // Elastic pickup and escape lookup can both accept a new edge
+        // while the preceding token retires. Hold both on backpressure.
+        wire advance_id;
+        wire accept_id = !decoded || advance_id;
+        wire accept_pick = !sampled || accept_id;
+        wire take_pick = scanning && pickup<limit && ahead_valid && accept_pick;
         wire external_id = id>=16'd24576 && (!COMPACT || escape);
         wire distinct_pair = external_id && (!prior_valid || prior_tag!=id[15:1]);
-        wire advance = decoded && !full && (!distinct_pair || meta_req);
+        assign advance_id = decoded && !full && (!distinct_pair || meta_req);
+        wire advance = advance_id;
         assign ahead = COMPACT ? pickup : scan;
         if (COMPACT) begin : classify
             (* ram_style="block" *) logic escapes [65536];
             always_ff @(posedge clk) begin
                 if (load && bus_addr==24) escapes[bus_wdata[15:0]] <= data[41];
-                if (sampled) escape <= escapes[picked];
+                if (sampled && (!PARALLEL || accept_id)) escape <= escapes[picked];
             end
         end else assign escape = 1;
         logic [16:0] ids [1<<TW];
@@ -160,8 +168,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
             // Register the full edge pick, then check pair reuse and
             // credits. scan stays fixed under downstream backpressure.
             if (COMPACT) begin
-                if (sampled) id <= picked;
-                picked <= ahead_data[16*pickup[3:0] +: 16];
+                if (sampled && (!PARALLEL || accept_id)) id <= picked;
+                if (!PARALLEL || take_pick) picked <= ahead_data[16*pickup[3:0] +: 16];
             end else id <= II2 ? ahead_data[16*scan[3:0] +: 16] : section[16*part +: 16];
             if (rst || init || abort_job || error) begin
                 scanning <= 0;
@@ -176,7 +184,11 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 sampled <= 0;
                 decoded <= 0;
             end else begin
-                if (COMPACT) begin
+                if (PARALLEL) begin
+                    if (take_pick) pickup <= pickup+1'b1;
+                    if (accept_pick) sampled <= take_pick;
+                    if (accept_id) decoded <= sampled;
+                end else if (COMPACT) begin
                     sampled <= scanning && pickup<limit && ahead_valid && !sampled && (!decoded || advance);
                     if (sampled) pickup <= pickup+1'b1;
                     decoded <= sampled || (decoded && !advance);
@@ -254,7 +266,11 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
             assign count[4] = state==DRAIN;
             assign count[5] = decoded && !full && distinct_pair && !read_credit;
             assign count[6] = |pending_reads && !edge_valid;
-            assign count[7] = issue && issued[1];
+            assign count[7] = issue && issued[1] && (!PARALLEL || !issued[0]);
+            always_ff @(posedge clk) begin
+                if (rst || init) adjacent_issues <= 0;
+                else if (issue && issued[0]) adjacent_issues <= adjacent_issues+1;
+            end
             always_ff @(posedge clk) begin
                 issued <= (rst || init) ? 0 : {issued[0],issue};
                 for (int i=0;i<8;i++) begin
@@ -507,7 +523,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                     state <= OVERLAP && drain!=0 ? DRAIN : WRITE_RANGE;
                 end
                 WRITE_RANGE: begin
-                    gap <= 1;
+                    gap <= PARALLEL ? 0 : 1;
                     state <= pos==limit || same_upper ? FIELD : LAUNCH;
                 end
                 LAUNCH: if (issue) begin
@@ -515,7 +531,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                     pos <= pos+1'b1;
                     // Each reader occurs once in this CSR row.
                     // The next row waits for the pipeline to drain.
-                    gap <= II2 ? 1 : BURST ? 2 : 5;
+                    gap <= PARALLEL ? 0 : II2 ? 1 : BURST ? 2 : 5;
                     // The next scan uses the population port. It cannot
                     // publish new upper bounds, issue or resume before
                     // the last mass/tree patch has cleared the old fence.
@@ -685,14 +701,15 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     wire [18:0] index;
     wire [15:0] reaction;
     // Count every completed propensity and every changed mass by block.
-    // II=2 permits one pipelined LUTRAM read/modify/write per two clocks,
-    // including consecutive hits to one address. No reset sweep.
+    // Forward consecutive updates to the same LUTRAM address.
     if (OVERLAP) begin : per_block
         (* ram_style="distributed" *) logic [63:0] counters [128];
         logic [127:0] populated;
         logic [6:0] rd, wr;
         logic sample, commit, different, increment;
         logic [63:0] prior_counts;
+        wire [63:0] revised_counts =
+            {prior_counts[63:32]+{31'd0,increment},prior_counts[31:0]+32'd1};
         always_ff @(posedge clk) begin
             sample <= ready;
             rd <= index[18:12];
@@ -702,7 +719,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
             prior_counts <= populated[rd] ? counters[rd] : 0;
             commit <= sample;
             if (commit) begin
-                counters[wr] <= {prior_counts[63:32]+{31'd0,increment},prior_counts[31:0]+32'd1};
+                counters[wr] <= revised_counts;
+                if (PARALLEL && rd==wr) prior_counts <= revised_counts;
                 populated[wr] <= 1;
             end
             if (rst || init) begin
@@ -714,19 +732,93 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         assign block_profile = populated[profile_addr[6:0]] ?
             counters[profile_addr[6:0]][32*profile_addr[7] +: 32] : 0;
     end else assign block_profile = 0;
-    lane_b_rate rate (.clk,.reset(rst),.valid(valid[9]),.counts(operands),.offsets,
-        .mantissa(coeff[23:0]),.rate_shift(coeff[31:24]),.out_valid(ready),
-        .rate(next_mass),.range_error(bad));
-    dly #(.W(83),.N(27)) md (.clk,.d({repair_mass,record[106:88]}),.q({old_mass,index}));
-    dly #(.W(16),.N(31)) jd (.clk,.d(rx),.q(reaction));
+    if (PARALLEL) begin : dual
+        // Each CSR row contains distinct reactions. Alternate the two
+        // pipelines and keep completions in edge order, including zeros.
+        // A zero product has no rounding or overflow error. A nonzero
+        // product rounded to zero must still go through the range check.
+        wire [3:0] empty;
+        for (genvar k=0;k<4;k++)
+            assign empty[k] = operands[24*k +: 24] <= {22'd0,offsets[2*k +: 2]};
+        wire bypass = valid[9] && (coeff[23:0]==0 || |empty);
+        logic turn;
+        logic [25:0] zeros; // one input register plus 25 cycles in lane_b_rate
+        wire [1:0] complete,failed;
+        wire [63:0] mass [2];
+        for (genvar i=0;i<2;i++) begin : units
+            logic [95:0] counts;
+            logic [7:0] dec;
+            logic [31:0] c;
+            logic launch;
+            always_ff @(posedge clk) begin
+                launch <= !rst && !init && valid[9] && !bypass && turn==i;
+                if (valid[9] && !bypass && turn==i) begin
+                    counts <= operands;
+                    dec <= offsets;
+                    c <= coeff;
+                end
+            end
+            lane_b_rate rate (.clk,.reset(rst || init),.valid(launch),.counts,.offsets(dec),
+                .mantissa(c[23:0]),.rate_shift(c[31:24]),.out_valid(complete[i]),
+                .rate(mass[i]),.range_error(failed[i]));
+        end
+        logic [63:0] result_mass;
+        logic done_q,failed_q,zero_q;
+        always_ff @(posedge clk) begin
+            zeros <= {zeros[24:0],bypass};
+            done_q <= |complete || zeros[25];
+            failed_q <= |(complete & failed);
+            zero_q <= zeros[25];
+            result_mass <= zeros[25] ? 0 : complete[0] ? mass[0] : mass[1];
+            if (valid[9] && !bypass) turn <= !turn;
+            if (bypass) zero_bypasses <= zero_bypasses+1;
+            if (zero_q && old_mass!=0) zero_patches <= zero_patches+1;
+            if (rst || init) begin
+                turn <= 0;
+                zeros <= 0;
+                done_q <= 0;
+                zero_q <= 0;
+                zero_bypasses <= 0;
+                zero_patches <= 0;
+            end
+        end
+        assign ready = done_q;
+        assign bad = failed_q;
+        assign next_mass = result_mass;
+    end else begin : single_rate
+        lane_b_rate rate (.clk,.reset(rst),.valid(valid[9]),.counts(operands),.offsets,
+            .mantissa(coeff[23:0]),.rate_shift(coeff[31:24]),.out_valid(ready),
+            .rate(next_mass),.range_error(bad));
+        assign zero_bypasses = 0;
+        assign zero_patches = 0;
+    end
+    dly #(.W(83),.N(PARALLEL ? 29 : 27)) md (.clk,.d({repair_mass,record[106:88]}),.q({old_mass,index}));
+    dly #(.W(16),.N(PARALLEL ? 33 : 31)) jd (.clk,.d(rx),.q(reaction));
     logic changed,apply_update;
     logic [63:0] removed,added,diff;
-    logic [18:0] location;
+    logic [18:0] location, pending_leaf;
+    logic [15:0] pending_rx;
+    logic [63:0] pending_delta;
+    wire [6:0] stale_block = PARALLEL ? pending_leaf[18:12] : leaf[18:12];
     logic [15:0] address;
     logic [64:0] revised;
     // A patch commits to the global total three clocks after ready.
     // Delay the arithmetic check until any prior patch is visible
     // (one extra clock for interval three, two for interval two).
+    // Check each ordered transition at commit, when the previous
+    // patch (even one clock earlier) is visible in the global total.
+    wire [63:0] prior_at_patch;
+    dly #(.W(64),.N(3)) before_patch (.clk,.d(old_mass),.q(prior_at_patch));
+    logic [63:0] before_total,before_mass;
+    logic check_patch,increase;
+    always_ff @(posedge clk) begin
+        check_patch <= !rst && !init && patch;
+        before_total <= total;
+        before_mass <= prior_at_patch;
+        increase <= new_mass > prior_at_patch;
+    end
+    wire transition_error = check_patch && (before_mass > before_total ||
+        (increase ? total < before_total : total > before_total));
     logic ready_qq, sum_qq;
     logic [63:0] old_qq,new_qq;
     logic check_ready, check_update, check_sum;
@@ -750,7 +842,17 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         address <= reaction;
         apply_update <= changed;
         revised <= {1'b0,removed}+added;
-        if (changed) begin
+        // With consecutive changes, hold the payload until the exact
+        // same cycle as patch. The old two-cycle version held it implicitly.
+        pending_leaf <= location;
+        pending_rx <= address;
+        pending_delta <= diff;
+        if (PARALLEL && apply_update) begin
+            leaf <= pending_leaf;
+            store_rx <= pending_rx;
+            new_mass <= new_qq;
+            delta <= pending_delta;
+        end else if (!PARALLEL && changed) begin
             leaf <= location;
             store_rx <= address;
             new_mass <= BURST ? check_new : added;
@@ -768,10 +870,11 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
             if (load && bus_addr==26) stale[bus_wdata[6:0]] <= 0;
             if (apply_update) begin
                 patches <= patches+1;
-                stale[leaf[18:12]] <= 1;
+                stale[stale_block] <= 1;
             end
-            if ((ready && bad) || ((II2 ? ready_qq : BURST ? check_ready : ready) && prior>total)
-                || ((II2 ? sum_qq : BURST ? check_sum : apply_update) && revised[64])
+            if ((ready && bad) || (PARALLEL ? transition_error :
+                (((II2 ? ready_qq : BURST ? check_ready : ready) && prior>total)
+                || ((II2 ? sum_qq : BURST ? check_sum : apply_update) && revised[64])))
                 || (state==SCALE && minimum>maximum)) error <= 1;
         end
     end

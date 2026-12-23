@@ -199,7 +199,7 @@ endmodule
 // After drain, walk up to 64 group sums then up to 64 exact masses via
 // the repair RAM's idle read port. Signed deltas are applied modulo 2^64
 // under the repair engine's checked global sum. No stale DDR tree copies.
-module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, II2=0, COMPACT=0, GUARD=0) (
+module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, II2=0, COMPACT=0, GUARD=0, PARALLEL=0) (
     output wire mass_en,
     output wire can_start,reserve,
     output wire [3:0] result_slot,
@@ -315,7 +315,7 @@ module lane_b_ddr_cold #(parameter bit PIPE=0, WIDE=0, PAIR=0, QUAD=0, BURST=0, 
                 assign m[k] = !lvalid[4] && start[2:0]>k ? 64'd0 : line[k*64 +: 64];
             end
             if (COMPACT) begin : packed_groups
-                lane_b_compact_groups #(.GUARD(GUARD)) sums (.clk,.rst,.init,.map,.fill,.patch,.value,.data,.delta,
+                lane_b_compact_groups #(.GUARD(GUARD),.PARALLEL(PARALLEL)) sums (.clk,.rst,.init,.map,.fill,.patch,.value,.data,.delta,
                     .pick(phase==PICK),.prefetch_page(entry[70:64]),
                     .scanning(phase==BEGIN_GROUP || phase==GROUPS),
                     .read_g,.residual(gr),.hit(gh),.diff(gd));
@@ -686,7 +686,7 @@ endmodule
 // page at floor(first/1024)+page leaves room for its partial last row.
 // At 61,440 reactions and 128 pages every live row fits in 188 words.
 // Each bank accepts one forwarded patch every two clocks.
-module lane_b_compact_groups #(parameter bit GUARD=0) (
+module lane_b_compact_groups #(parameter bit GUARD=0, PARALLEL=0) (
     input wire pick, scanning,
     input wire [6:0] prefetch_page,
     input wire clk, rst, init, map, fill, patch,
@@ -726,14 +726,15 @@ module lane_b_compact_groups #(parameter bit GUARD=0) (
     for (genvar p=0;p<16;p++) begin : banks
         (* ram_style="distributed" *) logic [63:0] ram [256];
         logic [63:0] a, revised, forwarded;
-        logic bypass, update, commit;
+        logic bypass, adjacent, update, commit;
         always_ff @(posedge clk) begin
             if (!GUARD || next_row || patch_q) a <= ram[row];
+            adjacent <= update && row==row1;
             bypass <= commit && row==row2;
             forwarded <= revised;
             update <= !rst && !init && patch_q && column==p;
             commit <= !rst && !init && update;
-            if (update) revised <= (bypass ? forwarded : a)+change;
+            if (update) revised <= (PARALLEL && adjacent ? revised : bypass ? forwarded : a)+change;
             if (fill_q && column==p) ram[row] <= value_q;
             else if (commit) ram[row2] <= revised;
         end

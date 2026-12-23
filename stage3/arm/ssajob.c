@@ -65,7 +65,9 @@
 #define OUT_ADDR    0x08000000u
 #define JOB_MAGIC   0x4A4F4231u          /* "JOB1" */
 #define BOOT_MAGIC  0x55A0B007u
-#if defined(SSA_W7_OVERLAP)
+#if defined(SSA_W7_PARALLEL)
+#define VERSION     30u
+#elif defined(SSA_W7_OVERLAP)
 #define VERSION     29u
 #elif defined(SSA_W7_SPARSE)
 #define VERSION     28u

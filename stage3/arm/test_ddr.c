@@ -43,7 +43,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_OVERLAP)
+#if defined(SSA_W7_PARALLEL)
+    REG[0]=0x55ca0101u;
+#elif defined(SSA_W7_OVERLAP)
     REG[0]=0x55c90101u;
 #elif defined(SSA_W7_SPARSE)
     REG[0]=0x55c80101u;

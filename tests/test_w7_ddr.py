@@ -67,7 +67,7 @@ def test_ddr_release_flags():
         for flag, version in (("--v12", 12), ("--proposals", 12), ("--auto", 13),
                               ("--hp", 14), ("--mig", 15), ("--pipe", 16),
                               ("--flow", 17), ("--wide", 18), ("--prefetch", 19), ("--pair", 20), ("--quad", 21), ("--burst", 22), ("--ii2", 23), ("--window", 24), ("--compact", 25), ("--guard", 26),
-                              ("--ext", 27), ("--sparse", 28), ("--overlap", 29)):
+                              ("--ext", 27), ("--sparse", 28), ("--overlap", 29), ("--parallel", 30)):
             assert images.W7_SERVERS[parser.parse_args([flag]).variant] == version
         with pytest.raises(SystemExit):
             parser.parse_args(["--wide", "--prefetch"])
@@ -333,7 +333,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:17] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:18] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())
@@ -631,10 +631,48 @@ def test_repair_oracle(policy):
     ref = p.lane.run(16, 73, first=5, deferred=True, repair_profile=True)
     evaluated = ref.pop("evaluated")
     patched = ref.pop("patched")
+    cleared = ref.pop("zero_patches")
+    zeros = ref.pop("zero_products")
+    assert 0 <= cleared <= min(zeros, sum(patched))
+    assert zeros-cleared <= sum(evaluated)-sum(patched)
     assert sum(evaluated) == ref["updates"] > 0
     assert len(evaluated) == len(p.order)
     assert all(a >= b for a, b in zip(evaluated, patched, strict=True))
     assert ref == p.lane.run(16, 73, first=5, deferred=True)
+
+
+def test_parallel_native_profile(tmp_path_factory, monkeypatch):
+    from ssafpga import w7_refine
+    flags = ("PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 "
+             "WINDOW COMPACT GUARD EXT SPARSE OVERLAP PARALLEL")
+    capture = build(tmp_path_factory, "-DW7_CAPTURE", *["-DSSA_W7_"+s for s in flags.split()])
+    monkeypatch.setenv("SSA_W7_PARALLEL", "1")
+    for initial in ([1], [100]):
+        assert w7.ddr_candidates(initial)[0] == images.W7_DDR_PARALLEL
+    p = replace(sparse_program(), variant=images.W7_DDR_PARALLEL)
+    assert w7.pl_hz(p.variant) == 1e9/6
+    cmd = p.command(17, 16, [0])
+    reply = capture(*p.chunks(), cmd)
+    reply.check_returncode()
+    raw = [v for v, in struct.iter_unpack("<I", reply.stdout)]
+    assert len(raw) == 44+3*len(p.sizes)+16
+    assert not any(raw[41:50])
+    raw[3], raw[6], raw[33], raw[40], raw[13] = 7, 2, 7, 1, 24
+    raw[41:44] = [5, 1, 4]
+    raw[44:47], raw[47:50] = [3, 4, 0], [0, 2, 0]
+    row, final = ddr.decode(p, cmd, raw)
+    assert final == [0]*32
+    info = {}
+    w7_refine.finish(SimpleNamespace(program=p), None, info, [row, row])
+    assert info["parallel_repair"] == dict(zero_products=10, zero_patches=2,
+                                           multiplies=4, adjacent_issues=8)
+    assert info["block_profile"]["block_updates"] == [6, 8, 0]
+    assert info["block_profile"]["block_patches"] == [0, 4, 0]
+    for i, v in ((41, 7), (42, 3), (43, 7), (41, 0), (34, 1), (47, 2)):
+        bad = raw.copy()
+        bad[i] = v
+        with pytest.raises(net.NetError):
+            ddr.decode(p, cmd, bad)
 
 
 def sparse_program(x0=(1, 0), bounds="auto"):
