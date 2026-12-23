@@ -71,7 +71,10 @@ uses no random samples. Rate edits that enable or disable reactions can
 change the score. The packed model and the planner apply the same rule.
 The threshold remains empirical. The score does not weight reaction
 traffic, predict rapid population changes, or account for the horizon.
-It can miss a particularly fast minority of channels.
+It can miss a particularly fast minority of channels. The
+[additional published-network measurements](w7_holdout.md) test the
+frozen classifier at two horizons and examine the cost of padding
+fixed species.
 
 The fixed-ensemble supervisor and the exact-batch scheduler prefer v28
 for low-copy DDR jobs and v27 for dense DDR jobs. Both check capacity

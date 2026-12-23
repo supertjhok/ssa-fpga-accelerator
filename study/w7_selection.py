@@ -31,10 +31,10 @@ def live():
 
 
 def check(name, horizon, stopping, expected, bounds, execute, *, model=None):
-    path = source(name)
-    model_input = path if model is None else model
-    model = model or Model.load(path)
-    # All three inputs conserve their number of constituent molecules.
+    model_input = source(name) if model is None else model
+    if model is None:
+        model = Model.load(model_input)
+    # Only use stopping here for models conserving constituent molecules.
     limit = sum((s.count(".") + 1)*x for s, x in zip(model.network.species, model.network.x0))
     rule = StopRule(1., batch=16, bounds=(0., float(limit))) if stopping else None
     prefs = Preferences(n=16, devices=("board",), accuracy=0., board_image="auto",

@@ -152,6 +152,10 @@ using the median count in occupied reactant pools and their occupancy
 fraction. This keeps FcεRI on v28 even with ten times the initial free
 ligand, a sensitivity case where v28 took 0.543 s versus 7.011 s on
 v27 for a staged 16-trajectory call at T=10.
+On [additional published networks](docs/w7_holdout.md), this rule
+correctly moved JI and Lyn 745 to v28 at both tested horizons. It
+missed fast reactions involving fixed or initially empty reactants in
+the Jak2 and APC benchmarks.
 
 [W7 v27](docs/w7_ddr_ext.md) runs the full 58,276-reaction, 3,744-species
 FcεRI network. On the ZC706 over 10G, ARM batching and lossless readback
