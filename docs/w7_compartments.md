@@ -29,10 +29,9 @@ publication figures would require matching each experimental protocol.
 The inputs distinguish locations by species identity or state. Transport
 is a reaction and fixed geometry factors are already in the rates. No
 solver code depends on a location name. A continuously changing volume
-would change hazards **between** firings. The current fixed-rate image
-does not implement that waiting-time law. A future benchmark would need
-an integrated-hazard or valid thinning reference, including a case where
-the volume changes before the next event.
+would change hazards **between** firings. The [v31 experiment](w7_volume.md)
+adds window-averaged rates to the same datapath and compares them with
+continuous-time thinning and moment equations.
 
 ## Board measurements
 

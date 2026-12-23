@@ -23,7 +23,7 @@ PL_HZ = 200e6
 
 
 def pl_hz(variant):
-    # v28-v30 boot with IO PLL / 6. The ARM global timer stays at 400 MHz.
+    # v28-v31 boot with IO PLL / 6. The ARM global timer stays at 400 MHz.
     return 1e9/6 if variant in images.SPARSE_IMAGES else PL_HZ
 
 
@@ -134,7 +134,7 @@ def activate(link, width=1, private=False, *, validate=None, variant=None):
         return False
     target = image(width, private, variant)
     old = link.info()["image_id"]
-    name = next((n for n, ident in images.RELEASES.items() if ident == old), None)
+    name = images.live_variant(link, old)
     if not name or name == release(width, private, variant):
         raise net.NetError("expected an active SSA release or a matching W7 server")
     previous = images.store() / name

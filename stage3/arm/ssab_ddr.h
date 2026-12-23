@@ -72,6 +72,12 @@ static uint8_t owner[D_M], marked[D_N];
 static u32 dirty[4*SLOTS], selections[BLOCKS];
 static Block page[BLOCKS];
 static const u32 *channels;
+#ifdef SSA_W7_VOLUME
+// The uploaded model remains immutable even on a longjmp from a failed window.
+static u32 window_rx[9*D_M], continuing;
+static const u32 *volume_map, *volume_scales;
+#include "ssab_volume.h"
+#endif
 static s64 coeff[2][256][3];
 static Stream rng[SLOTS];
 static u64 clock_at[SLOTS];
@@ -160,7 +166,12 @@ static void interval(u32 i,u32 mn,u32 mx) {
 #ifdef SSA_W7_EXT
 // 7*61440 records, 10*5*4096 pins, 23*4096 population/CSR
 // beats plus <= 4500 group, root, seed and alignment beats.
+#ifdef SSA_W7_VOLUME
+// Per-slot values at a boundary need up to 15 extra beats per species.
+enum { COMMANDS=753664+15*D_N };
+#else
 enum { COMMANDS=753664 };
+#endif
 #else
 enum { COMMANDS=720896 };
 #endif
@@ -286,11 +297,34 @@ static void prepare(void) {
     }
     const u32 *initial=model+3+blocks+COEFF;
     channels=initial+n;
+#ifdef SSA_W7_VOLUME
+    if (volume_map) {
+        memcpy(window_rx,channels,9*m*sizeof(u32));
+        for (u32 j=0;j<m;j++) {
+            u32 id=(volume_map[j/4]>>(8*(j%4)))&255;
+            if (id) window_rx[9*j]=scaled_rate(channels[9*j],volume_scales[id-1],j);
+        }
+        channels=window_rx;
+    }
+    if (continuing) {
+        for (u32 i=0;i<n;i++) {
+            u32 low=counts[0][i], high=low;
+            for (u32 k=1;k<slots;k++) {
+                u32 x=counts[k][i];
+                if (x<low) low=x;
+                if (x>high) high=x;
+            }
+            interval(i,low,high);
+        }
+    } else
+#endif
+    {
     for (u32 i=0;i<n;i++) {
         if (initial[i]>MAX_COUNT) fail(32,i);
         interval(i,initial[i],initial[i]);
     }
     for (u32 k=0;k<slots;k++) memcpy(counts[k],initial,4*n);
+    }
     memset(clock_at,0,sizeof clock_at);
     memset(global,0,sizeof global);
     memset(sub,0,offset*sizeof(u64));
@@ -627,9 +661,17 @@ dense:
 }
 
 #ifdef SSA_W7_EXT
+#ifdef SSA_W7_VOLUME
+#include "ssab_windows.h"
+#endif
 // Only complete jobs cross the mailbox. The client resumes at the first
 // unreturned seed if there is insufficient room for another dense result.
 static void run_program(const u32 *a,u32 words) {
+#ifdef SSA_W7_VOLUME
+    volume_map=NULL;
+    continuing=0;
+    if (words && a[0]==VOLUME) { run_volume(a,words); return; }
+#endif
     if (!words || a[0]!=BATCH) { run_one(a,words); return; }
     const u32 stride=8+TAG+4*SLOTS+(CACHE+3)/4;
     if (words<2 || !a[1] || a[1]>16 || words!=2+a[1]*stride) fail(44,words);

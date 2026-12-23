@@ -91,12 +91,15 @@ class LaneB:
         return cls([compile_channel(r, frac) for r in network.reactions], list(map(int, network.x0)),
                    frac, ft, end, LaneConfig())
 
-    def text(self):
-        out = [f"LANE_B 1 {len(self.channels)} {len(self.initial)} {self.frac} {self.ft} {self.end}"]
+    def text(self, populations=None):
+        out = [f"LANE_B {1 if populations is None else 2} {len(self.channels)} {len(self.initial)} {self.frac} {self.ft} {self.end}"]
         for u, extra in ((self.cfg.neglog.ln1p, [self.cfg.neglog.ln2]), (self.cfg.recip.inv1p, [])):
             out.append(" ".join(map(str, [u.xin, u.k, u.degree, u.D, u.F, u.G, *extra])))
             out.extend(" ".join(map(str, row)) for row in u.coefs)
-        out.append(" ".join(map(str, self.initial)))
+        for row in ([self.initial] if populations is None else populations):
+            if len(row) != len(self.initial):
+                raise ValueError("invalid population width")
+            out.append(" ".join(map(str, row)))
         for c in self.channels:
             line = [c.mantissa, c.shift, len(c.factors), len(c.changes)]
             for pair in c.factors + c.changes:
@@ -105,7 +108,7 @@ class LaneB:
         return "\n".join(out) + "\n"
 
     def run(self, slots=64, seed=1, banks=4, *, trace=False, timeout=300, deferred=False, first=0,
-            repair_profile=False):
+            repair_profile=False, populations=None):
         if not (1 <= slots <= 64 and banks in (1, 2, 4, 8) and 0 <= seed < 2**64):
             raise ValueError("expected 1..64 slots, 1/2/4/8 banks and an unsigned 64-bit seed")
         if not 0 <= first <= 2**64-slots:
@@ -113,7 +116,9 @@ class LaneB:
         state = list(map(str, stream_state(seed, first))) if first else []
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "lane_b.txt"
-            path.write_text(self.text())
+            if populations is not None and len(populations) != slots:
+                raise ValueError("expected one population row per slot")
+            path.write_text(self.text(populations))
             r = subprocess.run([str(EXE), str(path), str(slots), str(seed), str(banks), str(int(trace)),
                                 str(int(deferred)), *state, *(["sparse"] if self.sparse_bounds else []),
                                 *(["repairs"] if repair_profile else [])],

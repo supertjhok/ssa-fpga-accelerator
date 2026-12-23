@@ -23,7 +23,9 @@ def live():
     link = net.Link()
     try:
         ident = link.info()["image_id"]
-        variant = next(k for k, v in images.RELEASES.items() if v == ident)
+        variant = images.live_variant(link, ident)
+        if variant is None:
+            raise ValueError("unknown image or server version")
         ddr.require_idle(link, variant)
         return variant
     finally:

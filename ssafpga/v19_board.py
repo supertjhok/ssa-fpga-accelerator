@@ -55,7 +55,7 @@ class ExactBoard(E.Engine):
                 self.link = net.Link(timeout=.2, tries=2)
             self.link.tries = 2
             live = self.link.info()
-            variant = next((k for k, v in images.RELEASES.items() if v == live["image_id"]), None)
+            variant = images.live_variant(self.link, live["image_id"])
             if variant in images.AUTO_DDR_IMAGES:
                 ddr.require_idle(self.link, variant)
             elif variant in resident.DIRECT or variant in resident.ARRAYS:

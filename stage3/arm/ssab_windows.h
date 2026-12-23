@@ -1,0 +1,47 @@
+// One schedule is one transaction. No resumable cursor or partially updated
+// base model survives failure. Return a summary of each interval followed
+// by the last standard frame, including every slot's final populations.
+static void run_volume(const u32 *a,u32 words) {
+    if (words<5 || received<3 || !a[1] || a[1]>512 || !a[2] || a[2]>255 ||
+        !a[3] || a[3]>D_M || a[3]!=model[1]) fail(44,words);
+    const u32 steps=a[1], groups=a[2], prefix=4+(a[3]+3)/4;
+    if (words<prefix+groups+5) fail(44,words);
+    const u32 *first=a+prefix+groups;
+    if (!first[4] || first[4]>SLOTS) fail(44,first[4]);
+    const u32 stride=8+TAG+4*first[4]+(CACHE+3)/4;
+    const u32 summary=10*steps;
+    if (words!=prefix+steps*(stride+groups) || out_cap<=summary) fail(44,words);
+    volume_map=a+4;
+    for (u32 j=0;j<a[3];j++)
+        if (((volume_map[j/4]>>(8*(j%4)))&255)>groups) fail(44,j);
+    u32 *base=out;
+    out+=summary;
+    out_cap-=summary;
+    u64 total=0, elapsed=0;
+    for (u32 i=0;i<steps;i++) {
+        const u32 *cmd=first+i*(stride+groups);
+        if (cmd[0]!=RUN || cmd[3]!=PROPOSALS || memcmp(cmd,first,6*sizeof(u32))) fail(44,i);
+        volume_scales=cmd-groups;
+        continuing=i!=0;
+        // Different initial populations require fresh bounds and all trees.
+        list_slots=reusable=0;
+        nout=0;
+        events=drain_ticks=0;
+        run_one(cmd,stride);
+        reusable=list_slots=0;
+        u32 hash=2166136261u;
+        for (u32 k=0;k<slots;k++)
+            for (u32 j=0;j<n;j++) hash=(hash^counts[k][j])*16777619u;
+        u32 *s=base+10*i;
+        s[0]=events; s[1]=proposals; s[2]=out[8]; s[3]=out[9];
+        s[4]=drain_ticks; s[5]=drain_ticks>>32; s[6]=out[18]; s[7]=out[19];
+        s[8]=hash; s[9]=repairs;
+        total+=events;
+        elapsed+=drain_ticks;
+    }
+    out=base;
+    out_cap+=summary;
+    nout+=summary;
+    events=total;
+    drain_ticks=elapsed;
+}

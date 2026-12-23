@@ -287,6 +287,15 @@ static void load_pl(void) {
 #endif
     for (u32 i=0;i<n;i++) {
         write64(4,i,lo[i]|((u64)hi[i]<<24));
+#ifdef SSA_W7_VOLUME
+        if (continuing) {
+            for (u32 k=0;k<slots;k++) {
+                emit(16,counts[k][i]);
+                emit(3,(k<<ADDR_BITS)|i);
+            }
+            continue;
+        }
+#endif
         emit(16,counts[0][i]);
         for (u32 k=0;k<slots;k++) emit(3,(k<<ADDR_BITS)|i);
     }

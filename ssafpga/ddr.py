@@ -13,6 +13,7 @@ from . import ddr_cache, images, net, w7
 from ssa_model.lane_b import LaneB
 from ssa_model.xoroshiro import stream_states
 
+VOLUME = 0x57474437
 BATCH = 0x57474436
 STAGE, RUN = 0x57474431, 0x57474432
 NO_PIN, SOFTWARE, PROPOSALS = 128, 129, 130
@@ -42,7 +43,7 @@ def with_bounds(lane, variant, bounds="auto", *, profile=None, order=None):
     if bounds not in ("auto", "legacy", "sparse"):
         raise ValueError("bounds must be auto, legacy or sparse")
     if bounds == "sparse" and variant not in images.SPARSE_IMAGES:
-        raise ValueError("sparse bounds require the v28, v29 or v30 image")
+        raise ValueError("sparse bounds require the v28, v29, v30 or v31 image")
     if bounds == "auto" and variant in images.SPARSE_IMAGES:
         if profile is None:
             from .w7_activity import packed_profile
@@ -301,13 +302,13 @@ def first_fault(link, variant=images.W7_DDR_GUARD):
 def submit(link, words):
     # Allow for each independent firmware watchdog (v27 up to 360 s).
     groups = words[1] if len(words) >= 2 and words[0] == BATCH and 1 <= words[1] <= 16 else 1
-    timeout = 375*groups if words[0] in (RUN, BATCH) else 135
+    timeout = 375*groups if words[0] in (RUN, BATCH, VOLUME) else 135
     result = net.run_job(link, words, cb=24, batches=1, poll=.002, timeout=timeout)
-    if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] in (RUN, BATCH, RATES):
+    if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] in (RUN, BATCH, VOLUME, RATES):
         raise StaleModel("DDR model no longer staged")
-    if result.status == net.ST_ERROR and result.err[0] == 46 and words[0] in (RUN, BATCH):
+    if result.status == net.ST_ERROR and result.err[0] == 46 and words[0] in (RUN, BATCH, VOLUME):
         raise HardwareFault(result.err[1])
-    if result.status == net.ST_ERROR and result.err[0] == 51 and words[0] in (RUN, BATCH):
+    if result.status == net.ST_ERROR and result.err[0] == 51 and words[0] in (RUN, BATCH, VOLUME):
         raise ThermalDrift(result)
     if result.status != net.ST_DONE:
         raise net.NetError(f"DDR job failed: {result.err}")
@@ -327,7 +328,7 @@ def temperature(link, *, recalibrate=False, variant=None):
     """Read MIG telemetry or request an idle reset and invalidate the PL copy."""
     if variant is None:
         image_id = link.info()["image_id"]
-        variant = next((v for v in images.MIG_IMAGES if images.RELEASES[v] == image_id), None)
+        variant = images.live_variant(link, image_id)
     if variant not in images.MIG_IMAGES:
         raise ValueError("expected a PL DRAM image")
     require_idle(link, variant)
@@ -415,7 +416,7 @@ def decode(program, command, out):
         pins = [v-128 for word in command[-words:] for v in word.to_bytes(4, "little") if v]
     header = {
         **dict.fromkeys(images.PREFETCH_IMAGES, 33), **dict.fromkeys(images.II2_IMAGES, 41),
-        images.W7_DDR_OVERLAP: 41+2*count, images.W7_DDR_PARALLEL: 44+2*count,
+        images.W7_DDR_OVERLAP: 41+2*count, **dict.fromkeys(images.PARALLEL_IMAGES, 44+2*count),
         images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
         images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16,
     }.get(program.variant, HEADER)
@@ -428,7 +429,7 @@ def decode(program, command, out):
     row = dict(bounds=program.policy, candidates=out[0], barriers=out[1], scans=out[2], updates=out[3],
                hits=out[4], misses=out[5], patches=out[6], mode=mode, pins=pins,
                load_s=(out[8] | out[9] << 32)/net.GT_HZ, selections=out[header:header+count])
-    parallel = program.variant == images.W7_DDR_PARALLEL
+    parallel = program.variant in images.PARALLEL_IMAGES
     if program.variant in images.PROFILE_IMAGES and mode == PROPOSALS:
         for field, start in (("updates", header-2*count), ("patches", header-count)):
             bank = out[start:start+count]

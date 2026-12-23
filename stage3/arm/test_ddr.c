@@ -92,6 +92,9 @@ int main(void) {
         }
         run_program(buf,size);
 #ifdef W7_CAPTURE
+#ifdef SSA_W7_VOLUME
+        if (buf[0]==VOLUME) fwrite(out,4,nout,stdout);
+#endif
 #ifdef SSA_W7_SPARSE
         if (buf[0]==RUN && buf[3]==SOFTWARE) fwrite(&events,sizeof events,1,stdout);
 #endif

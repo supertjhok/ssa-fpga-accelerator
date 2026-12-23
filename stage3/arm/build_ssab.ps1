@@ -16,6 +16,7 @@ param(
     [switch]$Burst,
     [switch]$II2,
     [switch]$Window,
+    [switch]$Volume,
     [switch]$Parallel,
     [switch]$Overlap,
     [switch]$Sparse,
@@ -25,6 +26,7 @@ param(
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
+if ($Volume) { $Parallel = [switch]$true }
 if ($Parallel) { $Overlap = [switch]$true }
 if ($Overlap) { $Sparse = [switch]$true }
 if ($Sparse) { $Ext = [switch]$true }
@@ -155,6 +157,19 @@ try {
         $dest = "stage3/build/img_w7_4x4096_net"
         $version = 8
         $defs += "-DSSA_W7_ARRAY"
+    }
+    if ($Volume) {
+        $dest = "stage3/build/img_w7_ddr_volume_net"
+        $version = 31
+        $defs += "-DSSA_W7_VOLUME"
+        # Reuse the verified parallel bitstream, preserving the v30 bundle.
+        python -c "from ssafpga import images; images.verify(images.store()/images.W7_DDR_PARALLEL)"
+        if ($LASTEXITCODE -ne 0) { throw "Missing verified v30 archive" }
+        $src = python -c "from ssafpga import images; print(images.store()/images.W7_DDR_PARALLEL)"
+        New-Item -ItemType Directory -Force $dest | Out-Null
+        foreach ($file in 'ssa_zc706.bit','ssa_zc706_ps7_init.tcl','image_id.txt') {
+            Copy-Item -LiteralPath (Join-Path $src $file) -Destination $dest
+        }
     }
     New-Item -ItemType Directory -Force $dest | Out-Null
     & $Gcc -Iinclude "-I$bsp/include" -DSDT -mcpu=cortex-a9 -mfpu=vfpv3 -mfloat-abi=hard `

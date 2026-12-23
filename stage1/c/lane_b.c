@@ -85,8 +85,9 @@ static void bounds(int i, uint32_t a, uint32_t b) {
 static void load(const char *path) {
     FILE *f = fopen(path, "r");
     char tag[16];
-    if (!f || fscanf(f, "%15s", tag) != 1 || strcmp(tag, "LANE_B") || read_i64(f) != 1)
-        die("expected LANE_B 1 input");
+    if (!f || fscanf(f, "%15s", tag) != 1 || strcmp(tag, "LANE_B"))
+        die("expected LANE_B input");
+    int version = field(f, 1, 2);
     M = field(f, 1, 65536); N = field(f, 1, 65536);
     frac = field(f, 0, 56); ft = field(f, 1, 61);
     end = read_i64(f);
@@ -104,11 +105,19 @@ static void load(const char *path) {
     lo = array(sizeof(*lo), N); hi = array(sizeof(*hi), N);
     start = array(sizeof(int), N+1);
     edges = array(sizeof(int), 4*M);
-    for (int i = 0; i < N; i++) {
-        x[i] = field(f, 0, CMAX);
-        bounds(i, x[i], x[i]);
+    for (int k = 0; k < K; k++) {
+        if (k && version == 1) memcpy(x+k*N, x, N*sizeof(*x));
+        else for (int i = 0; i < N; i++) x[k*N+i] = field(f, 0, CMAX);
     }
-    for (int k = 1; k < K; k++) memcpy(x+k*N, x, N*sizeof(*x));
+    for (int i = 0; i < N; i++) {
+        uint32_t a = x[i], b = a;
+        for (int k = 1; k < K; k++) {
+            uint32_t v = x[k*N+i];
+            if (v < a) a = v;
+            if (v > b) b = v;
+        }
+        bounds(i, a, b);
+    }
     for (int j = 0; j < M; j++) {
         Reaction *r = &rx[j];
         r->C = field(f, 0, CMAX); r->shift = field(f, -120, 63);

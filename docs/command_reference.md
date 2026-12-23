@@ -232,6 +232,13 @@ Run the archived task with the CPU supervisor. Options include `--seed`,
 
 ### Board (stage 3)
 
+For [time-varying volumes on W7](w7_volume.md), build the v31 ARM
+server with `./stage3/arm/build_ssab.ps1 -Volume` from the verified v30
+archive. Use `python stage3/run_w7_ddr.py --volume --load --check-capacity --slots 16 --repeats 1`
+to load and check the bundle. The volume experiment itself runs via
+`python study/w7_volume_board.py --run egfr_net fceri_gamma2 ST Lu Jia`.
+The new approximation requires explicit selection in Python.
+
 Use `--quad` for [v21 four-way cold search](w7_ddr_quad.md),
 `--pair` for [v20 paired cold search](w7_ddr_pair.md),
 `--prefetch` for [v19 concurrent repair reads](w7_ddr_prefetch.md),

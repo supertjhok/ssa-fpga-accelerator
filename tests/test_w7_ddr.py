@@ -67,7 +67,7 @@ def test_ddr_release_flags():
         for flag, version in (("--v12", 12), ("--proposals", 12), ("--auto", 13),
                               ("--hp", 14), ("--mig", 15), ("--pipe", 16),
                               ("--flow", 17), ("--wide", 18), ("--prefetch", 19), ("--pair", 20), ("--quad", 21), ("--burst", 22), ("--ii2", 23), ("--window", 24), ("--compact", 25), ("--guard", 26),
-                              ("--ext", 27), ("--sparse", 28), ("--overlap", 29), ("--parallel", 30)):
+                              ("--ext", 27), ("--sparse", 28), ("--overlap", 29), ("--parallel", 30), ("--volume", 31)):
             assert images.W7_SERVERS[parser.parse_args([flag]).variant] == version
         with pytest.raises(SystemExit):
             parser.parse_args(["--wide", "--prefetch"])
@@ -333,7 +333,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:18] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:19] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_VOLUME, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())
@@ -673,6 +673,27 @@ def test_parallel_native_profile(tmp_path_factory, monkeypatch):
         bad[i] = v
         with pytest.raises(net.NetError):
             ddr.decode(p, cmd, bad)
+
+
+def test_volume_native(tmp_path_factory):
+    from ssafpga.w7_volume import schedule, Volume
+    flags = ("PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 "
+             "WINDOW COMPACT GUARD EXT SPARSE OVERLAP PARALLEL VOLUME")
+    capture = build(tmp_path_factory, "-DW7_CAPTURE", *["-DSSA_W7_"+s for s in flags.split()])
+    p = replace(sparse_program(), variant=images.W7_DDR_VOLUME)
+    plan = schedule(p, {2: (Volume(2.), -1), 3: (Volume(.5, "linear"), 1)}, 3)
+    cmd = plan.command(512)
+    result = capture(*p.chunks(), cmd, p.command(512,16,p.pins))
+    result.check_returncode()
+    raw = [v for v, in struct.iter_unpack("<I", result.stdout)]
+    frame = 44+3*len(p.sizes)+16
+    assert len(raw) == 30+2*frame
+    assert raw[30+12] == raw[30+frame+12] == 0  # No stale warm tables.
+    for index, value in [(1,0), (2,256), (3,0), (4,255), (6,0), (8,ddr.STAGE)]:
+        bad = cmd.copy()
+        bad[index] = value
+        assert capture(*p.chunks(),bad).returncode
+    assert capture(*p.chunks(),cmd[:-1]).returncode
 
 
 def sparse_program(x0=(1, 0), bounds="auto"):
