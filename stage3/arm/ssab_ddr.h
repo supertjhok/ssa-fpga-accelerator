@@ -48,6 +48,13 @@ typedef struct { u64 a,b; } Stream;
 typedef struct { u32 first, size, base, offset; } Block;
 static u32 model[MODEL_WORDS], received, token, identity[4];
 static u32 n,m,blocks,mode,slots,scale;
+static inline u32 result_header(void) {
+#ifdef SSA_W7_OVERLAP
+    return HEADER+2*blocks;
+#else
+    return HEADER;
+#endif
+}
 #ifdef SSA_W7_SPARSE
 static u32 sparse_bounds;
 #else
@@ -254,7 +261,7 @@ static void prepare(void) {
 #ifndef SSA_W7_PROPOSALS
         (mode>=blocks && mode!=NO_PIN && mode!=SOFTWARE) ||
 #endif
-        received!=3+blocks+COEFF+n+9*m || out_cap<HEADER+blocks+result_words(n,slots)) fail(30,m);
+        received!=3+blocks+COEFF+n+9*m || out_cap<result_header()+blocks+result_words(n,slots)) fail(30,m);
 #ifdef SSA_W7_PROPOSALS
     for (u32 b=0;b<CACHE;b++) if (pin[b]!=BLOCKS && pin[b]>=blocks) fail(45,b);
 #endif
@@ -511,7 +518,7 @@ static void run_program(const u32 *a,u32 words) {
 #endif
     reusable=0;
     if (warm && !refreshed && !memcmp(pin,last_pin,sizeof pin)) {
-        if (out_cap<HEADER+blocks+result_words(n,slots)) fail(30,m);
+        if (out_cap<result_header()+blocks+result_words(n,slots)) fail(30,m);
         memset(selections,0,sizeof selections);
         // Counts are read back in place. Restore the initial row for broadcast.
         memcpy(counts[0],channels-n,4*n);
@@ -572,8 +579,15 @@ static void run_program(const u32 *a,u32 words) {
 #endif
     out[15]=mode==PROPOSALS ? restored : 0;
 #endif
-    memcpy(out+HEADER,selections,blocks*4);
-    nout=HEADER+blocks;
+#ifdef SSA_W7_OVERLAP
+    // Only transfer active pages, with zeros for the software path.
+    for (u32 b=0;b<blocks;b++) {
+        out[HEADER+b]=mode==PROPOSALS ? REG[512+b] : 0;
+        out[HEADER+blocks+b]=mode==PROPOSALS ? REG[640+b] : 0;
+    }
+#endif
+    memcpy(out+result_header(),selections,blocks*4);
+    nout=result_header()+blocks;
     records=slots;
 #ifdef SSA_W7_EXT
     // Mask per 32 populations followed by its set values. Bound the
@@ -617,7 +631,7 @@ static void run_program(const u32 *a,u32 words) {
     u32 *base=out, cap=out_cap, pos=0, done=0;
     u64 total=0, elapsed=0;
     for (u32 i=0;i<a[1];i++) {
-        if (cap-pos<4 || (i && cap-pos<4+HEADER+blocks+result_words(n,SLOTS))) break;
+        if (cap-pos<4 || (i && cap-pos<4+result_header()+blocks+result_words(n,SLOTS))) break;
         const u32 *cmd=a+2+i*stride;
         if (cmd[0]!=RUN || cmd[3]!=PROPOSALS || cmd[4]!=SLOTS ||
             memcmp(cmd,a+2,(8+TAG)*4)) fail(44,i);

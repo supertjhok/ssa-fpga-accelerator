@@ -1,6 +1,7 @@
 """W7 job protocol over the ZC706 10G mailbox. No per-job board resets."""
 from __future__ import annotations
 
+import os
 from statistics import median
 import time
 
@@ -22,8 +23,8 @@ PL_HZ = 200e6
 
 
 def pl_hz(variant):
-    # v28 boots with IO PLL / 6. The ARM global timer stays at 400 MHz.
-    return 1e9/6 if variant == images.W7_DDR_SPARSE else PL_HZ
+    # v28 and v29 boot with IO PLL / 6. The ARM global timer stays at 400 MHz.
+    return 1e9/6 if variant in images.SPARSE_IMAGES else PL_HZ
 
 
 def copy_profile(initial, *, reactions=(), channels=()):
@@ -63,15 +64,17 @@ def low_copy(initial, *, profile=None):
 
 def ddr_candidates(initial, choices=DDR_IMAGES, *, profile=None):
     """Rank the two measured releases first, then retain the older fallback order."""
-    preferred = images.EXTENDED_IMAGES
+    preferred = (images.W7_DDR_EXT, images.W7_DDR_SPARSE)
     if low_copy(initial, profile=profile):
         preferred = preferred[::-1]
+    if os.environ.get("SSA_W7_OVERLAP") == "1":
+        preferred = (images.W7_DDR_OVERLAP, *preferred)
     return tuple(v for v in preferred if v in choices) + tuple(v for v in choices if v not in preferred)
 
 
 def ddr_bounds(initial, variant, *, profile=None):
     """The automatic envelope used at compilation and reported during planning."""
-    return "sparse" if variant == images.W7_DDR_SPARSE and low_copy(initial, profile=profile) else "legacy"
+    return "sparse" if variant in images.SPARSE_IMAGES and low_copy(initial, profile=profile) else "legacy"
 
 
 def species_limit(variant):

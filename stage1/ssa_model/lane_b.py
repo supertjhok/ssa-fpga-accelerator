@@ -104,7 +104,8 @@ class LaneB:
             out.append(" ".join(map(str, line)))
         return "\n".join(out) + "\n"
 
-    def run(self, slots=64, seed=1, banks=4, *, trace=False, timeout=300, deferred=False, first=0):
+    def run(self, slots=64, seed=1, banks=4, *, trace=False, timeout=300, deferred=False, first=0,
+            repair_profile=False):
         if not (1 <= slots <= 64 and banks in (1, 2, 4, 8) and 0 <= seed < 2**64):
             raise ValueError("expected 1..64 slots, 1/2/4/8 banks and an unsigned 64-bit seed")
         if not 0 <= first <= 2**64-slots:
@@ -114,7 +115,8 @@ class LaneB:
             path = Path(td) / "lane_b.txt"
             path.write_text(self.text())
             r = subprocess.run([str(EXE), str(path), str(slots), str(seed), str(banks), str(int(trace)),
-                                str(int(deferred)), *state, *(["sparse"] if self.sparse_bounds else [])],
+                                str(int(deferred)), *state, *(["sparse"] if self.sparse_bounds else []),
+                                *(["repairs"] if repair_profile else [])],
                                capture_output=True, text=True, timeout=timeout)
         if r.returncode:
             raise RuntimeError(r.stderr.strip())

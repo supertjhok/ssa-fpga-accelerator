@@ -168,6 +168,8 @@ class Counters:
         self.mixed = False
         self.cold = self.repair = self.updates = 0
         self.load_s = 0.
+        self.blocks = {}
+        self.cycles = {}
 
     def add(self, row):
         if self.counts is None:
@@ -175,6 +177,12 @@ class Counters:
             self.pins = list(row["pins"])
         self.mixed |= self.pins != row["pins"]
         self.counts = [a+b for a, b in zip(self.counts, row["selections"], strict=True)]
+        if "block_updates" in row:
+            for key in ("block_updates", "block_patches"):
+                before = self.blocks.get(key, [0]*len(self.counts))
+                self.blocks[key] = [a+b for a, b in zip(before, row[key], strict=True)]
+        for key, value in row["repair_cycles"].items():
+            self.cycles[key] = self.cycles.get(key, 0) + value
         self.cold += row["scheduler_cycles"]["cold"]
         self.repair += row["repair_cycles"]["launch"] + row["repair_cycles"]["drain"]
         self.updates += row["updates"]
@@ -182,7 +190,7 @@ class Counters:
 
 
 def finish(engine, note, info, rows):
-    if note is None:
+    if note is None and not isinstance(rows, Counters) and not any("repair_cycles" in r for r in rows):
         return
     if isinstance(rows, Counters):
         data = rows
@@ -191,6 +199,12 @@ def finish(engine, note, info, rows):
         for row in rows:
             data.add(row)
     if data.counts is None:
+        return
+    if data.blocks:
+        info["block_profile"] = dict(sizes=engine.program.sizes.copy(), selections=data.counts.copy(),
+                                     **data.blocks)
+    info["repair_cycles"] = data.cycles
+    if note is None:
         return
     hz = w7.pl_hz(engine.program.variant)
     cold, repair = data.cold/hz, data.repair/hz

@@ -1434,7 +1434,7 @@ class Session:
             base = self._board.program
             if self._board.problem is p and base and base.variant in (images.W7_DDR_QUAD, *images.BURST_IMAGES):
                 problem._execution_metadata = {}
-                profile = problem.ddr_profile if base.variant == images.W7_DDR_SPARSE else None
+                profile = problem.ddr_profile if base.variant in images.SPARSE_IMAGES else None
                 board.program = base.reprice(edited, profile=profile)
                 board.problem, board.variant, board.lane = problem, base.variant, board.program.lane
                 # Hash the full base model once. Preserve *unquantized* edits

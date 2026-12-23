@@ -164,7 +164,7 @@ module ssa_zc706_net_top #(
 `endif
     if (DESIGN_B) begin : g_b
         if (DESIGN_B >= 3) begin : g_ddr
-            lane_b_ddr #(.IMAGE_ID(IMAGE_ID), .AUTO(DESIGN_B>=4), .HP(DESIGN_B>=5),.MIG(DESIGN_B>=6),.PIPE(DESIGN_B>=7),.FLOW(DESIGN_B>=8),.WIDE(DESIGN_B>=9),.PREFETCH(DESIGN_B>=10),.PAIR(DESIGN_B>=11),.QUAD(DESIGN_B>=12),.BURST(DESIGN_B>=13),.II2(DESIGN_B>=14),.WINDOW(DESIGN_B>=15),.COMPACT(DESIGN_B>=16),.GUARD(DESIGN_B>=17),.EXT(DESIGN_B>=18),.SPARSE(DESIGN_B>=19)) u_b (
+            lane_b_ddr #(.IMAGE_ID(IMAGE_ID), .AUTO(DESIGN_B>=4), .HP(DESIGN_B>=5),.MIG(DESIGN_B>=6),.PIPE(DESIGN_B>=7),.FLOW(DESIGN_B>=8),.WIDE(DESIGN_B>=9),.PREFETCH(DESIGN_B>=10),.PAIR(DESIGN_B>=11),.QUAD(DESIGN_B>=12),.BURST(DESIGN_B>=13),.II2(DESIGN_B>=14),.WINDOW(DESIGN_B>=15),.COMPACT(DESIGN_B>=16),.GUARD(DESIGN_B>=17),.EXT(DESIGN_B>=18),.SPARSE(DESIGN_B>=19),.OVERLAP(DESIGN_B>=20)) u_b (
                 .hold_reads,.dram_req,.dram_wr,.dram_line,.dram_payload,.dram_ack,.dram_result,.dram_bad,.dram_ready,.thermal,.recal,
                 .hp_araddr(s_dma_araddr),.hp_arlen(s_dma_arlen),.hp_arvalid(s_dma_arvalid),
                 .hp_arready(s_dma_arready),.hp_rdata(s_dma_rdata),.hp_rvalid(s_dma_rvalid),
@@ -193,7 +193,7 @@ module ssa_zc706_net_top #(
         .m_wdata(d_wdata), .m_wstrb(d_wstrb), .m_wlast(d_wlast), .m_wvalid(d_wvalid), .m_wready(d_wready),
         .m_bresp(d_bresp), .m_bvalid(d_bvalid), .m_bready(d_bready));
 
-    ssa_net #(.IMAGE_ID(IMAGE_ID), .L(L), .M(MM), .N(NN), .FCLK_DIV6(DESIGN_B==19)) u_net (
+    ssa_net #(.IMAGE_ID(IMAGE_ID), .L(L), .M(MM), .N(NN), .FCLK_DIV6(DESIGN_B>=19)) u_net (
 `ifdef SSA_MIG
         .clk_200mhz_p(1'b0),.clk_200mhz_n(1'b0),
 `else

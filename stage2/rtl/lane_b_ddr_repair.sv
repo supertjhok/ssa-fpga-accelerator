@@ -2,7 +2,9 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0, GUARD=0, EXT=0, SPARSE=0, localparam int A=EXT ? 12 : 11) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, localparam int A=EXT ? 12 : 11) (
+    input wire [7:0] profile_addr,
+    output wire [31:0] block_profile,
     input wire mass_en, sparse_bounds,
     output logic [31:0] profile [8],
     output logic [31:0] mixed_reads,meta_stalls,
@@ -57,6 +59,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     logic [17:0] pos, limit;
     logic [2:0] gap;
     logic [5:0] drain;
+    logic resume_after_drain;
     // v15 fetches a full line of 16 CSR edges only on a line change.
     logic [255:0] edge_buffer;
     logic [63:0] marked;
@@ -384,6 +387,9 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     logic [15:0] pending;
     logic [A-7:0] clear_idx;
     (* ram_style="distributed" *) logic [63:0] seen [1<<(A-6)];
+    // Invalidate the rows in parallel. The first mark in a row replaces
+    // all stale bits, subsequent marks OR into the current barrier's row.
+    logic [(1<<(A-6))-1:0] seen_valid;
     logic [23:0] minimum,maximum;
     // Capture the previous envelope during the scan, before WRITE_RANGE.
     // An unchanged upper count leaves all selector masses unchanged. Lower
@@ -406,14 +412,18 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         if (load && bus_addr==22) rows[bus_wdata[A-1:0]] <= data[35:0];
         if (state==CLEAR) seen[clear_idx] <= 0;
         else if (state==TEST) seen[species[A-1:6]] <= marked | (64'd1 << species[5:0]);
+        if (state==IDLE) seen_valid <= 0;
+        else if (state==TEST) seen_valid[species[A-1:6]] <= 1;
         if (rst || init) begin
             state <= IDLE;
+            drain <= 0;
             pauses <= 0;
             scans <= 0;
             updates <= 0;
             cycles <= 0;
         end else if (abort_job || error) state <= IDLE;
         else begin
+            if (OVERLAP && drain!=0) drain <= drain-1'b1;
             if (state!=IDLE) cycles <= cycles+1;
             case (state)
                 IDLE: if (begin_rowset) begin
@@ -421,7 +431,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                     pending <= dirty;
                     log_slot <= cursor;
                     clear_idx <= 0;
-                    state <= CLEAR;
+                    state <= OVERLAP ? NEXT_SLOT : CLEAR;
                 end
                 CLEAR: begin
                     clear_idx <= clear_idx+1'b1;
@@ -429,7 +439,10 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 end
                 NEXT_SLOT: begin
                     fields <= entry;
-                    if (!pending) state <= RESUME;
+                    if (!pending) begin
+                        resume_after_drain <= 1;
+                        state <= OVERLAP && drain!=0 ? DRAIN : RESUME;
+                    end
                     else if (pending[log_slot]) state <= FIELD;
                     else state <= DROP;
                 end
@@ -444,7 +457,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                     else if (fields[A]) begin species <= fields[A-1:0]; state <= MARK; end
                 end
                 MARK: begin
-                    marked <= seen[species[A-1:6]];
+                    marked <= !OVERLAP || seen_valid[species[A-1:6]] ? seen[species[A-1:6]] : 0;
                     {limit,pos} <= rows[species];
                     state <= TEST;
                 end
@@ -490,7 +503,8 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 WIDEN: begin
                     limits[23:0] <= minimum-sum[0][48:27];
                     limits[47:24] <= hi[24] ? 24'hffffff : hi[23:0];
-                    state <= WRITE_RANGE;
+                    resume_after_drain <= 0;
+                    state <= OVERLAP && drain!=0 ? DRAIN : WRITE_RANGE;
                 end
                 WRITE_RANGE: begin
                     gap <= 1;
@@ -502,10 +516,17 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                     // Each reader occurs once in this CSR row.
                     // The next row waits for the pipeline to drain.
                     gap <= II2 ? 1 : BURST ? 2 : 5;
-                    if (pos+1'b1==limit) begin state <= DRAIN; drain <= 48; end
+                    // The next scan uses the population port. It cannot
+                    // publish new upper bounds, issue or resume before
+                    // the last mass/tree patch has cleared the old fence.
+                    if (pos+1'b1==limit) begin
+                        state <= OVERLAP ? FIELD : DRAIN;
+                        drain <= OVERLAP ? 49 : 48;
+                    end
                 end else if (gap!=0) gap <= gap-1'b1;
-                DRAIN: if (!drain) state <= FIELD;
-                       else drain <= drain-1'b1;
+                DRAIN: if (!drain) state <= !OVERLAP ? FIELD :
+                                              resume_after_drain ? RESUME : WRITE_RANGE;
+                       else if (!OVERLAP) drain <= drain-1'b1;
                 RESUME: state <= IDLE;
                 default: state <= IDLE;
             endcase
@@ -663,6 +684,36 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     wire [63:0] next_mass,old_mass;
     wire [18:0] index;
     wire [15:0] reaction;
+    // Count every completed propensity and every changed mass by block.
+    // II=2 permits one pipelined LUTRAM read/modify/write per two clocks,
+    // including consecutive hits to one address. No reset sweep.
+    if (OVERLAP) begin : per_block
+        (* ram_style="distributed" *) logic [63:0] counters [128];
+        logic [127:0] populated;
+        logic [6:0] rd, wr;
+        logic sample, commit, different, increment;
+        logic [63:0] prior_counts;
+        always_ff @(posedge clk) begin
+            sample <= ready;
+            rd <= index[18:12];
+            different <= next_mass!=old_mass;
+            wr <= rd;
+            increment <= different;
+            prior_counts <= populated[rd] ? counters[rd] : 0;
+            commit <= sample;
+            if (commit) begin
+                counters[wr] <= {prior_counts[63:32]+{31'd0,increment},prior_counts[31:0]+32'd1};
+                populated[wr] <= 1;
+            end
+            if (rst || init) begin
+                populated <= 0;
+                sample <= 0;
+                commit <= 0;
+            end
+        end
+        assign block_profile = populated[profile_addr[6:0]] ?
+            counters[profile_addr[6:0]][32*profile_addr[7] +: 32] : 0;
+    end else assign block_profile = 0;
     lane_b_rate rate (.clk,.reset(rst),.valid(valid[9]),.counts(operands),.offsets,
         .mantissa(coeff[23:0]),.rate_shift(coeff[31:24]),.out_valid(ready),
         .rate(next_mass),.range_error(bad));

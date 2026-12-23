@@ -93,7 +93,7 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_sparse.md) | 61,440 reactions, 4,096 species on v27 and v28 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_overlap.md) | 61,440 reactions, 4,096 species on v27–v29 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
@@ -167,6 +167,14 @@ uses FPGA proposal and repair counters to choose page boundaries and
 resident blocks. Warm throughput improved 34% for Lyn 745 and 27% for
 Fyn at T=10. Across all 15 published cases, the measured six-call gain
 was only 0.8%. The default keeps the original layout policy.
+
+[W7 v29](docs/w7_ddr_overlap.md) overlaps population scans with the
+previous repair row and reports evaluations and mass changes per block.
+Across 15 published network and horizon combinations on the ZC706 over
+10G, aggregate end-to-end throughput rose 10.7% over v27/v28. The six
+long cases gained 15.5%. Short runs varied with host setup, and the two
+dense models ran faster on the v27 device. Set `SSA_W7_OVERLAP=1` to
+prefer an archived v29 image for DDR jobs.
 
 [W7 v27](docs/w7_ddr_ext.md) runs the full 58,276-reaction, 3,744-species
 FcεRI network. On the ZC706 over 10G, ARM batching and lossless readback

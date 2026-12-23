@@ -215,7 +215,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_SPARSE)
+#if defined(SSA_W7_OVERLAP)
+    if (REG[0]!=0x55c90101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_SPARSE)
     if (REG[0]!=0x55c80101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_EXT)
     if (REG[0]!=0x55c70101u || (REG[1]&1)) fail(39,0);

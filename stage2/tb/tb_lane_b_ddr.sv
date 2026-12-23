@@ -42,6 +42,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit WINDOW=0;
 `endif
+`ifdef DDR_OVERLAP
+    localparam bit OVERLAP=1;
+`else
+    localparam bit OVERLAP=0;
+`endif
 `ifdef DDR_SPARSE
     localparam bit SPARSE=1;
 `else
@@ -98,7 +103,7 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT),.SPARSE(SPARSE)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT),.SPARSE(SPARSE),.OVERLAP(OVERLAP)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
@@ -317,6 +322,33 @@ module tb_lane_b_ddr;
         repeat (2) @(negedge clk);
     endtask
     integer fast_count=0;
+    int expected_updates[128], expected_patches[128];
+    if (OVERLAP) begin : check_overlap
+        integer fence;
+        always @(posedge clk) begin
+            if (rst || dut.init) begin
+                fence = 0;
+                for (int b=0;b<128;b++) begin
+                    expected_updates[b]=0;
+                    expected_patches[b]=0;
+                end
+            end else begin
+                if (fence>0) begin
+                    if (dut.automatic_service.repair.set_range ||
+                        dut.automatic_service.repair.restart || dut.automatic_service.repair.issue)
+                        $fatal(1,"repair drain fence violated");
+                    fence--;
+                end
+                if (dut.automatic_service.repair.issue &&
+                    dut.automatic_service.repair.pos+1 == dut.automatic_service.repair.limit)
+                    fence=49;
+                if (dut.automatic_service.repair.ready)
+                    expected_updates[dut.automatic_service.repair.index[18:12]]++;
+                if (dut.automatic_service.repair.patch)
+                    expected_patches[dut.automatic_service.repair.leaf[18:12]]++;
+            end
+        end
+    end
     task automatic check_profile;
         logic [31:0] prof[8], issued, waiting, elapsed;
         for (int j=0;j<8;j++) rd(148+j,prof[j]);
@@ -327,6 +359,22 @@ module tb_lane_b_ddr;
             prof[1] !== issued || prof[0]+prof[4]>elapsed || prof[7]>issued)
             $fatal(1,"bad II2 launch, gap, wait or drain accounting");
         fast_count += prof[7];
+        if (OVERLAP) begin
+            int updates, patches, sum_u, sum_p;
+            sum_u=0;
+            sum_p=0;
+            for (int b=0;b<128;b++) begin
+                rd(512+b,updates);
+                rd(640+b,patches);
+                if (updates!==expected_updates[b] || patches!==expected_patches[b])
+                    $fatal(1,"bad block %d updates %d patches %d",b,updates,patches);
+                sum_u+=updates;
+                sum_p+=patches;
+            end
+            rd(12,patches);
+            if (sum_u!==issued || sum_p!==patches) $fatal(1,"bad repair totals");
+            $display("W7 block totals %d updates %d patches %d repair cycles",sum_u,sum_p,elapsed);
+        end
     endtask
     task automatic wait_idle;
         do rd(1,status); while (status[0]);

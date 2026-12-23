@@ -7,7 +7,7 @@
 #include <io.h>
 #include <fcntl.h>
 #endif
-static uint32_t mock_regs[384], storage[65536], *out=storage, nout, out_cap=65536, records, nsp, nval;
+static uint32_t mock_regs[768], storage[65536], *out=storage, nout, out_cap=65536, records, nsp, nval;
 static uint64_t events, drain_ticks;
 #define REG mock_regs
 #ifdef SSA_W7_DDR_HP
@@ -43,7 +43,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_SPARSE)
+#if defined(SSA_W7_OVERLAP)
+    REG[0]=0x55c90101u;
+#elif defined(SSA_W7_SPARSE)
     REG[0]=0x55c80101u;
 #elif defined(SSA_W7_EXT)
     REG[0]=0x55c70101u;

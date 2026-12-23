@@ -41,9 +41,9 @@ def with_bounds(lane, variant, bounds="auto", *, profile=None, order=None):
     """Select the same envelope for overflow checks, reference and device."""
     if bounds not in ("auto", "legacy", "sparse"):
         raise ValueError("bounds must be auto, legacy or sparse")
-    if bounds == "sparse" and variant != images.W7_DDR_SPARSE:
-        raise ValueError("sparse bounds require the v28 image")
-    if bounds == "auto" and variant == images.W7_DDR_SPARSE:
+    if bounds == "sparse" and variant not in images.SPARSE_IMAGES:
+        raise ValueError("sparse bounds require the v28 or v29 image")
+    if bounds == "auto" and variant in images.SPARSE_IMAGES:
         if profile is None:
             from .w7_activity import packed_profile
             profile = packed_profile(lane, order if order is not None else range(len(lane.channels)))
@@ -189,7 +189,7 @@ class Program:
 
 def compile_model(model, horizon, capacity=4096, variant=images.W7_DDR, *, cache=None, lane=None, bounds="auto", profile=None):
     """Compile a DDR job. v28 supports auto, sparse and legacy envelopes."""
-    if variant == images.W7_DDR_SPARSE and profile is None:
+    if variant in images.SPARSE_IMAGES and profile is None:
         if bounds != "auto":
             profile = dict(sparse=bounds == "sparse")
         else:
@@ -415,6 +415,7 @@ def decode(program, command, out):
         pins = [v-128 for word in command[-words:] for v in word.to_bytes(4, "little") if v]
     header = {
         **dict.fromkeys(images.PREFETCH_IMAGES, 33), **dict.fromkeys(images.II2_IMAGES, 41),
+        images.W7_DDR_OVERLAP: 41+2*count,
         images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
         images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16,
     }.get(program.variant, HEADER)
@@ -427,6 +428,14 @@ def decode(program, command, out):
     row = dict(bounds=program.policy, candidates=out[0], barriers=out[1], scans=out[2], updates=out[3],
                hits=out[4], misses=out[5], patches=out[6], mode=mode, pins=pins,
                load_s=(out[8] | out[9] << 32)/net.GT_HZ, selections=out[header:header+count])
+    if program.variant == images.W7_DDR_OVERLAP and mode == PROPOSALS:
+        for field, start in (("updates", 41), ("patches", 41+count)):
+            bank = out[start:start+count]
+            if (sum(bank) & 0xffffffff) != row[field]:
+                raise net.NetError(f"inconsistent W7 block {field}")
+            row["block_"+field] = bank
+        if any(p > u for p, u in zip(row["block_patches"], row["block_updates"])):
+            raise net.NetError("W7 block patches exceed updates")
     if header >= 16:
         row.update(warm_tables=bool(out[12]), repair_s=out[13]/w7.pl_hz(program.variant),
                    cold_refreshes=out[14], restored=out[15])

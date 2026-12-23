@@ -181,7 +181,7 @@ class ExactBoard(E.Engine):
                     info["retries"] += stage["retries"]
                     pending = ddr.run_groups(self.link, self.program, seed, n-offset, first=first+offset)
             row, counts = pending.pop(0)
-            if refinement is not None:
+            if refinement is not None or "repair_cycles" in row:
                 telemetry.add(row)
             x = np.asarray(counts)
             if (x.shape != (slots*p.N,) or x.dtype.kind not in "iu" or x.min() < 0

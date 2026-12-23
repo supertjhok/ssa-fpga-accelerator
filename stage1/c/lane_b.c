@@ -26,6 +26,7 @@ static int64_t ln2;
 static uint64_t events, candidates, quick, exits, updates, stalls, slow_reads, writes, lookups;
 static uint64_t barriers, scans;
 static int pilot;
+static uint64_t *evaluated, *patched;
 
 static void *array(size_t size, size_t length) {
     void *p = calloc(length, size);
@@ -60,7 +61,12 @@ static void update(int j) {
     Reaction *r = &rx[j];
     r->lower = propensity(r, lo);
     int p = P+j;
-    tree[p] = propensity(r, hi);
+    uint64_t mass = propensity(r, hi);
+    if (evaluated) {
+        evaluated[j]++;
+        patched[j] += mass != tree[p];
+    }
+    tree[p] = mass;
     while ((p >>= 1)) {
         uint64_t left = tree[2*p], right = tree[2*p+1];
         if (left > UINT64_MAX - right) die("bound sum overflow");
@@ -296,6 +302,12 @@ done:
             if (v) printf("%s[%d,%d,%" PRIu64 "]", comma++ ? "," : "", j, rx[j].dest[a], v);
         }
         free(origins);
+        if (evaluated) {
+            printf("],\"evaluated\":[");
+            for (int j = 0; j < M; j++) printf("%s%" PRIu64, j?",":"", evaluated[j]);
+            printf("],\"patched\":[");
+            for (int j = 0; j < M; j++) printf("%s%" PRIu64, j?",":"", patched[j]);
+        }
     }
     printf("],\"final\":[");
     for (int k = 0; k < K; k++) {
@@ -307,6 +319,8 @@ done:
 }
 
 int main(int argc, char **argv) {
+    int profile = argc >= 8 && !strcmp(argv[argc-1], "repairs");
+    if (profile) argc--;
     if (argc == 8 && (!strcmp(argv[7], "pilot") || !strcmp(argv[7], "pilot_sparse"))) {
         pilot = 1;
         sparse_bounds = !strcmp(argv[7], "pilot_sparse");
@@ -317,12 +331,18 @@ int main(int argc, char **argv) {
         argc--;
     }
     if (argc != 6 && argc != 7 && argc != 9)
-        die("usage: lane_b MODEL SLOTS SEED BANKS TRACE [DEFERRED [S0 S1] [sparse]]");
+        die("usage: lane_b MODEL SLOTS SEED BANKS TRACE [DEFERRED [S0 S1] [sparse] [repairs]]");
     K = atoi(argv[2]);
     int banks = atoi(argv[4]);
     if (K < 1 || K > KMAX || !(banks == 1 || banks == 2 || banks == 4 || banks == 8))
         die("invalid slot or bank count");
     load(argv[1]);
+    // Exclude initialization. Audit the changing selector masses only.
+    if (profile) {
+        if (pilot || argc < 7 || !atoi(argv[6])) die("repairs requires a deferred run");
+        evaluated = array(sizeof(*evaluated), M);
+        patched = array(sizeof(*patched), M);
+    }
     Rng base = seed_state(strtoull(argv[3], NULL, 10));
     if (argc == 9) {
         base.s0 = strtoull(argv[7], NULL, 10);
@@ -330,5 +350,7 @@ int main(int argc, char **argv) {
         if (!(base.s0 | base.s1)) die("invalid stream state");
     }
     simulate(base, banks, atoi(argv[5]), argc >= 7 && atoi(argv[6]));
+    free(evaluated);
+    free(patched);
     return 0;
 }

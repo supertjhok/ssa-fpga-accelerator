@@ -321,6 +321,7 @@ The program needs the OpenMP runtime DLL from `$SSA_MINGW_BIN` on PATH.
 | `SSA_VETH` | `C:/temp/fdfd_board_build/verilog-ethernet` | `build_image.tcl` with NET = 1: the verilog-ethernet checkout (commit 77320a9) |
 | `SSA_FDFD_ZC706` | `C:/dev/FDFD_PE_ZC706/boards/zc706` | `build_image.tcl` with NET = 1: FDFD_PE's 10G PHY wrapper, gearbox shim, Si5324 start-up and GTX wizard script |
 | `SSA_MODEL_CACHE` | `.ssa_cache/ddr` in the checkout | [DDR model and residency cache](w7_ddr_auto.md). Set to `off` to disable disk reuse. |
+| `SSA_W7_OVERLAP` | unset | Set to `1` to prefer the [v29 DDR image](w7_ddr_overlap.md) with overlapped repair and per-block counters. The normal fallback order applies if it is unavailable. |
 | `SSA_IMAGE_STORE` | sibling `SSA_ZC706_images` | Verified 10G bundles for the supervisor and `images` |
 | `SSA_NET_IP` | `169.254.241.2` | `ssafpga/net.py`: the board's address |
 | `SSA_NET_LOCAL` | unset | `ssafpga/net.py`: the PC address to send from (pins the 10G adapter when several share 169.254/16) |

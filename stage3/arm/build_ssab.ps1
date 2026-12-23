@@ -16,6 +16,7 @@ param(
     [switch]$Burst,
     [switch]$II2,
     [switch]$Window,
+    [switch]$Overlap,
     [switch]$Sparse,
     [switch]$Ext,
     [switch]$Guard,
@@ -23,6 +24,7 @@ param(
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
+if ($Overlap) { $Sparse = [switch]$true }
 if ($Sparse) { $Ext = [switch]$true }
 if ($Ext) { $Guard = [switch]$true }
 $ErrorActionPreference = "Stop"
@@ -96,6 +98,11 @@ try {
                     $dest = "stage3/build/img_w7_ddr_sparse_net"
                     $version = 28
                     $defs += "-DSSA_W7_SPARSE"
+                    if ($Overlap) {
+                        $dest = "stage3/build/img_w7_ddr_overlap_net"
+                        $version = 29
+                        $defs += "-DSSA_W7_OVERLAP"
+                    }
                 }
             }
         }

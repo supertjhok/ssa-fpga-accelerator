@@ -1318,7 +1318,7 @@ class BoardB(Engine):
         if self.problem is not p:
             from . import ddr, ddr_cache, images
             self.program = self.staged_link = None
-            profile = p.ddr_profile if self.variant == images.W7_DDR_SPARSE else None
+            profile = p.ddr_profile if self.variant in images.SPARSE_IMAGES else None
             if self.variant in images.AUTO_DDR_IMAGES and os.environ.get("SSA_MODEL_CACHE") != "off":
                 key = ddr_cache.key(p.network, p.T, 4096)
                 self.program = ddr_cache.lookup(key, self.variant, profile=profile)
@@ -1455,6 +1455,7 @@ class BoardB(Engine):
                      pin_history=[r.get("pins",self.program.pins) for r in rows],
                      cache=self.program.cache_status, warm_tables=sum(r.get("warm_tables",0) for r in rows),
                      load_s=sum(r.get("load_s",0) for r in rows), repair_s=sum(r.get("repair_s",0) for r in rows),
+                     patches=sum(r.get("patches",0) for r in rows),
                      setup_bytes=sum(r.get("setup_bytes",0) for r in rows),
                      reused_lists=sum(r.get("reused_list",0) for r in rows),
                      dram=[{k: r[k] for k in ("thermal_before", "thermal_after", "edge_reads",

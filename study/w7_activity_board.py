@@ -43,7 +43,7 @@ def model_for(name, directory):
     return model, horizon
 
 
-def dispatch(session, seed, before):
+def dispatch(session, seed, before, *, overlap=False):
     start = perf_counter()
     result = session.run(seed)
     elapsed = perf_counter()-start
@@ -52,6 +52,8 @@ def dispatch(session, seed, before):
     planned = result.profile["board_images"][0]
     profile = planned["copy_profile"]
     variant, policy = RELEASES[28 if profile["sparse"] else 27]
+    if overlap:
+        variant = images.W7_DDR_OVERLAP
     if (planned["image"] != variant or info["image_id"] != images.RELEASES[variant]
             or live() != variant or info["path"] != "10G" or info["selector"] != "DDR"
             or planned["bounds"] != policy or info["bounds"] != policy
@@ -66,10 +68,29 @@ def dispatch(session, seed, before):
                pins=info["pins"], warm_tables=info["warm_tables"],
                misses=info["misses"], updates=info["updates"], repair_s=info["repair_s"],
                refinement=info.get("refinement"))
+    for k in ("barriers", "scans", "patches", "repair_cycles", "block_profile"):
+        if k in info:
+            row[k] = info[k]
     return row, profile, result.stats, variant
 
 
-def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None):
+def check_blocks(row, ref):
+    """Reduce the independent C per-reaction audit into this call's physical pages."""
+    blocks = row["block_profile"]
+    start = 0
+    for b, width in enumerate(blocks["sizes"]):
+        end = start+width
+        for field, reference in (("selections", "selected"), ("block_updates", "evaluated"),
+                                 ("block_patches", "patched")):
+            if blocks[field][b] != sum(ref[reference][start:end]):
+                raise ValueError((row["seed"], field, b, "block mismatch"))
+        start = end
+    if start != len(ref["selected"]) or row["updates"] != ref["updates"]:
+        raise ValueError("invalid repair coverage")
+    row["checked_blocks"] = len(blocks["sizes"])
+
+
+def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None, overlap=False):
     model, horizon = model_for(name, directory)
     nw = model.network
     rule = None
@@ -85,12 +106,12 @@ def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None):
     start = perf_counter()
     with Session(model, horizon, prefs) as session:
         snapshot = perf_counter()-start
-        cold, first_profile, stats, variant = dispatch(session, seeds[0], initial)
+        cold, first_profile, stats, variant = dispatch(session, seeds[0], initial, overlap=overlap)
         checks.append((cold, stats))
         print("first", name, cold, first_profile, flush=True)
         if series:
             for seed in seeds[1:]:
-                row, again, stats, _ = dispatch(session, seed, variant)
+                row, again, stats, _ = dispatch(session, seed, variant, overlap=overlap)
                 if again != first_profile:
                     raise RuntimeError("classifier changed within session")
                 checks.append((row, stats))
@@ -98,11 +119,11 @@ def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None):
         start = perf_counter()
         with Session(model, horizon, prefs) as session:
             reopen = perf_counter()-start
-            fresh, profile, stats, _ = dispatch(session, seeds[0], variant)
+            fresh, profile, stats, _ = dispatch(session, seeds[0], variant, overlap=overlap)
             checks.append((fresh, stats))
             warm = []
             for seed in seeds:
-                row, again, stats, _ = dispatch(session, seed, variant)
+                row, again, stats, _ = dispatch(session, seed, variant, overlap=overlap)
                 if again != profile:
                     raise RuntimeError("classifier changed within session")
                 checks.append((row, stats))
@@ -117,14 +138,17 @@ def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None):
         layout = dict(layout_pilot_s=program.plan["pilot"]["wall_s"],
                       layout=dict(pilot=program.plan["pilot"], plan_s=program.plan["plan_s"],
                                   chosen=program.plan["chosen"], sizes=program.sizes, ticket=program.ticket))
+    replay_start = perf_counter()
     for seed in seeds:
-        ref = program.lane.run(16, seed, deferred=True, timeout=900)
+        ref = program.lane.run(16, seed, deferred=True, timeout=900, repair_profile=overlap)
         x = np.asarray(ref["final"], dtype=float)
         for row, stats in checks:
             if row["seed"] != seed:
                 continue
             if any(row[k] != ref[k] for k in ("events", "candidates")):
                 raise ValueError((name, seed, "counter mismatch"))
+            if overlap:
+                check_blocks(row, ref)
             # Parallel merging rounds differently from NumPy at high means.
             # Require an exact match to the same reduction on the C samples.
             merged = Moments.merge_all([Moments.from_samples(slot[None, :]) for slot in x])
@@ -132,11 +156,12 @@ def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None):
                 np.testing.assert_array_equal(stats[key], getattr(merged, key))
                 np.testing.assert_allclose(stats[key], expected, rtol=1e-12, atol=1e-8)
             row["checked_moments"] = 2*x.shape[1]
+    replay_s = perf_counter()-replay_start
     print("verified", name, variant, first_profile["reason"], flush=True)
     if series:
         return dict(model=name, T=horizon, species=len(nw.x0), reactions=len(nw.reactions),
                     initial=initial, selected=variant, snapshot_s=snapshot, board_runs=series,
-                    profile=first_profile, calls=[c for c, _ in checks], **layout)
+                    profile=first_profile, replay_s=replay_s, calls=[c for c, _ in checks], **layout)
     return dict(model=name, T=horizon, species=len(nw.x0), reactions=len(nw.reactions),
                 initial=initial, selected=variant, stopping=bool(rule), snapshot_s=snapshot,
                 reopen_s=reopen, first=cold, first_profile=first_profile,

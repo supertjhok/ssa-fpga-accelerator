@@ -67,7 +67,7 @@ def test_ddr_release_flags():
         for flag, version in (("--v12", 12), ("--proposals", 12), ("--auto", 13),
                               ("--hp", 14), ("--mig", 15), ("--pipe", 16),
                               ("--flow", 17), ("--wide", 18), ("--prefetch", 19), ("--pair", 20), ("--quad", 21), ("--burst", 22), ("--ii2", 23), ("--window", 24), ("--compact", 25), ("--guard", 26),
-                              ("--ext", 27), ("--sparse", 28)):
+                              ("--ext", 27), ("--sparse", 28), ("--overlap", 29)):
             assert images.W7_SERVERS[parser.parse_args([flag]).variant] == version
         with pytest.raises(SystemExit):
             parser.parse_args(["--wide", "--prefetch"])
@@ -333,7 +333,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:16] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:17] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())
@@ -587,6 +587,54 @@ def test_ext_batch_round_trip(ext_capture, monkeypatch, model):
 def sparse_capture(tmp_path_factory):
     flags = "PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 WINDOW COMPACT GUARD EXT SPARSE"
     return build(tmp_path_factory, "-DW7_CAPTURE", *["-DSSA_W7_"+flag for flag in flags.split()])
+
+
+def test_overlap_native_profile(tmp_path_factory, monkeypatch):
+    from ssafpga import w7_refine
+    flags = ("PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 "
+             "WINDOW COMPACT GUARD EXT SPARSE OVERLAP")
+    capture = build(tmp_path_factory, "-DW7_CAPTURE", *["-DSSA_W7_"+s for s in flags.split()])
+    monkeypatch.setenv("SSA_W7_OVERLAP", "1")
+    for initial in ([1], [100]):
+        assert w7.ddr_candidates(initial)[0] == images.W7_DDR_OVERLAP
+    p = replace(sparse_program(), variant=images.W7_DDR_OVERLAP)
+    assert p.policy == "sparse" and w7.pl_hz(p.variant) == 1e9/6
+    cmd = p.command(17, 16, [0])
+    reply = capture(*p.chunks(), cmd)
+    reply.check_returncode()
+    raw = [v for v, in struct.iter_unpack("<I", reply.stdout)]
+    assert len(raw) == 41+3*len(p.sizes)+16
+    assert not any(raw[41:47])
+    raw[3], raw[6], raw[33], raw[34], raw[13] = 7, 2, 14, 7, 24
+    raw[41:43], raw[44:46] = [3, 4], [0, 2]
+    row, final = ddr.decode(p, cmd, raw)
+    assert final == [0]*32
+    info = {}
+    w7_refine.finish(SimpleNamespace(program=p), None, info, [row, row])
+    assert info["block_profile"]["block_updates"] == [6, 8, 0]
+    assert info["block_profile"]["block_patches"] == [0, 4, 0]
+    assert info["repair_cycles"]["issue"] == 14
+    for i in (41, 43, 44, 46):
+        bad = raw.copy()
+        bad[i] += 1
+        with pytest.raises(net.NetError, match="W7 block"):
+            ddr.decode(p, cmd, bad)
+    raw[41:43] = [6, 1]
+    with pytest.raises(net.NetError, match="exceed updates"):
+        ddr.decode(p, cmd, raw)
+
+
+@pytest.mark.skipif(not EXE.is_file(), reason="requires lane_b.exe")
+@pytest.mark.parametrize("policy", ["sparse", "legacy"])
+def test_repair_oracle(policy):
+    p = sparse_program(bounds=policy)
+    ref = p.lane.run(16, 73, first=5, deferred=True, repair_profile=True)
+    evaluated = ref.pop("evaluated")
+    patched = ref.pop("patched")
+    assert sum(evaluated) == ref["updates"] > 0
+    assert len(evaluated) == len(p.order)
+    assert all(a >= b for a, b in zip(evaluated, patched, strict=True))
+    assert ref == p.lane.run(16, 73, first=5, deferred=True)
 
 
 def sparse_program(x0=(1, 0), bounds="auto"):
