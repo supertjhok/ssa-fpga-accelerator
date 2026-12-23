@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0, EXT=0) (
     output wire dram_req,dram_wr,
     output wire hold_reads,
     output wire [15:0] dram_line,
@@ -29,6 +29,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     logic [3:0] cursor;
     logic [4:0] slots;
     logic [15:0] disabled_slots, dirty, missed;
+    localparam int A = EXT ? 12 : 11, F = A+1, SEL = 4*A+32;
     localparam int CACHE = PIPE ? 5 : 4;
     logic [31:0] candidates, events, selections [CACHE];
     logic fault;
@@ -36,7 +37,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     logic [63:0] total, horizon;
     logic [6:0] scale;
     logic [7:0] pins [CACHE];
-    logic [10:0] species;
+    logic [A-1:0] species;
     wire loading,cfg_we,hp_fault,cold_fault,hp_replay;
     wire edge_req,meta_req;
     wire [2:0] peak_meta;
@@ -81,7 +82,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire set_bounds = load && op_addr == 4;
     wire auto_patch,auto_range,auto_restart,auto_fault,fetch;
     wire [4:0] scan_slot;
-    wire [10:0] auto_species;
+    wire [A-1:0] auto_species;
     wire [47:0] limits_new;
     wire [63:0] new_mass,delta,peek_mass,peek_odd;
     wire [127:0] peek_high;
@@ -90,7 +91,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire [31:0] pauses,scans,updates,patches,cycles;
     wire [127:0] stale;
     wire range_we = auto_range || set_bounds;
-    wire [10:0] range_addr = auto_range ? auto_species : op_data[10:0];
+    wire [A-1:0] range_addr = auto_range ? auto_species : op_data[A-1:0];
     wire [47:0] range_data = auto_range ? limits_new : data[47:0];
     wire patch = AUTO ? auto_patch : load && op_addr == 8;
     wire [18:0] key = AUTO ? leaf : op_data[18:0];
@@ -150,7 +151,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
 
     always_ff @(posedge clk) begin
         if (load && op_addr >= 16 && op_addr <= 21) data[32*op_addr[2:0] +: 32] <= op_data;
-        if (direct && bus_addr == 13) species <= bus_wdata[10:0];
+        if (direct && bus_addr == 13) species <= bus_wdata[A-1:0];
         if (direct && bus_addr == 16) gp_total[31:0] <= bus_wdata;
         if (direct && bus_addr == 17) gp_total[63:32] <= bus_wdata;
         if (init) begin
@@ -293,7 +294,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire [63:0] draw_hot;
     wire resident;
     dly #(.W(65),.N(META-30)) dh (.clk, .d({random3,!terminal && |hit}), .q({draw_hot,resident}));
-    // Both paths enter the same 11-bit species and 24-bit count pipeline.
+    // Both paths enter the same parameterized species and 24-bit count pipeline.
     logic process_rx;
     logic [3:0] slot;
     logic [63:0] uniform3, mass;
@@ -308,17 +309,17 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     localparam int READ=7, RATE=READ+1+25, WB=RATE+1;
     wire peek = bus_re && bus_addr[11:4] == 2 && !busy;
     wire [95:0] counts, updated;
-    wire [43:0] addresses;
+    wire [4*A-1:0] addresses;
     wire [3:0] mask, outside, overflow, returned, dest;
     wire rd_ready, wr_ready, result;
     logic commit;
-    lane_b_counts #(.A(11),.PIPE_RAM(1)) counts_ram (.clk, .reset(rst),
+    lane_b_counts #(.A(A),.PIPE_RAM(1)) counts_ram (.clk, .reset(rst),
         .rd_valid(process_rx || peek || fetch), .rd_ready,
         .rd_slot(fetch ? scan_slot[3:0] : peek ? bus_addr[3:0] : slot), .rd_len((peek || fetch) ? 3'd1 : 3'd4),
-        .rd_addr(fetch ? {33'd0,auto_species} : peek ? {33'd0,species} : descriptor[43:0]),
+        .rd_addr(fetch ? {{3*A{1'b0}},auto_species} : peek ? {{3*A{1'b0}},species} : descriptor[4*A-1:0]),
         .out_valid(result), .counts, .out_slot(returned), .wr_valid(commit || set_x), .wr_ready,
-        .wr_slot(set_x ? op_data[14:11] : dest), .wr_len(set_x ? 3'd1 : 3'd4),
-        .wr_addr(set_x ? {33'd0,op_data[10:0]} : addresses),
+        .wr_slot(set_x ? op_data[A +: 4] : dest), .wr_len(set_x ? 3'd1 : 3'd4),
+        .wr_addr(set_x ? {{3*A{1'b0}},op_data[A-1:0]} : addresses),
         .wr_data(set_x ? {72'd0,data[23:0]} : updated), .wr_mask(set_x ? 4'd1 : mask));
     wire [127:0] meta;
     dly #(.W(128),.N(READ)) md (.clk, .d(descriptor), .q(meta));
@@ -332,20 +333,26 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     logic [READ:0] active;
     always_ff @(posedge clk) begin
         active <= rst ? '0 : {active[READ-1:0],process_rx};
-        coeff <= meta[127:88];
+        // A repeated factor follows the preceding copy. Three repeat bits
+        // replace eight offset bits so a 12-bit address still fits in 128 bits.
+        if (EXT) coeff <= {meta[127:96],
+                            meta[95] ? (meta[94] ? (meta[93] ? 2'd3 : 2'd2) : 2'd1) : 2'd0,
+                            meta[94] ? (meta[93] ? 2'd2 : 2'd1) : 2'd0,
+                            1'b0,meta[93],2'd0};
+        else coeff <= meta[127:88];
         for (int i=0;i<4;i++)
-            factors[24*i +: 24] <= meta[78+3*i] ? 24'd1 : counts[24*meta[76+3*i +: 2] +: 24];
+            factors[24*i +: 24] <= meta[SEL+2+3*i] ? 24'd1 : counts[24*meta[SEL+3*i +: 2] +: 24];
     end
     wire rate_bad, rate_valid;
     lane_b_rate evaluate (.clk, .reset(rst), .valid(active[READ]), .counts(factors),
         .offsets(coeff[7:0]), .mantissa(coeff[31:8]), .rate_shift(coeff[39:32]),
         .out_valid(rate_valid), .rate(actual), .range_error(rate_bad));
-    logic [47:0] bounds [2048];
+    logic [47:0] bounds [1<<A];
     always_ff @(posedge clk) if (range_we) bounds[range_addr] <= range_data;
-    wire [47:0] record;
+    wire [4*F-1:0] record;
     for (genvar i=0;i<4;i++) begin : changes
-        wire [10:0] addr = meta[11*i +: 11];
-        wire [7:0] delta = meta[44+8*i +: 8];
+        wire [A-1:0] addr = meta[A*i +: A];
+        wire [7:0] delta = meta[4*A+8*i +: 8];
         logic [24:0] value;
         logic [47:0] limits;
         logic changed, over, out_of_range;
@@ -356,12 +363,12 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             over <= changed && value[24];
             out_of_range <= changed && (value[23:0] < limits[23:0] || value[23:0] > limits[47:24]);
         end
-        dly #(.W(11),.N(WB-READ)) di (.clk, .d(addr), .q(addresses[11*i +: 11]));
+        dly #(.W(A),.N(WB-READ)) di (.clk, .d(addr), .q(addresses[A*i +: A]));
         dly #(.W(25),.N(WB-READ-1)) dv (.clk, .d({changed,value[23:0]}), .q({mask[i],updated[24*i +: 24]}));
         dly #(.W(2),.N(WB-READ-2)) de (.clk, .d({over,out_of_range}), .q({overflow[i],outside[i]}));
-        assign record[12*i +: 12] = {outside[i],addresses[11*i +: 11]};
+        assign record[F*i +: F] = {outside[i],addresses[A*i +: A]};
     end
-    logic [47:0] exits [16];
+    logic [4*F-1:0] exits [16];
     always_ff @(posedge clk) begin
         commit <= !rst && rate_valid && test < actual;
         if (rst || init) begin
@@ -405,7 +412,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign table_word = op_data;
             assign table_data = data;
         end
-        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD)) repair (.mass_en,
+        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT)) repair (.mass_en,
             .profile(repair_profile),.peak_meta,.mixed_reads,.meta_stalls,
             .edge_req,.edge_line,.meta_req,.meta_line,.edge_valid(dram_ack && (!WIDE || state==SERVICE)),.edge_data(dram_result),.clk,.rst,.init,.load(table_we),.begin_rowset,.abort_job(fault),
             .bus_addr(table_addr),.bus_wdata(table_word),.hp_lookup,.data(table_data),.dirty,.done(done[15:0]),.cursor,.slots,
@@ -571,8 +578,8 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
                     saved[3] <= candidates;
                     saved[4] <= events;
                     saved[5] <= thermal;
-                    saved[6] <= {loading,dram_ack,outstanding,auto_species,hp_lookup};
-                    saved[7] <= {scan_slot,leaf,8'd0};
+                    saved[6] <= {loading,dram_ack,outstanding,auto_species[10:0],hp_lookup};
+                    saved[7] <= {scan_slot,leaf,EXT ? |(auto_species>>11) : 1'b0,7'd0};
                 end
             end
         end

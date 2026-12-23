@@ -2,7 +2,7 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0, GUARD=0) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0, GUARD=0, EXT=0, localparam int A=EXT ? 12 : 11) (
     input wire mass_en,
     output logic [31:0] profile [8],
     output logic [31:0] mixed_reads,meta_stalls,
@@ -21,15 +21,15 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     input wire [3:0] cursor,
     input wire [4:0] slots,
     output logic [3:0] log_slot,
-    input wire [47:0] entry,
+    input wire [4*(A+1)-1:0] entry,
     output wire fetch,
     output logic [4:0] scan_slot,
     input wire result,
     input wire [3:0] returned,
     input wire [23:0] value,
-    output logic [10:0] species,
+    output logic [A-1:0] species,
     input wire range_we,
-    input wire [10:0] range_addr,
+    input wire [A-1:0] range_addr,
     input wire [23:0] high,
     output wire set_range,
     output logic [47:0] limits,
@@ -53,7 +53,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     assign set_range = state==WRITE_RANGE;
 
     // CSR endpoints include 131072, hence 18 bits. Edges name flat reactions.
-    logic [35:0] rows [2048];
+    logic [35:0] rows [1<<A];
     logic [17:0] pos, limit;
     logic [2:0] gap;
     logic [5:0] drain;
@@ -374,10 +374,11 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         end
     end
     end
-    logic [47:0] fields;
+    localparam int F=A+1;
+    logic [4*F-1:0] fields;
     logic [15:0] pending;
-    logic [4:0] clear_idx;
-    (* ram_style="distributed" *) logic [63:0] seen [32];
+    logic [A-7:0] clear_idx;
+    (* ram_style="distributed" *) logic [63:0] seen [1<<(A-6)];
     logic [23:0] minimum,maximum;
     logic [24:0] x [2];
     logic [35:0] p [2];
@@ -385,9 +386,9 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     logic [48:0] sum [2];
     wire [24:0] hi = {1'b0,maximum} + sum[1][48:27];
     always_ff @(posedge clk) begin
-        if (load && bus_addr==22) rows[bus_wdata[10:0]] <= data[35:0];
+        if (load && bus_addr==22) rows[bus_wdata[A-1:0]] <= data[35:0];
         if (state==CLEAR) seen[clear_idx] <= 0;
-        else if (state==TEST) seen[species[10:6]] <= marked | (64'd1 << species[5:0]);
+        else if (state==TEST) seen[species[A-1:6]] <= marked | (64'd1 << species[5:0]);
         if (rst || init) begin
             state <= IDLE;
             pauses <= 0;
@@ -421,12 +422,12 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                     state <= NEXT_SLOT;
                 end
                 FIELD: begin
-                    fields <= fields>>12;
-                    if (!(fields[11] || fields[23] || fields[35] || fields[47])) state <= DROP;
-                    else if (fields[11]) begin species <= fields[10:0]; state <= MARK; end
+                    fields <= fields>>F;
+                    if (!(fields[A] || fields[F+A] || fields[2*F+A] || fields[3*F+A])) state <= DROP;
+                    else if (fields[A]) begin species <= fields[A-1:0]; state <= MARK; end
                 end
                 MARK: begin
-                    marked <= seen[species[10:6]];
+                    marked <= seen[species[A-1:6]];
                     {limit,pos} <= rows[species];
                     state <= TEST;
                 end
@@ -537,7 +538,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     wire [106:0] delayed_meta,inline_meta;
     wire inline_q;
     if (COMPACT) begin : compact_records
-        lane_b_inline #(.GUARD(GUARD)) records (.clk,.fill,.map(load && bus_addr==30),
+        lane_b_inline #(.GUARD(GUARD),.EXT(EXT)) records (.clk,.fill,.map(load && bus_addr==30),
             .issue(issue && use_inline),.value(bus_wdata),.meta(data[106:0]),.index(issue_id),.decoded(inline_meta));
         dly #(.W(1),.N(7)) align (.clk,.d(use_inline),.q(inline_q));
     end else begin
@@ -616,15 +617,23 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     logic [7:0] offsets;
     logic [31:0] coeff;
     for (genvar k=0;k<4;k++) begin : factor
-        (* ram_style="block" *) logic [23:0] upper [2048];
+        (* ram_style="block" *) logic [23:0] upper [1<<A];
         logic [23:0] v;
         logic present;
         logic [1:0] dec;
         always_ff @(posedge clk) begin
             if (range_we) upper[range_addr] <= high;
-            v <= upper[record[14*k +: 11]];
+            v <= upper[record[14*k +: A]];
             present <= record[14*k+13];
-            dec <= record[14*k+11 +: 2];
+            // Bit 12 of each extended factor denotes another copy.
+            if (EXT) begin
+                case (k)
+                    0: dec <= 0;
+                    1: dec <= {1'b0,record[26]};
+                    2: dec <= record[40] ? (record[26] ? 2'd2 : 2'd1) : 0;
+                    3: dec <= record[54] ? (record[40] ? (record[26] ? 2'd3 : 2'd2) : 2'd1) : 0;
+                endcase
+            end else dec <= record[14*k+11 +: 2];
             operands[k*24 +: 24] <= present ? v : 24'd1;
             offsets[k*2 +: 2] <= dec;
         end
@@ -703,17 +712,18 @@ endmodule
 // occupies 36 RAMB36s. A distributed 31-bit field carries order, two
 // species and block. Register every level of the mux tree. Neither mass
 // writes nor the idle cold reader address this storage.
-module lane_b_inline #(parameter bit GUARD=0) (
+module lane_b_inline #(parameter bit GUARD=0, EXT=0, localparam int A=EXT ? 12 : 11) (
     input wire clk, fill, map, issue,
     input wire [31:0] value,
     input wire [106:0] meta,
     input wire [15:0] index,
     output wire [106:0] decoded
 );
+    localparam int P=2*A+9, WIDTH=P+32;
     logic [11:0] base [128];
     logic [15:0] ix;
     logic wr,read_bank;
-    logic [62:0] packed_q;
+    logic [WIDTH-1:0] packed_q;
     logic [1:0] order;
     always_comb order = meta[41] ? 3 : meta[27] ? 2 : meta[13] ? 1 : 0;
     always_ff @(posedge clk) begin
@@ -722,43 +732,50 @@ module lane_b_inline #(parameter bit GUARD=0) (
         read_bank <= issue;
         if (fill) begin
             ix <= value[15:0];
-            packed_q <= {meta[87:56],meta[106:100],order,meta[24:14],meta[10:0]};
+            packed_q <= {meta[87:56],meta[106:100],order,meta[14 +: A],meta[A-1:0]};
         end else if (issue) ix <= index;
     end
     // t0 captures the ID on the issue edge. Hold inactive addresses
     // stable. t1 distributes the single-port address to the 1K banks.
-    wire [62:0] word [36];
+    wire [WIDTH-1:0] word [36];
     logic [15:0] r1,r2,r3,r4,r5,r6;
     always_ff @(posedge clk) begin
         r1 <= ix; r2 <= r1; r3 <= r2; r4 <= r3; r5 <= r4; r6 <= r5;
     end
     for (genvar b=0;b<36;b++) begin : banks
-        (* ram_style="block" *) logic [31:0] coeff [1024];
+        localparam int W=EXT ? WIDTH : P;
         logic [9:0] addr;
-        logic [62:0] wdata;
+        logic [WIDTH-1:0] wdata;
         logic we,read_enable;
-        logic [31:0] c0,c1;
-        logic [30:0] parts [4],fields;
+        logic [W-1:0] parts [4],fields;
         always_ff @(posedge clk) begin
             we <= wr && ix[15:10]==24+b;
             read_enable <= read_bank && ix[15:10]==24+b;
             if (ix[15:10]==24+b) addr <= ix[9:0];
             if (wr && ix[15:10]==24+b) wdata <= packed_q;
-            if (we) coeff[addr] <= wdata[62:31];
-            if (!GUARD || read_enable) c0 <= coeff[addr];
-            c1 <= c0;
             fields <= parts[r2[9:8]];
         end
         for (genvar a=0;a<4;a++) begin : banks256
-            (* ram_style="distributed" *) logic [30:0] ram [256];
+            (* ram_style="distributed" *) logic [W-1:0] ram [256];
             always_ff @(posedge clk) begin
-                if (we && addr[9:8]==a) ram[addr[7:0]] <= wdata[30:0];
+                if (we && addr[9:8]==a) ram[addr[7:0]] <= wdata[W-1:0];
                 if (!GUARD || read_enable) parts[a] <= ram[addr[7:0]];
             end
         end
-        assign word[b] = {c1,fields};
+        // Free the coefficient BRAMs for 16 x 4096 populations.
+        if (EXT) assign word[b] = fields;
+        else begin : separate_rate
+            (* ram_style="block" *) logic [31:0] coeff [1024];
+            logic [31:0] c0,c1;
+            always_ff @(posedge clk) begin
+                if (we) coeff[addr] <= wdata[62:31];
+                if (!GUARD || read_enable) c0 <= coeff[addr];
+                c1 <= c0;
+            end
+            assign word[b] = {c1,fields};
+        end
     end
-    logic [62:0] bank [9], chunk [3], compact;
+    logic [WIDTH-1:0] bank [9], chunk [3], compact;
     // Group the nine 4K banks by the low two bits of the 4K bank ID.
     always_ff @(posedge clk) begin
         for (int b=0;b<9;b++) bank[b] <= word[4*b+int'(r3[11:10])];
@@ -771,11 +788,11 @@ module lane_b_inline #(parameter bit GUARD=0) (
             default: compact <= chunk[2];
         endcase
     end
-    wire [6:0] block_id = compact[30:24];
+    wire [6:0] block_id = compact[P-1 -: 7];
     wire [11:0] offset = r6[11:0] - base[block_id];
-    wire [10:0] a = compact[10:0], b = compact[21:11];
-    wire [13:0] f0 = |compact[23:22] ? {3'b100,a} : 0;
-    wire [13:0] f1 = compact[23] ? {2'b10,a==b,b} : 0;
-    assign decoded = {block_id,offset,compact[62:31],28'b0,f1,f0};
+    wire [A-1:0] a = compact[A-1:0], b = compact[A +: A];
+    wire [13:0] f0 = |compact[2*A +: 2] ? {1'b1,{(13-A){1'b0}},a} : 0;
+    wire [13:0] f1 = compact[2*A+1] ? {1'b1,{(12-A){1'b0}},a==b,b} : 0;
+    assign decoded = {block_id,offset,compact[P +: 32],28'b0,f1,f0};
 endmodule
 `default_nettype wire

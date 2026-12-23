@@ -7,7 +7,7 @@
 #include <io.h>
 #include <fcntl.h>
 #endif
-static uint32_t mock_regs[384], out[65536], nout, out_cap=65536, records, nsp, nval;
+static uint32_t mock_regs[384], storage[65536], *out=storage, nout, out_cap=65536, records, nsp, nval;
 static uint64_t events, drain_ticks;
 #define REG mock_regs
 #ifdef SSA_W7_DDR_HP
@@ -43,7 +43,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_GUARD)
+#if defined(SSA_W7_EXT)
+    REG[0]=0x55c70101u;
+#elif defined(SSA_W7_GUARD)
     REG[0]=0x55c60101u;
 #elif defined(SSA_W7_COMPACT)
     REG[0]=0x55c50101u;
@@ -83,7 +85,9 @@ int main(void) {
             REG[133]=(REG[133]&0xfffff000)|(2600+drift[runs++%6]);
         }
         run_program(buf,size);
-#ifdef W7_ACTIVITY
+#ifdef W7_CAPTURE
+        if (buf[0]==RUN || buf[0]==BATCH) fwrite(out,4,nout,stdout);
+#elif defined(W7_ACTIVITY)
         // Capture the native firmware's actual cold setup and PL DDR
         // payloads for a full-size XSim run, before any synthetic replay.
         if (buf[0]==RUN) {

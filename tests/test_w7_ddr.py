@@ -332,7 +332,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:14] == (images.W7_DDR_WINDOW, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:15] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())
@@ -522,3 +522,57 @@ def test_auto_reuses_staged_model_across_engines(tmp_path, monkeypatch):
     with pytest.raises(net.NetError, match="timeout"):
         launch(32)
     assert calls == [("run", 0), ("stage", None), ("run", 0), ("run", 16), ("run", 32)]
+
+
+@pytest.fixture(scope="module")
+def ext_capture(tmp_path_factory):
+    flags = "PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 WINDOW COMPACT GUARD EXT"
+    return build(tmp_path_factory, "-DW7_CAPTURE", *["-DSSA_W7_"+flag for flag in flags.split()])
+
+
+@pytest.mark.parametrize("dense,n", [(False, 4096), (True, 4096), (True, 2049)])
+def test_ext_native_population_frames(ext_capture, dense, n):
+    # Cover the maximum address, the high count bit and partial final words.
+    initial = [0x800001 if dense else 0]*n
+    initial[-1] = 0xffffff
+    netw = Network("boundary", list(map(str, range(n))), initial,
+                   [Reaction({n-1: 1}, {}, 1.e-9, 1.e-9, "1e-9")], {})
+    model = SimpleNamespace(network=netw)
+    with pytest.raises(ValueError, match="2048"):
+        ddr.compile_model(model, .001, variant=images.W7_DDR_GUARD, cache=False)
+    p = ddr.compile_model(model, .001, variant=images.W7_DDR_EXT, cache=False)
+    slots = 16 if n == 4096 else 1
+    cmd = p.command(73, slots, ddr.SOFTWARE)
+    answer = ext_capture(*p.chunks(), cmd)
+    answer.check_returncode()
+    raw = [v for v, in struct.iter_unpack("<I", answer.stdout)]
+    assert raw[10] >> 16 == (2 if dense else 1)
+    assert len(raw) < 59392
+    assert ddr.decode(p, cmd, raw)[1] == initial*slots
+    for invalid in (raw[:-1], raw+[0]):
+        with pytest.raises(net.NetError):
+            ddr.decode(p, cmd, invalid)
+
+
+def test_ext_batch_round_trip(ext_capture, monkeypatch, model):
+    p = replace(model, variant=images.W7_DDR_EXT)
+    monkeypatch.setattr(ddr, "require_idle", lambda *_: None)
+    def submit(link, cmd):
+        assert cmd[:2] == [ddr.BATCH, 3]
+        assert cmd[2:] == sum((p.command(73, 16, first=32+16*i) for i in range(3)), [])
+        answer = ext_capture(*p.chunks(), cmd)
+        answer.check_returncode()
+        raw = [v for v, in struct.iter_unpack("<I", answer.stdout)]
+        # Simulate the mailbox ending at a group boundary. Mock hardware
+        # has no timer or activity, supply deterministic elapsed ticks.
+        pos = 0
+        for _ in range(2):
+            raw[pos+2] = 500
+            pos += raw[pos]+4
+        return SimpleNamespace(records=32, events=0, wall_s=.03, drain_s=1000/net.GT_HZ,
+                               out=raw[:pos], udp={"retries": 1})
+    monkeypatch.setattr(ddr, "submit", submit)
+    groups = ddr.run_groups(None, p, 73, 48, first=32)
+    assert [r["request"] for r, _ in groups] == [1, 0]
+    assert [r["udp"]["retries"] for r, _ in groups] == [1, 0]
+    assert all(len(x) == 16*len(p.lane.initial) for _, x in groups)

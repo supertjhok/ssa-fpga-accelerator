@@ -158,23 +158,26 @@ class ExactBoard(E.Engine):
                     cache=self.program.cache_status, warm_tables=0, recalibrations=0,
                     run_s=0., hits=0, misses=0, candidates=0, last_slots=(n-1)%16+1)
         # Preserve the ordinary board_b interleaved groups without collecting
-        # an unbounded number of 2048-species population vectors on the host.
+        # an unbounded number of full population vectors on the host.
         k = min(n, E.BATCHES)
         parts = [Moments.empty(p.N) for _ in range(k)]
         samples = np.empty((min(n, 1024), p.N))
+        pending = []
         for offset in range(0, n, 16):
             if timeout is not None and perf_counter() - t0 >= timeout:
                 raise subprocess.TimeoutExpired(self.name, timeout)
             slots = min(16, n-offset)
-            try:
-                row, counts = ddr.run(self.link, self.program, seed, slots, first=first+offset)
-            except ddr.StaleModel:
-                # Explicit ticket rejection happens before starting a stream.
-                # All other errors, including lost acknowledgements, propagate.
-                stage = ddr.upload(self.link, self.program)
-                info["upload_s"] += stage["wall_s"]
-                info["retries"] += stage["retries"]
-                row, counts = ddr.run(self.link, self.program, seed, slots, first=first+offset)
+            if not pending:
+                try:
+                    pending = ddr.run_groups(self.link, self.program, seed, n-offset, first=first+offset)
+                except ddr.StaleModel:
+                    # Explicit ticket rejection happens before starting a stream.
+                    # All other errors, including lost acknowledgements, propagate.
+                    stage = ddr.upload(self.link, self.program)
+                    info["upload_s"] += stage["wall_s"]
+                    info["retries"] += stage["retries"]
+                    pending = ddr.run_groups(self.link, self.program, seed, n-offset, first=first+offset)
+            row, counts = pending.pop(0)
             x = np.asarray(counts)
             if (x.shape != (slots*p.N,) or x.dtype.kind not in "iu" or x.min() < 0
                     or x.max() > MAX_COUNT or not 0 <= row["events"] <= row["candidates"]):
@@ -185,6 +188,9 @@ class ExactBoard(E.Engine):
             if end == len(samples) or offset + slots == n:
                 for j in range(min(k, end)):
                     parts[j] = parts[j].merge(Moments.from_samples(samples[j:end:k]))
+            info["requests"] = info.get("requests", 0) + row.get("request", 1)
+            info["datagrams"] = info.get("datagrams", 0) + row["udp"].get("requests", 0)
+            info["result_words"] = info.get("result_words", 0) + row.get("result_words", 0)
             info["jobs"] += 1
             info["active_lanes"].append(1)
             info["pins"] = row["pins"]

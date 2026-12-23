@@ -15,7 +15,12 @@ enum { D_M=32768, CACHE=4 };
 #else
 enum { D_M=32768, CACHE=1 };
 #endif
-enum { D_N=2048, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
+#ifdef SSA_W7_EXT
+enum { ADDR_BITS=12, BATCH=0x57474436 };
+#else
+enum { ADDR_BITS=11 };
+#endif
+enum { D_N=1<<ADDR_BITS, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
        COEFF=3072, MODEL_WORDS=3+BLOCKS+D_N+9*D_M+COEFF,
        RATES=0x57474434, STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128,
 #ifdef SSA_W7_II2
@@ -138,7 +143,13 @@ static void interval(u32 i,u32 mn,u32 mx) {
 #ifdef SSA_W7_COMPACT
 // Every cold record now needs seven words. Allow also 5*4096 cached
 // entries, per-species state and all page, group and polynomial words.
+#ifdef SSA_W7_EXT
+// 7*61440 records, 10*5*4096 pins, 23*4096 population/CSR
+// beats plus <= 4500 group, root, seed and alignment beats.
+enum { COMMANDS=753664 };
+#else
 enum { COMMANDS=720896 };
+#endif
 #else
 enum { COMMANDS=655360 };
 #endif
@@ -223,6 +234,14 @@ selected:
 static int resident(u32 id) { return id==mode; }
 #endif
 
+static u32 result_words(u32 width,u32 rows) {
+#ifdef SSA_W7_EXT
+    return (3*width*rows+3)/4;
+#else
+    return width*rows;
+#endif
+}
+
 static void prepare(void) {
     if (received<3) fail(30,received);
     n=model[0]; m=model[1]; blocks=model[2];
@@ -230,7 +249,7 @@ static void prepare(void) {
 #ifndef SSA_W7_PROPOSALS
         (mode>=blocks && mode!=NO_PIN && mode!=SOFTWARE) ||
 #endif
-        received!=3+blocks+COEFF+n+9*m || out_cap<HEADER+blocks+n*slots) fail(30,m);
+        received!=3+blocks+COEFF+n+9*m || out_cap<HEADER+blocks+result_words(n,slots)) fail(30,m);
 #ifdef SSA_W7_PROPOSALS
     for (u32 b=0;b<CACHE;b++) if (pin[b]!=BLOCKS && pin[b]>=blocks) fail(45,b);
 #endif
@@ -277,6 +296,9 @@ static void prepare(void) {
                 u32 dec=0;
                 for (int h=1;h<k;h++) dec+=((r[h]&65535)==i);
                 if (dec!=(r[k]>>16)) fail(32,j);
+#ifdef SSA_W7_EXT
+                if (dec && (r[k-1]&65535)!=i) fail(32,j);
+#endif
                 if (!dec) ptr[i+1]++;
             } else {
                 int d=(int16_t)(r[k]>>16);
@@ -356,7 +378,11 @@ static void simulate(void) {
 
 // The upload spans multiple mailbox jobs. Sequence the chunks by word
 // offset and require a matching model ticket and exact length at launch.
+#ifdef SSA_W7_EXT
+static void run_one(const u32 *a,u32 words) {
+#else
 static void run_program(const u32 *a,u32 words) {
+#endif
     if (nsp || nval || words<4) fail(30,words);
 #ifdef SSA_W7_MIG
 #ifdef SSA_W7_GUARD
@@ -466,7 +492,7 @@ static void run_program(const u32 *a,u32 words) {
 #endif
     reusable=0;
     if (warm && !refreshed && !memcmp(pin,last_pin,sizeof pin)) {
-        if (out_cap<HEADER+blocks+n*slots) fail(30,m);
+        if (out_cap<HEADER+blocks+result_words(n,slots)) fail(30,m);
         memset(selections,0,sizeof selections);
         // Counts are read back in place. Restore the initial row for broadcast.
         memcpy(counts[0],channels-n,4*n);
@@ -529,6 +555,63 @@ static void run_program(const u32 *a,u32 words) {
 #endif
     memcpy(out+HEADER,selections,blocks*4);
     nout=HEADER+blocks;
-    for (u32 k=0;k<slots;k++) { memcpy(out+nout,counts[k],4*n); nout+=n; }
     records=slots;
+#ifdef SSA_W7_EXT
+    // Mask per 32 populations followed by its set values. Bound the
+    // worst case by switching to dense 24-bit packing on overflow.
+    u32 base=nout, limit=base+result_words(n,slots);
+    out[10]|=1u<<16;
+    for (u32 k=0;k<slots;k++) for (u32 i=0;i<n;i+=32) {
+        if (nout==limit) goto dense;
+        u32 mask=0, pos=nout++;
+        for (u32 b=0;b<32 && i+b<n;b++) if (counts[k][i+b]) {
+            if (nout==limit) goto dense;
+            mask|=1u<<b;
+            out[nout++]=counts[k][i+b];
+        }
+        out[pos]=mask;
+    }
+    return;
+dense:
+    out[10]=n|(2u<<16);
+    nout=base;
+    u64 buf=0;
+    u32 bits=0;
+    for (u32 k=0;k<slots;k++) for (u32 i=0;i<n;i++) {
+        buf|=(u64)counts[k][i]<<bits;
+        bits+=24;
+        if (bits>=32) { out[nout++]=buf; buf>>=32; bits-=32; }
+    }
+    if (bits) out[nout++]=buf;
+#else
+    for (u32 k=0;k<slots;k++) { memcpy(out+nout,counts[k],4*n); nout+=n; }
+#endif
 }
+
+#ifdef SSA_W7_EXT
+// Only complete jobs cross the mailbox. The client resumes at the first
+// unreturned seed if there is insufficient room for another dense result.
+static void run_program(const u32 *a,u32 words) {
+    if (!words || a[0]!=BATCH) { run_one(a,words); return; }
+    const u32 stride=8+TAG+4*SLOTS+(CACHE+3)/4;
+    if (words<2 || !a[1] || a[1]>16 || words!=2+a[1]*stride) fail(44,words);
+    u32 *base=out, cap=out_cap, pos=0, done=0;
+    u64 total=0, elapsed=0;
+    for (u32 i=0;i<a[1];i++) {
+        if (cap-pos<4 || (i && cap-pos<4+HEADER+blocks+result_words(n,SLOTS))) break;
+        const u32 *cmd=a+2+i*stride;
+        if (cmd[0]!=RUN || cmd[3]!=PROPOSALS || cmd[4]!=SLOTS ||
+            memcmp(cmd,a+2,(8+TAG)*4)) fail(44,i);
+        out=base+pos+4; out_cap=cap-pos-4;
+        nout=0; events=drain_ticks=0;
+        run_one(cmd,stride);
+        base[pos]=nout; base[pos+1]=events;
+        base[pos+2]=drain_ticks; base[pos+3]=drain_ticks>>32;
+        pos+=nout+4; total+=events; elapsed+=drain_ticks;
+        done+=records;
+    }
+    if (!done) fail(30,cap);
+    out=base; out_cap=cap; nout=pos; records=done;
+    events=total; drain_ticks=elapsed;
+}
+#endif

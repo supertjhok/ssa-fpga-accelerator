@@ -156,7 +156,7 @@ def geometry(name):
         return DIRECT[name]
     if name in ARRAYS:
         return ARRAYS[name][0], 4096, 512
-    return 1, w7.ddr_limit(name), 2048
+    return 1, w7.ddr_limit(name), w7.species_limit(name)
 
 
 def family(name):

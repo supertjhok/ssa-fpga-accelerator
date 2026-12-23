@@ -42,6 +42,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit WINDOW=0;
 `endif
+`ifdef DDR_EXT
+    localparam bit EXT=1;
+`else
+    localparam bit EXT=0;
+`endif
 `ifdef DDR_GUARD
     localparam bit GUARD=1;
 `else
@@ -88,14 +93,14 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
     logic [127:0] payload_meta;
     logic [31:0] status, masks, field;
 `ifdef DDR_ACTIVITY
-    logic [63:0] commands [720896];
+    logic [63:0] commands [753664];
 `else
     logic [63:0] commands [4096];
 `endif
@@ -329,7 +334,7 @@ module tb_lane_b_ddr;
         logic [255:0] raw;
         logic [63:0] total;
         f=$fopen("activity.txt","r");
-        if ($fscanf(f,"%d %h",ncommands,total)!=2 || ncommands<16 || ncommands>720896)
+        if ($fscanf(f,"%d %h",ncommands,total)!=2 || ncommands<16 || ncommands>753664)
             $fatal(1,"missing setup");
         for (int i=0;i<ncommands;i++)
             if ($fscanf(f,"%h",commands[i])!=1) $fatal(1,"bad HP0 stream");

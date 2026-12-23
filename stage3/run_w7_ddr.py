@@ -21,6 +21,7 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--ext", images.W7_DDR_EXT, "4096 species and batched ARM results"),
         ("--guard", images.W7_DDR_GUARD, "first-fault recording, gated memory and early group selection"),
         ("--compact", images.W7_DDR_COMPACT, "compact records and 16-group selection"),
         ("--window", images.W7_DDR_WINDOW, "32-token repair prefetch and seven shared reads"),
@@ -123,12 +124,13 @@ def check_recalibration(link, variant=images.W7_DDR_MIG):
 def check_capacity(link, variant=images.W7_DDR):
     """All descriptor, edge, root, slot and species addresses in one upload."""
     from bngnet import Network, Reaction
-    lhs = {0: 1, 1: 1, 2046: 1, 2047: 1}
+    n = w7.species_limit(variant)
+    lhs = {0: 1, 1: 1, n-2: 1, n-1: 1}
     off = Reaction(lhs, lhs, 0., 0., "0")
     last = Reaction(lhs, {}, .5, .5, ".5")
     limit = w7.ddr_limit(variant)
     size = limit//128
-    network = Network("limit", list(map(str, range(2048))), [4]*2048, [off]*(limit-1)+[last], {})
+    network = Network("limit", list(map(str, range(n))), [4]*n, [off]*(limit-1)+[last], {})
     program = ddr.compile_model(SimpleNamespace(network=network), .25, size, variant)
     if program.sizes != [size]*128 or program.order[-1] != limit-1:
         raise RuntimeError("capacity test requires 128 full blocks in input order")
@@ -162,7 +164,7 @@ def check_capacity(link, variant=images.W7_DDR):
                     raise RuntimeError("full dependency rows did not reuse paired repair records")
         if rows[1]["written_lines"]!=(64512 if wide else 30720) or rows[1]["peak_reads"]<2 or rows[-1]["misses"]:
             raise RuntimeError("maximum table, prefetch or fifth bank was not exercised")
-    print(f"PASS 128 blocks, {limit} channels, 2048 species, 16 slots and {limit*4} edges")
+    print(f"PASS 128 blocks, {limit} channels, {n} species, 16 slots and {limit*4} edges")
     return dict(upload=upload, runs=rows)
 
 
@@ -241,8 +243,8 @@ def main():
             results["calibration_checks"] = check_recalibration(link, name)
         if args.check_capacity:
             results["capacity_checks"] = check_capacity(link, name)
-        if name == images.W7_DDR_GUARD:
-            results["first_fault"] = ddr.first_fault(link)
+        if name in (images.W7_DDR_GUARD, images.W7_DDR_EXT):
+            results["first_fault"] = ddr.first_fault(link, name)
             if results["first_fault"] is not None:
                 raise RuntimeError(f"unexpected PL fault: {results['first_fault']}")
         results["startup_checks_s"] = time.perf_counter()-check_start

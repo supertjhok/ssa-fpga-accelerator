@@ -63,7 +63,7 @@ def lookup(cache_key, variant):
 
 def _read(cache_key, variant):
     from .ddr import Program
-    from .w7 import ddr_limit
+    from .w7 import ddr_limit, species_limit
     path = directory() / (cache_key+".bin")
     if path.stat().st_size > 8*1024*1024:
         raise ValueError("oversized DDR cache entry")
@@ -75,7 +75,7 @@ def _read(cache_key, variant):
     meta = json.loads(body[4:4+size].tobytes())
     payload = body[4+size:]
     n,m,b = struct.unpack_from("<III", payload)
-    if (meta["key"] != cache_key or not 0 < n <= 2048 or not 0 < m <= ddr_limit(variant) or not 0 < b <= 128
+    if (meta["key"] != cache_key or not 0 < n <= species_limit(variant) or not 0 < m <= ddr_limit(variant) or not 0 < b <= 128
             or len(payload) != 4*(3+b+3072+n+9*m) or sorted(meta["order"]) != list(range(m))):
         raise ValueError("invalid cached geometry")
     words = list(struct.unpack(f"<{len(payload)//4}I", payload))

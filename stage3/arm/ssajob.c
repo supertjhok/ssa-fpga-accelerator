@@ -65,7 +65,9 @@
 #define OUT_ADDR    0x08000000u
 #define JOB_MAGIC   0x4A4F4231u          /* "JOB1" */
 #define BOOT_MAGIC  0x55A0B007u
-#if defined(SSA_W7_GUARD)
+#if defined(SSA_W7_EXT)
+#define VERSION     27u
+#elif defined(SSA_W7_GUARD)
 #define VERSION     26u
 #elif defined(SSA_W7_COMPACT)
 #define VERSION     25u
@@ -579,6 +581,10 @@ int main(void)
             else status = ST_ERROR;
         }
         /* results, then the moments and output words, then status and done (last) */
+#ifdef SSA_W7_EXT
+        out = (uint32_t *)OUT_ADDR;
+        if (err_code) nout = 0;
+#endif
         for (uint32_t i = 0; i < nout; ++i) MB[W_OUT + i] = out[i];
         if (status == ST_DONE)
             for (uint32_t i = 0; i < 5 * nval * nbatch; ++i) {

@@ -13,6 +13,7 @@ from . import ddr_cache, images, net, w7
 from ssa_model.lane_b import LaneB
 from ssa_model.xoroshiro import stream_states
 
+BATCH = 0x57474436
 STAGE, RUN = 0x57474431, 0x57474432
 NO_PIN, SOFTWARE, PROPOSALS = 128, 129, 130
 HEADER = 12
@@ -181,9 +182,9 @@ def _compile(model, horizon, capacity, variant, lane):
     from study.w7_partition import plan
     lane = lane or LaneB.compile(model.network, horizon)
     n, m = len(lane.initial), len(lane.channels)
-    if n > 2048 or m > w7.ddr_limit(variant):
-        raise ValueError(f"DDR image supports 2048 species and {w7.ddr_limit(variant)} reactions")
-    report, layouts = plan(model, horizon, capacity)
+    if n > w7.species_limit(variant) or m > w7.ddr_limit(variant):
+        raise ValueError(f"DDR image supports {w7.species_limit(variant)} species and {w7.ddr_limit(variant)} reactions")
+    report, layouts = plan(model, horizon, capacity, extended_ddr=n > 2048)
     layout = layouts[report["chosen"]]
     if report["blocks"] > 128:
         raise ValueError("more than 128 selector blocks")
@@ -240,7 +241,7 @@ def decode_fault(words):
                   replay_slot=(head >> 19) & 15, read_slot=(head >> 23) & 15,
                   write_slot=(head >> 27) & 15, missed=slots >> 16, dirty=slots & 65535,
                   candidates=candidates, events=events, pending=(info >> 27) & 7,
-                  loading=bool(info >> 31), lookup=info & 65535, species=(info >> 16) & 2047,
+                  loading=bool(info >> 31), lookup=info & 65535, species=((info >> 16) & 2047) | ((repair & 128) << 4),
                   scan_slot=repair >> 27, leaf=(repair >> 8) & 0x7ffff, raw=list(words))
     if head & 1 and info & (1 << 30) and not result["loading"]:
         result["return_line"] = lines & 65535
@@ -249,19 +250,22 @@ def decode_fault(words):
     return result
 
 
-def first_fault(link):
-    """Read the latest v26 job's snapshot before starting another job."""
-    require_idle(link, images.W7_DDR_GUARD)
+def first_fault(link, variant=images.W7_DDR_GUARD):
+    """Read the latest guarded job's snapshot before starting another job."""
+    require_idle(link, variant)
     return decode_fault(submit(link, [FAULT, 0, 0, 0]).out)
 
 
 def submit(link, words):
-    result = net.run_job(link, words, cb=24, batches=1, poll=.002, timeout=135)
-    if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] in (RUN, RATES):
+    # Allow for each independent firmware watchdog (v27 up to 360 s).
+    groups = words[1] if len(words) >= 2 and words[0] == BATCH and 1 <= words[1] <= 16 else 1
+    timeout = 375*groups if words[0] in (RUN, BATCH) else 135
+    result = net.run_job(link, words, cb=24, batches=1, poll=.002, timeout=timeout)
+    if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] in (RUN, BATCH, RATES):
         raise StaleModel("DDR model no longer staged")
-    if result.status == net.ST_ERROR and result.err[0] == 46 and words[0] == RUN:
+    if result.status == net.ST_ERROR and result.err[0] == 46 and words[0] in (RUN, BATCH):
         raise HardwareFault(result.err[1])
-    if result.status == net.ST_ERROR and result.err[0] == 51 and words[0] == RUN:
+    if result.status == net.ST_ERROR and result.err[0] == 51 and words[0] in (RUN, BATCH):
         raise ThermalDrift(result)
     if result.status != net.ST_DONE:
         raise net.NetError(f"DDR job failed: {result.err}")
@@ -318,6 +322,48 @@ def upload(link, program):
     return dict(words=len(program.words), chunks=chunks, retries=retries, wall_s=time.perf_counter()-start)
 
 
+def _expand(out, start, n, slots):
+    """Decode a v27 final population frame. Reject trailing and truncated replies."""
+    if len(out) < start or (out[10] & 65535) != n:
+        raise net.NetError("invalid W7 population header")
+    encoding = out[10] >> 16
+    flat = [0]*(slots*n)
+    pos = start
+    if encoding == 1:
+        for row in range(slots):
+            for i in range(0, n, 32):
+                if pos >= len(out) or out[pos] >> min(n-i, 32):
+                    raise net.NetError("invalid W7 population mask")
+                mask = out[pos]
+                pos += 1
+                while mask:
+                    bit = mask & -mask
+                    if pos >= len(out) or not 0 < out[pos] <= 0xffffff:
+                        raise net.NetError("invalid W7 population")
+                    flat[row*n+i+bit.bit_length()-1] = out[pos]
+                    pos += 1
+                    mask ^= bit
+    elif encoding == 2:
+        bits = buf = 0
+        for i in range(n*slots):
+            if bits < 24:
+                if pos == len(out):
+                    raise net.NetError("short W7 population frame")
+                buf |= out[pos] << bits
+                pos += 1
+                bits += 32
+            flat[i] = buf & 0xffffff
+            buf >>= 24
+            bits -= 24
+        if buf:
+            raise net.NetError("nonzero W7 population padding")
+    else:
+        raise net.NetError("unknown W7 population encoding")
+    if pos != len(out):
+        raise net.NetError("long W7 population frame")
+    return out[:10] + [n] + out[11:start] + flat
+
+
 def decode(program, command, out):
     slots, mode = command[4], command[3]
     n, count = len(program.lane.initial), len(program.sizes)
@@ -330,6 +376,8 @@ def decode(program, command, out):
         images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
         images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16,
     }.get(program.variant, HEADER)
+    if program.variant == images.W7_DDR_EXT:
+        out = _expand(out, header+count, n, slots)
     if (len(out) != header+count+n*slots or out[7] != mode or out[10:12] != [n, count]
             or sum(out[header:header+count]) != out[0] or out[4]+out[5] != out[0]
             or out[4] != sum(out[header+b] for b in pins)):
@@ -391,19 +439,35 @@ def decode(program, command, out):
 
 
 def run(link, program, seed, slots, mode=None, first=0):
+    return _launch(link, program, seed, slots, mode, first, 1)[0]
+
+
+def run_groups(link, program, seed, remaining, first=0):
+    """Submit up to 16 groups and return only complete acknowledged groups."""
+    groups = min(16, remaining//16)
+    if program.variant != images.W7_DDR_EXT or groups <= 1:
+        return [run(link, program, seed, min(remaining, 16), first=first)]
+    return _launch(link, program, seed, 16, None, first, groups)
+
+
+def _launch(link, program, seed, slots, mode, first, groups):
     require_idle(link, program.variant)
-    cmd = program.command(seed, slots, mode, first)
+    # Freeze residency for the request. Update it only after every returned
+    # group has passed validation.
+    pins = program.residency(slots)["pins"] if groups > 1 else mode
+    cmds = [program.command(seed, slots, pins, first+slots*i) for i in range(groups)]
+    cmd = cmds[0] if groups == 1 else [BATCH, groups, *(word for c in cmds for word in c)]
     recovery = None
     def launch():
         try:
             return submit(link, cmd)
         except HardwareFault as exc:
-            if program.variant != images.W7_DDR_GUARD:
+            if program.variant not in (images.W7_DDR_GUARD, images.W7_DDR_EXT):
                 raise
             # Preserve the original job failure even if telemetry is unavailable.
             context = dict(ticket=program.ticket, seed=seed, first=first, slots=slots)
             try:
-                context["snapshot"] = first_fault(link)
+                context["snapshot"] = first_fault(link, program.variant)
             except (net.NetError, OSError) as err:
                 context["snapshot_error"] = str(err)
             raise HardwareFault(exc.status, context) from exc
@@ -412,7 +476,7 @@ def run(link, program, seed, slots, mode=None, first=0):
     try:
         r = launch()
     except ThermalDrift as exc:
-        if program.variant not in images.MIG_IMAGES or cmd[3] != PROPOSALS:
+        if program.variant not in images.MIG_IMAGES or cmds[0][3] != PROPOSALS:
             raise
         # Only a confirmed discard permits replay. Keep the original ticket,
         # seeds, stream offset and pin list. A second failure propagates.
@@ -420,16 +484,41 @@ def run(link, program, seed, slots, mode=None, first=0):
                         reset=temperature(link, recalibrate=True, variant=program.variant))
         require_idle(link, program.variant)
         r = launch()
-    row, final = decode(program, cmd, r.out)
-    if recovery is not None:
-        if row["warm_tables"]:
-            raise net.NetError("PL DDR tables were not restored after thermal replay")
-        row.update(recalibrated=True, thermal_replay=recovery)
-        r.wall_s = time.perf_counter()-start
-    if r.records != slots or r.drain_s <= 0 or r.events > row["candidates"]:
+    if not 0 < r.records <= slots*groups or r.records % slots or r.drain_s <= 0:
         raise net.NetError("invalid DDR slot count or timing")
-    row.update(events=r.events, run_s=r.drain_s, wall_s=r.wall_s, udp=r.udp,
-               run_events_s=r.events/r.drain_s, wall_events_s=r.events/r.wall_s)
+    if recovery is not None:
+        r.wall_s = time.perf_counter()-start
+    rows = []
+    pos = ticks = total = 0
+    for i in range(r.records//slots):
+        if groups == 1:
+            frame, events, seconds = r.out, r.events, r.drain_s
+            pos = len(frame)
+        else:
+            if pos+4 > len(r.out):
+                raise net.NetError("short DDR batch")
+            size, events, lo, hi = r.out[pos:pos+4]
+            cycles = lo | hi << 32
+            seconds = cycles/net.GT_HZ
+            ticks += cycles
+            frame = r.out[pos+4:pos+4+size]
+            pos += size+4
+        row, final = decode(program, cmds[i], frame)
+        if seconds <= 0 or events > row["candidates"]:
+            raise net.NetError("invalid DDR counters")
+        if recovery is not None and i == 0:
+            if row["warm_tables"]:
+                raise net.NetError("PL DDR tables were not restored after thermal replay")
+            row.update(recalibrated=True, thermal_replay=recovery)
+        wall = r.wall_s*seconds/r.drain_s
+        row.update(events=events, run_s=seconds, wall_s=wall, udp=r.udp if not i else {"requests": 0, "retries": 0},
+                   run_events_s=events/seconds, wall_events_s=events/wall, request=int(i==0),
+                   result_words=len(frame))
+        total += events
+        rows.append((row, final))
+    if pos != len(r.out) or total != r.events or (groups > 1 and abs(ticks-r.drain_s*net.GT_HZ) > .5):
+        raise net.NetError("inconsistent DDR batch")
     if mode is None and program.variant in images.AUTO_DDR_IMAGES:
+        row = rows[-1][0]
         ddr_cache.learn(program, slots, row["selections"], row["pins"], row["cold_refreshes"], row=row)
-    return row, final
+    return rows

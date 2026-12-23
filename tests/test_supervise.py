@@ -251,3 +251,38 @@ def test_a_power_from_a_mixed_run_is_learned_but_yields_to_one_measured_alone(tm
     log.write_text(rec(-2.49, False) + "\n")
     learned = S._learned("k")["hybrid_cpu"]
     assert "busy_W" not in learned and learned["rate"]["traj_per_s"] == 50.0
+
+
+def test_ddr_whole_wave_split_and_contention():
+    from ssafpga import engines as E
+
+    prefs = S.Preferences(threads=20)
+    cpu = S.Rate("jump_cpu", "cpu", 950, .01, None, "test")
+    board = S.Rate("board_b", "board", 150, 0, None, "test", min_s=16/150, ddr_wave=16)
+    shared = S._shared([cpu, board], prefs)
+    assert shared[1].traj_per_s < board.traj_per_s
+    assert S._shared([board], prefs)[0].traj_per_s == board.traj_per_s
+    assert S._schedule(shared, 256)[0] > S._schedule([cpu], 256)[0]
+
+    class Fake(E.Engine):
+        def __init__(self, r):
+            self.name, self.device = r.engine, r.device
+            self.uses_streams = bool(r.ddr_wave)
+
+        def streams(self, p):
+            return 16
+
+        def run(self, p, n, seed, first=None, threads=20, timeout=None):
+            if self.uses_streams:
+                assert n % 16 == 0
+            return E.Chunk(self.name, n, seed, first, [], float(n), .01, {})
+
+    board.traj_per_s = 1200
+    rates = {r.engine: r for r in [cpu, board]}
+    engines = {k: Fake(r) for k, r in rates.items()}
+    for n in (9, 257, 8193):
+        _, split = S._schedule(S._shared(list(rates.values()), prefs), n)
+        for order in (list(rates), list(reversed(rates))):
+            chunks = S._execute(None, None, rates, engines, prefs, 1, {"next": 0}, n, order)
+            assert sum(c.n for c in chunks) == n
+            assert sum(c.n for c in chunks if c.engine == "board_b") == round(split["board_b"]*n)

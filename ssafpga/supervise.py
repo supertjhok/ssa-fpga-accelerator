@@ -121,6 +121,7 @@ class Rate:
     min_s: float = 0.0                     # run time of the smallest job, beyond fixed_s: a GPU chunk below
                                            # full occupancy lasts as long as its slowest trajectory
     power_w: float | None = None           # marginal power while busy, learned per model (else POWER)
+    ddr_wave: int = 0                    # slots per launch for paged W7 only
 
 
 @dataclass
@@ -334,6 +335,8 @@ def _learned(key: str) -> dict:
                 from . import w7
                 if r.get("image_id") not in w7.SUPPORTED_IDS:
                     continue  # rates from ARM repair do not price FPGA repair
+                if r.get("concurrent_cpu"):
+                    continue  # do not discount a concurrent rate twice
             if "traj_per_s" in r:
                 # a short run measures latency, not rate (100 Vilar trajectories on 20 threads: 726/s
                 # against 2,600/s from long runs); it never replaces a rate from a run of >= 1 s
@@ -735,7 +738,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
             elif eng.paged and not ready:
                 fixed += .070  # Image switching always invalidates the staged payload.
             rates[name] = Rate(name, "board", tps, fixed,
-                               events, source, min_s=slots*width/tps)
+                               events, source, min_s=slots*width/tps, ddr_wave=slots if eng.paged else 0)
             continue
         if lr and name == "board":
             # the board's per-call costs depend on the path (10G or JTAG) and on whether the image is loaded
@@ -913,6 +916,29 @@ def _min_s(r: Rate) -> float:
 
 def _schedule(rates: list[Rate], n: float) -> tuple[float, dict]:
     """Finish time T with sum_i r_i (T - f_i)+ = n, and each engine's share."""
+    # A concurrent CPU can take the remainder. Evaluate the two whole-wave
+    # allocations bracketing the continuous optimum, including startup costs.
+    board = next((r for r in rates if r.ddr_wave), None)
+    cpu = next((r for r in rates if r.device == "cpu"), None)
+    if board and len(rates) == 1:
+        rounded = math.ceil(n/board.ddr_wave)*board.ddr_wave
+        return board.fixed_s + max(_min_s(board), rounded/board.traj_per_s), {board.engine: 1.}
+    if board and cpu and len(rates) == 2:
+        wave = board.ddr_wave
+        split = (n + cpu.traj_per_s*(cpu.fixed_s-board.fixed_s)) / (1+cpu.traj_per_s/board.traj_per_s)
+        lo = max(0, math.floor(split/wave))
+        choices = []
+        for groups in (lo, lo+1):
+            b = groups*wave
+            if b >= n:
+                continue
+            t_cpu = cpu.fixed_s + max(_min_s(cpu), (n-b)/cpu.traj_per_s)
+            t_board = board.fixed_s + max(_min_s(board), b/board.traj_per_s) if b else 0.
+            choices.append((max(t_cpu, t_board), b))
+        if not choices:
+            return _schedule([board], n)
+        elapsed, b = min(choices)
+        return elapsed, {board.engine: b/n, cpu.engine: (n-b)/n}
     rs = sorted(rates, key=lambda r: r.fixed_s)
     for k in range(len(rs), 0, -1):
         act = rs[:k]
@@ -957,6 +983,12 @@ def _shared(S: list[Rate], prefs: Preferences) -> list[Rate]:
         tps = r.traj_per_s * f
         if len(S) > 1 and "chunk_cost" not in ABLATE:
             tps /= 1.0 + r.fixed_s / chunk_s(r)
+        if r.ddr_wave and any(peer.device == "cpu" for peer in S) and "host_cores" not in ABLATE:
+            # Concurrent 10G service sustained 0.63-0.68 of standalone W7
+            # throughput on this host. Allow one round for dispatch jitter.
+            tps *= .65
+            r = replace(r, min_s=max(r.min_s, r.ddr_wave/tps),
+                        fixed_s=r.fixed_s + r.ddr_wave/tps)
         pw = r.power_w if r.power_w is not None else POWER[r.device][0]
         out.append(replace(r, traj_per_s=tps, power_w=pw * f))
     return out
@@ -1164,6 +1196,13 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                  active=set(names), free_at={x: 0.0 for x in names})
     out, errors = [], []
     rates = {**rates, **{r.engine: r for r in _shared([rates[x] for x in names], prefs)}}
+    # Reserve the planned integral split regardless of worker start order.
+    # A failed worker's residual work is retried by the survivor below.
+    sharing = [rates[x] for x in names]
+    quota = None
+    if len(names) == 2 and any(r.ddr_wave for r in sharing) and any(r.device == "cpu" for r in sharing):
+        _, split = _schedule(sharing, n)
+        quota = {x: round(split.get(x, 0)*n) for x in names}
     thr = cpu_threads(names, rates, prefs)
     pending = set(names)
     started = threading.Event()
@@ -1202,7 +1241,7 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                 # and assigning the last trajectory a different chunk seed.
                 share = left if len(act) == 1 else r.traj_per_s * (T - start[name])
                 job_s = max(unit / r.traj_per_s, _min_s(r))        # the smallest job's run time
-                if share < want and "tail" not in ABLATE:
+                if quota is None and share < want and "tail" not in ABLATE:
                     # tail: take this engine's share; the smallest job (the board's whole slot round, a GPU
                     # chunk's slowest trajectory) is worth taking only if it ends not much after T
                     if ((share < unit or share / r.traj_per_s < _min_s(r))
@@ -1211,6 +1250,11 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                         return
                     want = max(share, min(unit, left))
                 k = int(max(1, min(want, state["left"])))
+                if quota is not None:
+                    k = min(quota[name], max(unit, int(r.traj_per_s*chunk_s(r))//unit*unit))
+                    if not k:
+                        return
+                    quota[name] -= k
                 state["left"] -= k
                 state["free_at"][name] = now + r.fixed_s + max(max(k, unit) / r.traj_per_s, _min_s(r))
                 first = None
@@ -1797,6 +1841,8 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
             extra["path"] = "10G" if ten else "jtag"
         elif name == "board_b":
             extra["image_id"] = cs[0].info["image_id"]
+            if cs[0].info.get("selector") == "DDR" and any(devices.get(c.engine) == "cpu" for c in chunks):
+                extra["concurrent_cpu"] = True
             extra["width"] = max(max(c.info["active_lanes"]) for c in cs)
             if "service_s" in cs[0].info:
                 extra["service_s"] = sum(c.info["service_s"] for c in cs)

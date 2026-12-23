@@ -16,11 +16,13 @@ param(
     [switch]$Burst,
     [switch]$II2,
     [switch]$Window,
+    [switch]$Ext,
     [switch]$Guard,
     [switch]$Compact,
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
+if ($Ext) { $Guard = [switch]$true }
 $ErrorActionPreference = "Stop"
 $bsp = "$Workspace/zc706_ps/export/zc706_ps/sw/a9_0"
 $app = "$Workspace/ssarun/src"
@@ -84,6 +86,11 @@ try {
             $dest = "stage3/build/img_w7_ddr_guard_net"
             $version = 26
             $defs += "-DSSA_W7_GUARD"
+            if ($Ext) {
+                $dest = "stage3/build/img_w7_ddr_ext_net"
+                $version = 27
+                $defs += "-DSSA_W7_EXT"
+            }
         }
     } elseif ($Mig) {
         if ($Five -or $Array -or $Paged -or $Proposals -or $Autonomous -or $Direct) { throw "Use -Mig alone" }

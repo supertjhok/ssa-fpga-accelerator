@@ -6,7 +6,7 @@ static int resident(u32 id) {
 }
 
 static void pack_channel(u32 j,const u32 *r) {
-    // Four distinct 11-bit addresses, signed changes, factor selectors,
+    // Four distinct addresses, signed changes, factor selectors,
     // falling-factorial offsets and the 32-bit rate. Merge in address order.
     u32 addr[4]={0}, len=0;
     for (u32 k=1;k<=8;k++) if (r[k]!=UINT32_MAX) {
@@ -19,24 +19,33 @@ static void pack_channel(u32 j,const u32 *r) {
         len++;
     }
     u64 low=0, high=0;
-    for (u32 p=0;p<len;p++) low|=(u64)addr[p]<<(11*p);
+    for (u32 p=0;p<len;p++) low|=(u64)addr[p]<<(ADDR_BITS*p);
     for (u32 k=0;k<4;k++) {
         u32 f=r[k+1], d=r[k+5], idx=4;
         for (u32 p=0;p<len;p++) {
             if (f!=UINT32_MAX && (f&65535)==addr[p]) idx=p;
             if (d!=UINT32_MAX && (d&65535)==addr[p]) {
                 if (k && (r[k+4]&65535)>=(d&65535)) fail(32,j);
-                if (p<2) low|=(u64)((d>>16)&255)<<(44+8*p);
+                if (p<2) low|=(u64)((d>>16)&255)<<(4*ADDR_BITS+8*p);
                 else high|=(u64)((d>>16)&255)<<(8*p-16);
             }
         }
         high|=(u64)idx<<(16+3*k);
+#ifdef SSA_W7_EXT
+        if (f!=UINT32_MAX && (f>>16)) high|=(u64)1<<(28+k);
+#else
         if (f!=UINT32_MAX) high|=(u64)(f>>16)<<(28+2*k);
+#endif
     }
     // High starts at bit 60, where change #2 straddles a word boundary.
     packed[j][0]=low;
+#ifdef SSA_W7_EXT
+    packed[j][1]=low>>32;
+    packed[j][2]=high;
+#else
     packed[j][1]=(low>>32) | (u32)(high<<28);
     packed[j][2]=high>>4;
+#endif
     packed[j][3]=r[0];
 }
 
@@ -94,7 +103,11 @@ static void load_repair_tables(void) {
                 u64 f=0;
                 for (u32 a=0;a<4 && r[1+a]!=UINT32_MAX;a++) {
                     u32 v=r[1+a];
+#ifdef SSA_W7_EXT
+                    f|=(u64)(8192|(v&4095)|(((v>>16)!=0)<<12))<<(14*a);
+#else
                     f|=(u64)(8192|(v&2047)|((v>>16)<<11))<<(14*a);
+#endif
                 }
                 u32 key=(id<<12)|k;
                 u32 rec[4]={(u32)f,(u32)(f>>32)|(r[0]<<24),(r[0]>>8)|(key<<24),key>>8};
@@ -202,7 +215,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_GUARD)
+#if defined(SSA_W7_EXT)
+    if (REG[0]!=0x55c70101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_GUARD)
     if (REG[0]!=0x55c60101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_COMPACT)
     if (REG[0]!=0x55c50101u || (REG[1]&1)) fail(39,0);
@@ -267,7 +282,7 @@ static void load_pl(void) {
     for (u32 i=0;i<n;i++) {
         write64(4,i,lo[i]|((u64)hi[i]<<24));
         emit(16,counts[0][i]);
-        for (u32 k=0;k<slots;k++) emit(3,(k<<11)|i);
+        for (u32 k=0;k<slots;k++) emit(3,(k<<ADDR_BITS)|i);
     }
 #ifdef SSA_W7_DDR_AUTO
     load_repair_tables();
@@ -327,7 +342,13 @@ static u32 wait_pl(u64 start) {
     u32 state;
     do {
         state=REG[1];
+#ifdef SSA_W7_EXT
+        // Large, weakly resident jobs can require over a billion cold
+        // proposals. Keep a bounded watchdog for each independent launch.
+        if (ticks()-start>360ull*400000000) fail(40,state);
+#else
         if (ticks()-start>120ull*400000000) fail(40,state);
+#endif
     } while (state&1);
     if (state&4) fail(46,state);
     return state;

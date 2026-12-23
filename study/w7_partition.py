@@ -35,13 +35,34 @@ def incidence(network):
     return consumers, sources
 
 
-def predict(model, horizon, sources):
+def predict(model, horizon, sources, *, budget=None):
     """Integrate per-channel activity and an approximate interval-exit weight."""
     mfk = MFK(model)
-    run = mfk.solve(horizon, mode="diag", method="RK45", rtol=1e-5, atol=1e-6)
-    if not run["success"]:
-        raise ValueError(run["message"])
-    sol = run["traj"]
+    if budget is None:
+        run = mfk.solve(horizon, mode="diag", method="RK45", rtol=1e-5, atol=1e-6)
+        if not run["success"]:
+            raise ValueError(run["message"])
+        sol = run["traj"]
+    else:
+        # An explicit diagonal pilot can take minutes on stiff networks.
+        # Bound accepted steps, independently of host speed. Only the page
+        # order and initial residency hint may depend on this prefix.
+        from scipy.integrate import RK45
+        from types import SimpleNamespace
+        y0 = np.r_[mfk.x0, np.zeros(mfk.N)]
+        mfk.nfev = 0
+        ode = RK45(mfk.rhs("diag"), 0., y0, horizon, rtol=1e-5, atol=1e-6)
+        times, states = [0.], [y0]
+        for _ in range(budget["limit"]):
+            message = ode.step()
+            if ode.status == "failed":
+                raise ValueError(message)
+            times.append(ode.t)
+            states.append(ode.y)
+            if ode.status == "finished":
+                break
+        budget.update(steps=len(times)-1, through=times[-1], horizon=horizon)
+        sol = SimpleNamespace(t=np.asarray(times), y=np.asarray(states).T)
     j, i, delta = np.array(sources, dtype=int).reshape(-1, 3).T
     activity = np.zeros(mfk.M)
     exits = np.zeros(len(sources))
@@ -54,6 +75,9 @@ def predict(model, horizon, sources):
         activity += firings
         width = 1 + .1*np.maximum(mu, 0.) + 2*np.sqrt(np.maximum(var, 0.))
         exits += firings[j]*np.minimum(1., (delta/width[i])**2)
+    if budget is not None:
+        activity *= horizon/sol.t[-1]
+        exits *= horizon/sol.t[-1]
     if not (np.isfinite(exits).all() and np.isfinite(activity).all()):
         raise ValueError("nonfinite MFK pilot")
     return activity, exits
@@ -152,9 +176,12 @@ def split(block, addresses, limit, priority=None):
     return result, sizes
 
 
-def plan(model, horizon, capacity, objective="repairs", species_limit=512):
+def plan(model, horizon, capacity, objective="repairs", species_limit=512, *, extended_ddr=False):
     """Choose an order using only the model, horizon and block capacity."""
-    if not 0 < capacity <= 4096 or not 0 < species_limit <= 512:
+    if extended_ddr:
+        # All selector pages address the same global population memory.
+        species_limit = 4096
+    if not 0 < capacity <= 4096 or not 0 < species_limit <= (4096 if extended_ddr else 512):
         raise ValueError("expected 1..4096 reactions and 1..512 species per block")
     if not 0 < horizon < math.inf or not model.network.reactions:
         raise ValueError("positive finite horizon and at least one reaction required")
@@ -167,9 +194,12 @@ def plan(model, horizon, capacity, objective="repairs", species_limit=512):
     unit = np.ones(len(sources))
     weights = {"topology": unit}
     try:
-        activity, exits = predict(model, horizon, sources)
+        budget = dict(limit=64) if extended_ddr else None
+        activity, exits = predict(model, horizon, sources, budget=budget)
         weights.update(mfk_activity=[activity[j] for j, _, _ in sources], mfk_excursions=exits)
         pilot = dict(mode="diag", expected_events=float(activity.sum()))
+        if budget is not None:
+            pilot["prefix"] = budget
     except (ValueError, FloatingPointError, OverflowError) as exc:
         activity = np.ones(m)
         pilot = dict(mode="topology", reason=str(exc))

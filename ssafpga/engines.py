@@ -1301,8 +1301,8 @@ class BoardB(Engine):
             return why
         if p.lattice is not None or not p.plain:
             return "requires a static non-lattice mass-action network"
-        if not (0 < p.M <= 61440 and 0 < p.N <= 2048):
-            return "W7 supports up to 61440 reactions and 2048 species with the DDR image"
+        if not (0 < p.M <= 61440 and 0 < p.N <= 4096):
+            return "W7 supports up to 61440 reactions and 4096 species with the extended DDR image"
         if p.max_order > 4:
             return "W7 supports at most fourth-order reactions"
         return None
@@ -1351,7 +1351,7 @@ class BoardB(Engine):
             options = [(1, False, name) for name in w7.DDR_IMAGES] if large else (
                 (5, False, images.W7_AUTO), (5, False, None), (5, True, None), (4, False, None))
             for width, private, variant in options:
-                if large and p.M > w7.ddr_limit(variant):
+                if large and (p.M > w7.ddr_limit(variant) or p.N > w7.species_limit(variant)):
                     continue
                 if not (images.store() / w7.release(width, private, variant)).is_dir():
                     continue
@@ -1413,15 +1413,18 @@ class BoardB(Engine):
         # across supervisor processes. Re-stage only on explicit rejection.
         upload_s = stage() if programmed or (not auto and self.staged_link is not Board.link) else 0.
         parts, rows = [], []
+        pending = []
         for offset in range(0, n, 16):
             if timeout and offset and time.perf_counter()-t0 >= timeout:
                 raise subprocess.TimeoutExpired("board_b", timeout)
-            try:
-                row, counts = ddr.run(Board.link, self.program, seed, 16, first=first+offset)
-            except ddr.StaleModel:
-                # Only firmware error 43 guarantees no streams were started.
-                upload_s += stage()
-                row, counts = ddr.run(Board.link, self.program, seed, 16, first=first+offset)
+            if not pending:
+                try:
+                    pending = ddr.run_groups(Board.link, self.program, seed, 16*((n-offset+15)//16), first=first+offset)
+                except ddr.StaleModel:
+                    # Only firmware error 43 guarantees no streams were started.
+                    upload_s += stage()
+                    pending = ddr.run_groups(Board.link, self.program, seed, 16*((n-offset+15)//16), first=first+offset)
+            row, counts = pending.pop(0)
             parts.append(np.asarray(counts).reshape(16, p.N))
             rows.append(row)
         samples = np.concatenate(parts)

@@ -1,10 +1,10 @@
-// Design B: 64 x 512 or 16 x 2048 x 24 bits, banked by slot mod 4.
+// Design B: 64 x 512 or 16 x 2048/4096 x 24 bits, banked by slot mod 4.
 // Up to four distinct addresses per candidate. Issue one burst per
 // direction per cycle. Each bank serves one read AND one write per cycle.
 // The scheduler owns a slot until writeback completes. Read and write
 // bursts may overlap on the same bank, but never on the same slot.
 `default_nettype none
-module lane_b_counts #(parameter bit PIPE_RAM = 0, parameter int A = 9, localparam int S = 15-A) (
+module lane_b_counts #(parameter bit PIPE_RAM = 0, parameter int A = 9, localparam int S = A==12 ? 4 : 15-A, localparam int B = A+S-2) (
     input wire clk, reset,
     input wire rd_valid,
     output wire rd_ready,
@@ -65,17 +65,17 @@ module lane_b_counts #(parameter bit PIPE_RAM = 0, parameter int A = 9, localpar
             end
         end
 
-        wire [12:0] ri = r_start ? {rd_slot[S-1:2],rd_addr[A-1:0]} : {rs,ra[A-1:0]};
-        wire [12:0] wi = w_start ? {wr_slot[S-1:2],wr_addr[A-1:0]} : {ws,wa[A-1:0]};
+        wire [B-1:0] ri = r_start ? {rd_slot[S-1:2],rd_addr[A-1:0]} : {rs,ra[A-1:0]};
+        wire [B-1:0] wi = w_start ? {wr_slot[S-1:2],wr_addr[A-1:0]} : {ws,wa[A-1:0]};
         wire we = !reset && (w_start ? wr_mask[0] : wl != 0 && wm[0]);
-        (* ram_style="block" *) logic [23:0] mem [8192];
+        (* ram_style="block" *) logic [23:0] mem [1<<B];
         wire [23:0] din = w_start ? wr_data[23:0] : wd[23:0];
         wire re = r_start || rl != 0;
         (* shreg_extract="no" *) logic [23:0] q;
         if (PIPE_RAM) begin : g_pipe
             // Add the same address stage to both ports. Keep the output
             // register distinct from the subsequent burst alignment SRLs.
-            logic [12:0] ra_q, wa_q;
+            logic [B-1:0] ra_q, wa_q;
             logic [23:0] di_q, dout;
             logic re_q, we_q;
             always_ff @(posedge clk) begin
