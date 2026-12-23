@@ -67,6 +67,7 @@ class Program:
     bounds: str = "auto"
 
     profile: InitVar[dict | None] = None
+    fixed_pins: tuple[int, ...] = ()
 
     def __post_init__(self, profile):
         self.lane = with_bounds(self.lane, self.variant, self.bounds, profile=profile, order=self.order)
@@ -106,7 +107,8 @@ class Program:
         for j, rate in pairs:
             struct.pack_into("<I", payload, 4*(start+9*j), rate)
         program = replace(self, lane=replace(self.lane, channels=channels), words=words,
-                          ticket=zlib.crc32(payload), cache_key=None, cache_status="rates", rate_request=(), profile=profile)
+                          ticket=zlib.crc32(payload), cache_key=None, cache_status="rates", rate_request=(),
+                          profile=profile, fixed_pins=())
         program.positions = self.positions
         program.payload = bytes(payload)
         # Enabling or disabling channels can change the automatic bounds.
@@ -129,6 +131,8 @@ class Program:
         return sum(r.propensity(high) for r in self.lane.channels)
 
     def residency(self, slots):
+        if self.fixed_pins:
+            return dict(pins=list(self.fixed_pins), source="online", savings_us=[])
         return ddr_cache.residency(self, slots)
 
     @property

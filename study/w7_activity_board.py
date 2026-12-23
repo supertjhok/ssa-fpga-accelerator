@@ -63,11 +63,13 @@ def dispatch(session, seed, before):
                programmed=info["programmed"], upload_s=info["upload_s"], cache=info["cache"],
                recalibrations=info.get("recalibrations", sum(r["recalibrated"] for r in info.get("dram", []))),
                image_id=f'{info["image_id"]:08X}', bounds=policy,
-               pins=info["pins"], warm_tables=info["warm_tables"])
+               pins=info["pins"], warm_tables=info["warm_tables"],
+               misses=info["misses"], updates=info["updates"], repair_s=info["repair_s"],
+               refinement=info.get("refinement"))
     return row, profile, result.stats, variant
 
 
-def measure(name, directory, *, capture_layout=False, seeds=SEEDS):
+def measure(name, directory, *, capture_layout=False, seeds=SEEDS, series=None):
     model, horizon = model_for(name, directory)
     nw = model.network
     rule = None
@@ -76,7 +78,7 @@ def measure(name, directory, *, capture_layout=False, seeds=SEEDS):
         bound = sum((s.count(".")+1)*x for s, x in zip(nw.species, nw.x0))
         rule = StopRule(1., batch=16, bounds=(0., float(bound)))
     prefs = Preferences(n=16, devices=("board",), board_image="auto", accuracy=0.,
-                        order=2, metering="off", stopping=rule)
+                        order=2, metering="off", stopping=rule, board_runs=series or 1)
     initial = live()
     print("starting", name, horizon, initial, flush=True)
     checks = []
@@ -85,19 +87,26 @@ def measure(name, directory, *, capture_layout=False, seeds=SEEDS):
         snapshot = perf_counter()-start
         cold, first_profile, stats, variant = dispatch(session, seeds[0], initial)
         checks.append((cold, stats))
-    print("first", name, cold, first_profile, flush=True)
-    start = perf_counter()
-    with Session(model, horizon, prefs) as session:
-        reopen = perf_counter()-start
-        fresh, profile, stats, _ = dispatch(session, seeds[0], variant)
-        checks.append((fresh, stats))
-        warm = []
-        for seed in seeds:
-            row, again, stats, _ = dispatch(session, seed, variant)
-            if again != profile:
-                raise RuntimeError("classifier changed within session")
-            checks.append((row, stats))
-            warm.append(row)
+        print("first", name, cold, first_profile, flush=True)
+        if series:
+            for seed in seeds[1:]:
+                row, again, stats, _ = dispatch(session, seed, variant)
+                if again != first_profile:
+                    raise RuntimeError("classifier changed within session")
+                checks.append((row, stats))
+    if not series:
+        start = perf_counter()
+        with Session(model, horizon, prefs) as session:
+            reopen = perf_counter()-start
+            fresh, profile, stats, _ = dispatch(session, seeds[0], variant)
+            checks.append((fresh, stats))
+            warm = []
+            for seed in seeds:
+                row, again, stats, _ = dispatch(session, seed, variant)
+                if again != profile:
+                    raise RuntimeError("classifier changed within session")
+                checks.append((row, stats))
+                warm.append(row)
     # C replay is outside all measured intervals. Match every accepted count,
     # candidate count, species mean and sample variance, including the first run.
     program = ddr.compile_model(model, horizon, variant=variant, bounds=cold["bounds"])
@@ -123,7 +132,11 @@ def measure(name, directory, *, capture_layout=False, seeds=SEEDS):
                 np.testing.assert_array_equal(stats[key], getattr(merged, key))
                 np.testing.assert_allclose(stats[key], expected, rtol=1e-12, atol=1e-8)
             row["checked_moments"] = 2*x.shape[1]
-    print("verified", name, variant, profile["reason"], flush=True)
+    print("verified", name, variant, first_profile["reason"], flush=True)
+    if series:
+        return dict(model=name, T=horizon, species=len(nw.x0), reactions=len(nw.reactions),
+                    initial=initial, selected=variant, snapshot_s=snapshot, board_runs=series,
+                    profile=first_profile, calls=[c for c, _ in checks], **layout)
     return dict(model=name, T=horizon, species=len(nw.x0), reactions=len(nw.reactions),
                 initial=initial, selected=variant, stopping=bool(rule), snapshot_s=snapshot,
                 reopen_s=reopen, first=cold, first_profile=first_profile,

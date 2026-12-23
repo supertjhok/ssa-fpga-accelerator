@@ -1410,8 +1410,9 @@ class BoardB(Engine):
         return changed
 
     def _run_paged(self, p, n, seed, first, timeout, t0, programmed):
-        from . import ddr, images, w7
+        from . import ddr, images, w7, w7_refine
 
+        refinement = w7_refine.begin(self, p, n, getattr(self, "reuse", 1))
         uploads = []
 
         def stage():
@@ -1444,7 +1445,7 @@ class BoardB(Engine):
         moments = [Moments.from_samples(samples[i::BATCHES]) for i in range(min(len(samples), BATCHES))]
         totals = {k: sum(r[k] for r in rows) for k in
                   ("hits", "misses", "barriers", "scans", "updates", "run_s")}
-        return Chunk(self.name, len(samples), seed, first, moments, float(sum(r["events"] for r in rows)),
+        chunk = Chunk(self.name, len(samples), seed, first, moments, float(sum(r["events"] for r in rows)),
                      time.perf_counter()-t0, dict(path="10G", programmed=programmed, streams=len(samples),
                      image_id=self.image_id, active_lanes=[1]*len(rows), selector="DDR",
                      bounds=self.program.policy,
@@ -1465,6 +1466,8 @@ class BoardB(Engine):
                      cold_refreshes=sum(r.get("cold_refreshes",0) for r in rows),
                      proposals="fpga" if self.variant in w7.PROPOSAL_IMAGES else "arm",
                      repair="fpga" if auto else "arm", **totals))
+        w7_refine.finish(self, refinement, chunk.info, rows)
+        return chunk
 
     def run(self, p, n, seed, first=0, threads=20, timeout=None):
         from . import w7

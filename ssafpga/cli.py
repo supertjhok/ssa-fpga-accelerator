@@ -356,7 +356,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="production for --mfk-ssa (gpu-auto compares checked and exact CUDA)")
     p.add_argument("--board-image", choices=("auto", "loaded", "direct", "array", "ddr"), default="auto",
                    help="image policy for v19 exact 10G batches")
-    p.add_argument("--board-runs", type=int, default=1, help="expected calls sharing the selected image")
+    p.add_argument("--board-runs", type=int, default=1,
+                   help="expected calls sharing an image (also enables DDR refinement in a reusable Session)")
     p.add_argument("--no-persistent-cuda", action="store_true", help="use a separate double CUDA process for each v19 batch")
     p.add_argument("--stop-atol", type=float, help="stop at simultaneous absolute precision for bounded means, -n sets cap")
     p.add_argument("--stop-batch", type=int, default=256, help="first look size, doubled until cap")

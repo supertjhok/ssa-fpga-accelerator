@@ -103,7 +103,7 @@ class Preferences:
     persistent_cuda: bool = True         # reuse the exact v19 CUDA worker when installed
     mfk_device: str = "cpu"              # cpu, gpu or gpu-auto (checked vs exact CUDA)
     board_image: str = "auto"             # v19 10G image policy
-    board_runs: int = 1                   # planned reuse for image selection
+    board_runs: int = 1                   # planned reuse for image choice and Session DDR refinement
 
     @property
     def stats(self) -> list[str]:
@@ -1545,6 +1545,7 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
                 cache["cuda_mfk"] = CudaMfk()
             engines["mfk_ssa"] = cache["cuda_mfk"]
     if board is not None and board.name in engines:
+        board.reuse = prefs.board_runs
         engines[board.name] = board
     if force == "ir_ref" and "rate_rule" in p.features:
         engines.pop("ode_cpu", None)

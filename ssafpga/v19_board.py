@@ -154,6 +154,9 @@ class ExactBoard(E.Engine):
         return parts
 
     def _ddr(self, p, n, seed, first, t0, timeout, info):
+        from . import w7_refine
+        refinement = w7_refine.begin(self, p, n, self.reuse)
+        telemetry = w7_refine.Counters()
         info.update(selector="DDR", proposals="fpga", repair="fpga", upload_s=0.,
                     cache=self.program.cache_status, warm_tables=0, recalibrations=0,
                     run_s=0., hits=0, misses=0, candidates=0, last_slots=(n-1)%16+1)
@@ -178,6 +181,8 @@ class ExactBoard(E.Engine):
                     info["retries"] += stage["retries"]
                     pending = ddr.run_groups(self.link, self.program, seed, n-offset, first=first+offset)
             row, counts = pending.pop(0)
+            if refinement is not None:
+                telemetry.add(row)
             x = np.asarray(counts)
             if (x.shape != (slots*p.N,) or x.dtype.kind not in "iu" or x.min() < 0
                     or x.max() > MAX_COUNT or not 0 <= row["events"] <= row["candidates"]):
@@ -203,4 +208,5 @@ class ExactBoard(E.Engine):
             info["retries"] += row["udp"]["retries"]
             for key in ("events", "run_s", "hits", "misses", "candidates"):
                 info[key] += row[key]
+        w7_refine.finish(self, refinement, info, telemetry)
         return parts

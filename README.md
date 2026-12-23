@@ -161,6 +161,13 @@ execution time fell from 311.14 to 40.71 s with the matching images
 already loaded. Fyn at T=100 fell from 152.01 to 2.61 s. The FPGA still
 simulates the complete network to the requested horizon.
 
+For repeated 10G runs, set `Preferences(board_runs=6)` in a reusable
+`Session` to budget for six calls. [Adaptive partition refinement](docs/w7_refine.md)
+uses FPGA proposal and repair counters to choose page boundaries and
+resident blocks. Warm throughput improved 34% for Lyn 745 and 27% for
+Fyn at T=10. Across all 15 published cases, the measured six-call gain
+was only 0.8%. The default keeps the original layout policy.
+
 [W7 v27](docs/w7_ddr_ext.md) runs the full 58,276-reaction, 3,744-species
 FcεRI network. On the ZC706 over 10G, ARM batching and lossless readback
 raised median end-to-end throughput from 40.22 to 45.40 M events/s on
