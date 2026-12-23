@@ -176,7 +176,8 @@ def options(p, counts, loaded, policy, reuse, events, *, scheduled=None):
     # Keep the existing direct-lane cost comparison for small auto jobs.
     # DDR execution estimates alone cannot distinguish rejection envelopes.
     select_ddr = policy == "ddr" or (policy == "auto" and p.lane_size is None)
-    candidates = (w7.ddr_candidates(p.network.x0, images.AUTO_DDR_IMAGES)
+    profile = p.ddr_profile if policy in ('auto', 'ddr', 'loaded') else None
+    candidates = (w7.ddr_candidates(p.network.x0, images.AUTO_DDR_IMAGES, profile=profile)
                   if select_ddr else images.AUTO_DDR_IMAGES)
     for name in dict.fromkeys((loaded, *DIRECT, *ARRAYS, *candidates)):
         kind = family(name)
@@ -201,7 +202,8 @@ def options(p, counts, loaded, policy, reuse, events, *, scheduled=None):
         row = dict(image=name, family=kind, lanes=width, load_s=setup,
                    predicted_s=setup/reuse+sum(calls), calls_s=calls)
         if kind == "ddr":
-            row["bounds"] = w7.ddr_bounds(p.network.x0, name)
+            row["bounds"] = w7.ddr_bounds(p.network.x0, name, profile=profile)
+            row["copy_profile"] = profile.copy()
         rows.append(row)
     if select_ddr:
         # Filter only after capacity and archive verification. A loaded

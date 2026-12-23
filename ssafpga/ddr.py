@@ -43,8 +43,9 @@ def with_bounds(lane, variant, bounds="auto"):
         raise ValueError("bounds must be auto, legacy or sparse")
     if bounds == "sparse" and variant != images.W7_DDR_SPARSE:
         raise ValueError("sparse bounds require the v28 image")
-    if bounds == "auto":
-        bounds = w7.ddr_bounds(lane.initial, variant)
+    if bounds == "auto" and variant == images.W7_DDR_SPARSE:
+        profile = w7.copy_profile(lane.initial, channels=lane.channels)
+        bounds = w7.ddr_bounds(lane.initial, variant, profile=profile)
     enabled = bounds == "sparse"
     return lane if enabled == lane.sparse_bounds else replace(lane, sparse_bounds=enabled)
 
@@ -97,19 +98,20 @@ class Program:
                 pairs.append((j, words[start+9*j]))
         if not pairs:
             return self
-        high = [self.lane.upper(v) for v in self.lane.initial]
-        total = self.upper_total
         payload = bytearray(self.payload)
         for j, rate in pairs:
-            total += channels[j].propensity(high) - self.lane.channels[j].propensity(high)
             struct.pack_into("<I", payload, 4*(start+9*j), rate)
-        if total > MAX_RATE:
-            raise OverflowError("W7 initial upper rate sum overflows")
         program = replace(self, lane=replace(self.lane, channels=channels), words=words,
                           ticket=zlib.crc32(payload), cache_key=None, cache_status="rates", rate_request=())
         program.positions = self.positions
         program.payload = bytes(payload)
-        program.upper_total = total
+        # Enabling or disabling channels can change the automatic bounds.
+        if program.policy == self.policy:
+            high = [self.lane.upper(v) for v in self.lane.initial]
+            program.upper_total = self.upper_total + sum(
+                channels[j].propensity(high) - self.lane.channels[j].propensity(high) for j, _ in pairs)
+        if program.upper_total > MAX_RATE:
+            raise OverflowError("W7 initial upper rate sum overflows")
         if self.cache_key:
             program.cache_key = "rates-" + hashlib.sha256(payload).hexdigest()
         if self.variant in images.BURST_IMAGES and 12+2*len(pairs) <= net.PROG_MAX_W:

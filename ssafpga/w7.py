@@ -1,6 +1,7 @@
 """W7 job protocol over the ZC706 10G mailbox. No per-job board resets."""
 from __future__ import annotations
 
+from statistics import median
 import time
 
 from . import config, images, net
@@ -25,22 +26,52 @@ def pl_hz(variant):
     return 1e9/6 if variant == images.W7_DDR_SPARSE else PL_HZ
 
 
-def low_copy(initial):
-    """Use initial mean copies per species as a static, model-independent hint."""
-    return sum(initial) <= 8*len(initial)
+def copy_profile(initial, *, reactions=(), channels=()):
+    """Estimate typical copies per mutable reactant, including empty pools.
+
+    Network and packed-channel inputs describe the same two sets. Ignore
+    disabled reactions, count each pool once, and exclude fixed catalysts
+    and product-only sinks. No pilot draws or model-specific parameters.
+    """
+    used, changed = set(), set()
+    for r in reactions:
+        if r.c:
+            used.update(r.reactants)
+            for i, count in r.reactants.items():
+                if r.products.get(i) != count:
+                    changed.add(i)
+            changed.update(r.products.keys() - r.reactants.keys())
+    for ch in channels:
+        if ch.mantissa:
+            for i, _ in ch.factors:
+                used.add(i)
+            for i, _ in ch.changes:
+                changed.add(i)
+    active = used & changed
+    occupied = [initial[i] for i in active if initial[i] > 0]
+    typical = median(occupied) if occupied else 0
+    mean = sum(initial) / max(1, len(initial))
+    score = typical * len(occupied) / len(active) if active else mean
+    return dict(mean=mean, dynamic_reactants=len(active), occupied=len(occupied),
+                median_positive=typical, score=score, sparse=bool(score <= 8))
 
 
-def ddr_candidates(initial, choices=DDR_IMAGES):
+def low_copy(initial, *, profile=None):
+    """Counts alone retain the original arithmetic-mean fallback."""
+    return profile["sparse"] if profile is not None else sum(initial) <= 8*len(initial)
+
+
+def ddr_candidates(initial, choices=DDR_IMAGES, *, profile=None):
     """Rank the two measured releases first, then retain the older fallback order."""
     preferred = images.EXTENDED_IMAGES
-    if low_copy(initial):
+    if low_copy(initial, profile=profile):
         preferred = preferred[::-1]
     return tuple(v for v in preferred if v in choices) + tuple(v for v in choices if v not in preferred)
 
 
-def ddr_bounds(initial, variant):
+def ddr_bounds(initial, variant, *, profile=None):
     """The automatic envelope used at compilation and reported during planning."""
-    return "sparse" if variant == images.W7_DDR_SPARSE and low_copy(initial) else "legacy"
+    return "sparse" if variant == images.W7_DDR_SPARSE and low_copy(initial, profile=profile) else "legacy"
 
 
 def species_limit(variant):

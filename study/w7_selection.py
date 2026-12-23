@@ -30,22 +30,24 @@ def live():
         link.close()
 
 
-def check(name, horizon, stopping, expected, bounds, execute):
+def check(name, horizon, stopping, expected, bounds, execute, *, model=None):
     path = source(name)
-    model = Model.load(path)
+    model_input = path if model is None else model
+    model = model or Model.load(path)
     # All three inputs conserve their number of constituent molecules.
     limit = sum((s.count(".") + 1)*x for s, x in zip(model.network.species, model.network.x0))
     rule = StopRule(1., batch=16, bounds=(0., float(limit))) if stopping else None
     prefs = Preferences(n=16, devices=("board",), accuracy=0., board_image="auto",
                         metering="off", order=2, stopping=rule)
     before = live()
-    with Session(path, horizon, prefs) as session:
+    with Session(model_input, horizon, prefs) as session:
         planned = session.run(8011, plan_only=True)
         choice = planned.profile["board_images"][0]
         if (live() != before or choice["image"] != expected or choice["bounds"] != bounds):
             raise RuntimeError((name, before, choice))
         row = dict(model=name, T=horizon, stopping=stopping, initial=before, planned=expected,
                    bounds=bounds, copies=sum(model.network.x0), species=len(model.network.x0))
+        row["copy_profile"] = choice["copy_profile"]
         print("plan", row, flush=True)
         if not execute:
             return row

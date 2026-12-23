@@ -1,0 +1,627 @@
+{
+  "path": "10G",
+  "trajectories": 16,
+  "warmup_seed": 8000,
+  "records": [
+    {
+      "auto": {
+        "model": "BCR",
+        "T": 0.1,
+        "stopping": false,
+        "initial": "img_w7_ddr_ext_net",
+        "planned": "img_w7_ddr_ext_net",
+        "bounds": "legacy",
+        "copies": 1800000,
+        "species": 1122,
+        "copy_profile": {
+          "mean": 1604.2780748663101,
+          "dynamic_reactants": 1122,
+          "occupied": 6,
+          "median_positive": 300000.0,
+          "score": 1604.2780748663101,
+          "sparse": false
+        },
+        "image_id": "55C70101",
+        "switched": false,
+        "events": 4426828,
+        "seed": 8011,
+        "first": 0,
+        "checked_moments": 2244,
+        "ligand_scale": 1,
+        "reactions": 24388
+      },
+      "v27": {
+        "image_id": "55C70101",
+        "bounds": "legacy",
+        "pins": [
+          0,
+          8,
+          3,
+          6,
+          9
+        ],
+        "trials": [
+          {
+            "events": 4426828,
+            "candidates": 5464530,
+            "updates": 39048,
+            "barriers": 309,
+            "scans": 326,
+            "run_s": 0.0865490225,
+            "checked": 17952,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8011,
+            "elapsed_s": 0.10046899999724701,
+            "retries": 0
+          },
+          {
+            "events": 4423828,
+            "candidates": 5461677,
+            "updates": 39651,
+            "barriers": 317,
+            "scans": 328,
+            "run_s": 0.0864762625,
+            "checked": 17952,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8101,
+            "elapsed_s": 0.09547530001145788,
+            "retries": 0
+          },
+          {
+            "events": 4424549,
+            "candidates": 5465737,
+            "updates": 39296,
+            "barriers": 319,
+            "scans": 332,
+            "run_s": 0.086534045,
+            "checked": 17952,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8123,
+            "elapsed_s": 0.09427279999363236,
+            "retries": 0
+          }
+        ],
+        "model": "BCR",
+        "T": 0.1,
+        "ligand_scale": 1,
+        "copies": 1800000,
+        "species": 1122,
+        "reactions": 24388
+      },
+      "v28": {
+        "image_id": "55C80101",
+        "bounds": "sparse",
+        "pins": [
+          0,
+          8,
+          3,
+          6,
+          9
+        ],
+        "trials": [
+          {
+            "events": 4426496,
+            "candidates": 5455863,
+            "updates": 47379,
+            "barriers": 355,
+            "scans": 376,
+            "run_s": 0.1039029825,
+            "checked": 17952,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8011,
+            "elapsed_s": 0.11775689999922179,
+            "retries": 0
+          },
+          {
+            "events": 4424235,
+            "candidates": 5450417,
+            "updates": 47515,
+            "barriers": 356,
+            "scans": 380,
+            "run_s": 0.103768315,
+            "checked": 17952,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8101,
+            "elapsed_s": 0.11143119999906048,
+            "retries": 0
+          },
+          {
+            "events": 4424024,
+            "candidates": 5451106,
+            "updates": 46985,
+            "barriers": 364,
+            "scans": 400,
+            "run_s": 0.1037746225,
+            "checked": 17952,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8123,
+            "elapsed_s": 0.11608239999623038,
+            "retries": 0
+          }
+        ],
+        "model": "BCR",
+        "T": 0.1,
+        "ligand_scale": 1,
+        "copies": 1800000,
+        "species": 1122,
+        "reactions": 24388
+      },
+      "median_elapsed_s": {
+        "img_w7_ddr_ext_net": 0.09547530001145788,
+        "img_w7_ddr_sparse_net": 0.11608239999623038
+      },
+      "winner": "img_w7_ddr_ext_net",
+      "selected_winner": true,
+      "speedup": 1.2158369754512368
+    },
+    {
+      "auto": {
+        "model": "egfr_net",
+        "T": 1.0,
+        "stopping": true,
+        "initial": "img_w7_ddr_ext_net",
+        "planned": "img_w7_ddr_ext_net",
+        "bounds": "legacy",
+        "copies": 1812000,
+        "species": 356,
+        "copy_profile": {
+          "mean": 5089.887640449439,
+          "dynamic_reactants": 356,
+          "occupied": 6,
+          "median_positive": 140000.0,
+          "score": 2359.550561797753,
+          "sparse": false
+        },
+        "image_id": "55C70101",
+        "switched": false,
+        "events": 3308853,
+        "seed": 8011,
+        "first": 0,
+        "checked_moments": 712,
+        "ligand_scale": 1,
+        "reactions": 3749
+      },
+      "v27": {
+        "image_id": "55C70101",
+        "bounds": "legacy",
+        "pins": [
+          0
+        ],
+        "trials": [
+          {
+            "events": 3308853,
+            "candidates": 4266526,
+            "updates": 15782,
+            "barriers": 1139,
+            "scans": 1148,
+            "run_s": 0.068612935,
+            "checked": 5696,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8011,
+            "elapsed_s": 0.07840150000993162,
+            "retries": 0
+          },
+          {
+            "events": 3307491,
+            "candidates": 4265869,
+            "updates": 15522,
+            "barriers": 1130,
+            "scans": 1136,
+            "run_s": 0.0685671775,
+            "checked": 5696,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8101,
+            "elapsed_s": 0.07265370001550764,
+            "retries": 0
+          },
+          {
+            "events": 3307315,
+            "candidates": 4262150,
+            "updates": 15528,
+            "barriers": 1133,
+            "scans": 1137,
+            "run_s": 0.0685004925,
+            "checked": 5696,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8123,
+            "elapsed_s": 0.07520709998789243,
+            "retries": 0
+          }
+        ],
+        "model": "egfr_net",
+        "T": 1.0,
+        "ligand_scale": 1,
+        "copies": 1812000,
+        "species": 356,
+        "reactions": 3749
+      },
+      "v28": {
+        "image_id": "55C80101",
+        "bounds": "sparse",
+        "pins": [
+          0
+        ],
+        "trials": [
+          {
+            "events": 3307926,
+            "candidates": 4260867,
+            "updates": 27196,
+            "barriers": 2819,
+            "scans": 3043,
+            "run_s": 0.0851229925,
+            "checked": 5696,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8011,
+            "elapsed_s": 0.09291549999034032,
+            "retries": 0
+          },
+          {
+            "events": 3306971,
+            "candidates": 4264233,
+            "updates": 27789,
+            "barriers": 2860,
+            "scans": 3139,
+            "run_s": 0.0852671725,
+            "checked": 5696,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8101,
+            "elapsed_s": 0.08923069998854771,
+            "retries": 0
+          },
+          {
+            "events": 3307254,
+            "candidates": 4258503,
+            "updates": 27565,
+            "barriers": 2863,
+            "scans": 3160,
+            "run_s": 0.0851377025,
+            "checked": 5696,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8123,
+            "elapsed_s": 0.09149910000269301,
+            "retries": 0
+          }
+        ],
+        "model": "egfr_net",
+        "T": 1.0,
+        "ligand_scale": 1,
+        "copies": 1812000,
+        "species": 356,
+        "reactions": 3749
+      },
+      "median_elapsed_s": {
+        "img_w7_ddr_ext_net": 0.07520709998789243,
+        "img_w7_ddr_sparse_net": 0.09149910000269301
+      },
+      "winner": "img_w7_ddr_ext_net",
+      "selected_winner": true,
+      "speedup": 1.2166284834466883
+    },
+    {
+      "auto": {
+        "model": "fceri_gamma2",
+        "T": 10.0,
+        "stopping": true,
+        "initial": "img_w7_ddr_ext_net",
+        "planned": "img_w7_ddr_sparse_net",
+        "bounds": "sparse",
+        "copies": 6828,
+        "species": 3744,
+        "copy_profile": {
+          "mean": 1.8237179487179487,
+          "dynamic_reactants": 3744,
+          "occupied": 4,
+          "median_positive": 400.0,
+          "score": 0.42735042735042733,
+          "sparse": true
+        },
+        "image_id": "55C80101",
+        "switched": true,
+        "events": 155904,
+        "seed": 8011,
+        "first": 0,
+        "checked_moments": 7488,
+        "ligand_scale": 1,
+        "reactions": 58276
+      },
+      "v27": {
+        "image_id": "55C70101",
+        "bounds": "legacy",
+        "pins": [
+          0,
+          1,
+          3,
+          9,
+          2
+        ],
+        "trials": [
+          {
+            "events": 170651,
+            "candidates": 38465219,
+            "updates": 304134,
+            "barriers": 1035,
+            "scans": 1055,
+            "run_s": 3.4368476675,
+            "checked": 59904,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8011,
+            "elapsed_s": 3.4696678000036627,
+            "retries": 0
+          },
+          {
+            "events": 165383,
+            "candidates": 35538802,
+            "updates": 334176,
+            "barriers": 978,
+            "scans": 992,
+            "run_s": 3.129622505,
+            "checked": 59904,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8101,
+            "elapsed_s": 3.1498164999939036,
+            "retries": 0
+          },
+          {
+            "events": 165514,
+            "candidates": 35931886,
+            "updates": 630586,
+            "barriers": 1046,
+            "scans": 1067,
+            "run_s": 3.21677257,
+            "checked": 59904,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8123,
+            "elapsed_s": 3.236857899988536,
+            "retries": 0
+          }
+        ],
+        "model": "fceri_gamma2",
+        "T": 10.0,
+        "ligand_scale": 1,
+        "copies": 6828,
+        "species": 3744,
+        "reactions": 58276
+      },
+      "v28": {
+        "image_id": "55C80101",
+        "bounds": "sparse",
+        "pins": [
+          0,
+          1,
+          3,
+          9,
+          2
+        ],
+        "trials": [
+          {
+            "events": 155904,
+            "candidates": 983173,
+            "updates": 1932243,
+            "barriers": 34907,
+            "scans": 106914,
+            "run_s": 0.1996974825,
+            "checked": 59904,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8011,
+            "elapsed_s": 0.23435980000067502,
+            "retries": 0
+          },
+          {
+            "events": 167017,
+            "candidates": 1088917,
+            "updates": 1972552,
+            "barriers": 39521,
+            "scans": 122343,
+            "run_s": 0.22365489,
+            "checked": 59904,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8101,
+            "elapsed_s": 0.26340719999279827,
+            "retries": 0
+          },
+          {
+            "events": 163977,
+            "candidates": 1078278,
+            "updates": 1845171,
+            "barriers": 38567,
+            "scans": 117524,
+            "run_s": 0.2160395725,
+            "checked": 59904,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8123,
+            "elapsed_s": 0.24076149999746121,
+            "retries": 0
+          }
+        ],
+        "model": "fceri_gamma2",
+        "T": 10.0,
+        "ligand_scale": 1,
+        "copies": 6828,
+        "species": 3744,
+        "reactions": 58276
+      },
+      "median_elapsed_s": {
+        "img_w7_ddr_ext_net": 3.236857899988536,
+        "img_w7_ddr_sparse_net": 0.24076149999746121
+      },
+      "winner": "img_w7_ddr_sparse_net",
+      "selected_winner": true,
+      "speedup": 13.444250430499345
+    },
+    {
+      "auto": {
+        "model": "fceri_gamma2",
+        "T": 10.0,
+        "stopping": false,
+        "initial": "img_w7_ddr_sparse_net",
+        "planned": "img_w7_ddr_sparse_net",
+        "bounds": "sparse",
+        "copies": 60828,
+        "species": 3744,
+        "copy_profile": {
+          "mean": 16.246794871794872,
+          "dynamic_reactants": 3744,
+          "occupied": 4,
+          "median_positive": 400.0,
+          "score": 0.42735042735042733,
+          "sparse": true
+        },
+        "image_id": "55C80101",
+        "switched": false,
+        "events": 316520,
+        "seed": 8011,
+        "first": 0,
+        "checked_moments": 7488,
+        "ligand_scale": 10,
+        "reactions": 58276
+      },
+      "v27": {
+        "image_id": "55C70101",
+        "bounds": "legacy",
+        "pins": [
+          0,
+          1,
+          2,
+          3,
+          10
+        ],
+        "trials": [
+          {
+            "events": 325465,
+            "candidates": 71609560,
+            "updates": 245252,
+            "barriers": 1410,
+            "scans": 1427,
+            "run_s": 7.1173082575,
+            "checked": 59904,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8011,
+            "elapsed_s": 7.1520825999905355,
+            "retries": 0
+          },
+          {
+            "events": 325460,
+            "candidates": 68413508,
+            "updates": 368780,
+            "barriers": 1367,
+            "scans": 1383,
+            "run_s": 6.7385097375,
+            "checked": 59904,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8101,
+            "elapsed_s": 6.76333539999905,
+            "retries": 0
+          },
+          {
+            "events": 322872,
+            "candidates": 70358837,
+            "updates": 375437,
+            "barriers": 1375,
+            "scans": 1390,
+            "run_s": 6.98965564,
+            "checked": 59904,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8123,
+            "elapsed_s": 7.010655099991709,
+            "retries": 0
+          }
+        ],
+        "model": "fceri_gamma2",
+        "T": 10.0,
+        "ligand_scale": 10,
+        "copies": 60828,
+        "species": 3744,
+        "reactions": 58276
+      },
+      "v28": {
+        "image_id": "55C80101",
+        "bounds": "sparse",
+        "pins": [
+          0,
+          1,
+          2,
+          3,
+          10
+        ],
+        "trials": [
+          {
+            "events": 316520,
+            "candidates": 2217289,
+            "updates": 3290016,
+            "barriers": 86042,
+            "scans": 272518,
+            "run_s": 0.5028486975,
+            "checked": 59904,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8011,
+            "elapsed_s": 0.5386226999980863,
+            "retries": 0
+          },
+          {
+            "events": 331151,
+            "candidates": 2330973,
+            "updates": 3454510,
+            "barriers": 91150,
+            "scans": 290967,
+            "run_s": 0.53560959,
+            "checked": 59904,
+            "warm_tables": false,
+            "recalibrated": true,
+            "seed": 8101,
+            "elapsed_s": 1.9485241000074893,
+            "retries": 0
+          },
+          {
+            "events": 319174,
+            "candidates": 2240339,
+            "updates": 3307818,
+            "barriers": 86985,
+            "scans": 275485,
+            "run_s": 0.506640675,
+            "checked": 59904,
+            "warm_tables": true,
+            "recalibrated": false,
+            "seed": 8123,
+            "elapsed_s": 0.5432327000016812,
+            "retries": 0
+          }
+        ],
+        "model": "fceri_gamma2",
+        "T": 10.0,
+        "ligand_scale": 10,
+        "copies": 60828,
+        "species": 3744,
+        "reactions": 58276
+      },
+      "median_elapsed_s": {
+        "img_w7_ddr_ext_net": 7.010655099991709,
+        "img_w7_ddr_sparse_net": 0.5432327000016812
+      },
+      "winner": "img_w7_ddr_sparse_net",
+      "selected_winner": true,
+      "speedup": 12.905436473117344
+    }
+  ]
+}

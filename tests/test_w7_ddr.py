@@ -657,6 +657,48 @@ def test_fixed_ddr_and_offline_plans_select_the_same_image(tmp_path, monkeypatch
         assert board.program.policy == plan["bounds"] == policy
 
 
+def test_mixed_reactants_ignore_spectators_and_disabled_channels(tmp_path, monkeypatch):
+    from ssafpga import partition
+    monkeypatch.setenv("SSA_MODEL_CACHE", str(tmp_path))
+    # One very abundant reactant, two rare ones, a constant catalyst,
+    # a product-only sink and a disabled decay. Repeated factors count once.
+    x = [5000, 2, 3, 40000, 10000, 50000]
+    reactions = [Reaction(a, b, c, c, str(c)) for a, b, c in [
+        ({0: 1}, {1: 1}, 1.), ({1: 2}, {2: 1}, 1.),
+        ({2: 1, 3: 1}, {3: 1, 4: 1}, .001), ({5: 1}, {}, 0.)]]
+    model = SimpleNamespace(network=Network("mixed", list("abcdef"), x, reactions, {}))
+    profile = w7.copy_profile(x, reactions=reactions)
+    assert not w7.low_copy(x)
+    assert profile["dynamic_reactants"] == profile["occupied"] == 3
+    assert profile["score"] == 3 and profile["sparse"]
+    plan = partition(model, 1., capacity=2)
+    assert plan["copy_profile"] == profile and plan["image"] == images.W7_DDR_SPARSE
+    p = ddr.compile_model(model, 1., 2, variant=plan["image"])
+    assert p.cache_status == "hit" and p.policy == "sparse"
+    assert w7.copy_profile(x, channels=reversed(p.lane.channels)) == profile
+    # Bringing a fourth, abundant pool into play changes both the policy
+    # and the initial upper rates of channels untouched by the edit.
+    dense = p.reprice({3: replace(reactions[3], c=1.)})
+    assert dense.policy == "legacy"
+    assert dense.upper_total == replace(dense).upper_total
+    restored = dense.reprice({3: reactions[3]})
+    assert restored.policy == "sparse" and restored.upper_total == p.upper_total
+    assert replace(p, bounds="legacy").reprice({3: replace(reactions[3], c=1.)}).policy == "legacy"
+
+
+def test_empty_reactants_and_inert_padding():
+    r = Reaction({0: 1}, {1: 1}, 1., 1., "1")
+    x = [17] + [0]*100
+    # The unused zeros cannot turn an active dense pool into a sparse job.
+    assert w7.low_copy(x) and not w7.copy_profile(x, reactions=[r])["sparse"]
+    pair = [r, replace(r, reactants={1: 1}, products={0: 1})]
+    assert w7.copy_profile(x, reactions=pair)["score"] == 8.5
+    x[0] = 16
+    assert w7.copy_profile(x, reactions=pair)["sparse"]
+    x[0] = 0
+    assert w7.copy_profile(x, reactions=pair)["score"] == 0
+
+
 def test_sparse_policy_switch(sparse_capture):
     from ssafpga import ddr_cache
     p = sparse_program()

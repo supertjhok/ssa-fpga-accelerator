@@ -32,8 +32,9 @@ times depend on tool startup.
   runs 64 fresh paths. The ARM returns one page per group.
 - `ddr` selects W7 DDR versions 13–28, with capacity determined by
   the release. One group accepts 1–16 fresh streams including partial
-  tails. This family covers unaligned schedules. With at most eight
-  initial copies per species on average, prefer [v28](w7_ddr_sparse.md).
+  tails. This family covers unaligned schedules. Prefer
+  [v28](w7_ddr_sparse.md#selection-and-compatibility) when the median
+  positive count times the occupied fraction of mutable reactants is ≤ 8.
   Otherwise prefer [v27](w7_ddr_ext.md). Use the other compatible version
   if the preferred bundle is unavailable, then consider older releases.
   Only v28 supports sparse bounds. A switch can dominate a short run.

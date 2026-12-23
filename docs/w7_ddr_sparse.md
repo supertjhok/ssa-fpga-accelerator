@@ -52,11 +52,26 @@ reactants may each be present in only one slot and never coexist.
 Use `ddr.compile_model(model, T, variant=images.W7_DDR_SPARSE, bounds="auto")`
 or `python stage3/run_w7_ddr.py --sparse --bounds auto`. The explicit
 alternatives are `legacy` and `sparse`. Older images reject an explicit
-sparse request. The v28 default selects sparse when initial total copies
-divided by species count is at most eight. This inexpensive heuristic
-can miss a rare subnetwork in a model with abundant background species
-or overpredict sparsity when populations rapidly increase. The threshold
-and padding cutoff are engineering choices tested on one sparse network.
+sparse request.
+
+The automatic classifier counts each species once if it occurs as a
+reactant and some reaction changes its population. Both tests ignore
+zero-rate reactions. This excludes fixed catalysts, product-only sinks
+and unused species. Among these mutable reactants, multiply the **median
+positive initial count** by the **fraction initially occupied**. The
+median limits the effect of one abundant pool. The occupancy factor
+counts initially empty complexes without letting a majority of zeros
+force the score to zero. Prefer v28 sparse for scores ≤ 8 and v27 legacy
+otherwise. All-empty reactants score zero. When there are no mutable
+reactants, use the original mean over all species.
+
+Inspect `copy_profile` in the DDR entry of `result.profile["board_images"]`
+or in `partition(model, T)`. The classifier runs before simulation and
+uses no random samples. Rate edits that enable or disable reactions can
+change the score. The packed model and the planner apply the same rule.
+The threshold remains empirical. The score does not weight reaction
+traffic, predict rapid population changes, or account for the horizon.
+It can miss a particularly fast minority of channels.
 
 The fixed-ensemble supervisor and the exact-batch scheduler prefer v28
 for low-copy DDR jobs and v27 for dense DDR jobs. Both check capacity
@@ -93,6 +108,52 @@ Use `python study/w7_selection.py` to check plans against the live
 board. Add `--run --output stage3/build/selection.json` to exercise
 switching and compare with C. With a v27 or v28 starting image, the
 check switches twice and ends with the starting image.
+
+### Mixed populations on the ZC706 over 10G
+
+The [paired check](../study/w7_classifier.py) used three complete,
+hash-verified [Catalyst inputs](w7_ddr_ext.md) with their published
+initial counts. A separate sensitivity case increased only the initial
+free ligand in FcεRI from 6,000 to 60,000. All 58,276 reactions, rates
+and other initial populations stayed fixed. The four occupied pools
+have a median of 400 copies in both cases. The score is 400 × 4 / 3,744.
+Only the modified input changes the decision relative to the old mean.
+
+| Input | Mean copies | Score | Auto | v27 legacy | v28 sparse | Faster by |
+|---|---:|---:|---|---:|---:|---:|
+| BCR, T=0.1 | 1,604.28 | 1,604.28 | v27 | 95.5 ms | 116.1 ms | 1.22× |
+| EGFR, T=1 | 5,089.89 | 2,359.55 | v27 | 75.2 ms | 91.5 ms | 1.22× |
+| FcεRI, T=10 | 1.82 | 0.43 | v28 | 3,236.9 ms | 240.8 ms | 13.44× |
+| FcεRI, 10× ligand, T=10 (sensitivity) | 16.25 | 0.43 | v28 | 7,010.7 ms | 543.2 ms | 12.91× |
+
+Times are medians of three host-timed `ddr.run` calls per configuration
+after one warm-up. Each runs 16 trajectories and returns final counts.
+The releases used the same pinned blocks and seeds. Timings include 10G
+submission and readback, excluding compilation, image changes, model
+upload and C verification. A recalibration raised one v28 sensitivity
+call to 1.949 s. All trials are in the [raw results](../study/results/w7_classifier.json).
+The two releases were timed in separate blocks. With three seeds and
+one sparse topology, these results establish a case the old rule missed
+and leave generalization to other mixtures open.
+
+Separate automatic runs checked live image IDs, accepted totals and
+all species means and variances against C. BCR and the sensitivity case
+used fixed ensembles. EGFR and published FcεRI used the stopping scheduler.
+The supervisor reused v27 for the first two dense models, switched to
+v28 for published FcεRI and reused it for the sensitivity case. All 24
+timed runs matched their own policy's C counters, block selections and
+final populations. Different policies may consume different random draws.
+
+To repeat, start with the verified v27 server idle and the normal 10G
+environment. The automatic step changes the live image and ends on v28.
+The report step runs offline.
+
+```powershell
+python study/w7_classifier.py 27 stage3/build/classifier27.json
+python study/w7_classifier.py auto stage3/build/classifierauto.json
+python study/w7_classifier.py 28 stage3/build/classifier28.json
+python study/w7_classifier.py report study/results/w7_classifier.json
+```
 
 ## Validation on the complete published FcεRI network
 

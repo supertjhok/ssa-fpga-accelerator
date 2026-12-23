@@ -66,8 +66,23 @@ def test_ddr_selection_on_published_networks(name, expected, envelope, saved):
         assert rows[0]["image"] == images.W7_AUTO
 
 
+def test_ligand_sensitivity_uses_sparse_even_on_loaded_v27(saved):
+    model = Model.load(Path(__file__).parents[1]/"third_party/catalyst_models/fceri_gamma2.net")
+    assert model.network.species[0].startswith("Lig(")
+    model.network.x0[0] *= 10
+    p = E.Problem(model, 10.)
+    assert not w7.low_copy(model.network.x0)
+    rows, _ = R.options(p, [16], images.W7_DDR_EXT, "auto", 1, 1000)
+    assert rows[0]["image"] == images.W7_DDR_SPARSE
+    assert rows[0]["bounds"] == "sparse"
+    assert rows[0]["copy_profile"]["score"] == pytest.approx(400*4/3744)
+    pinned, _ = R.options(p, [16], images.W7_DDR_EXT, "loaded", 1, 1000)
+    assert pinned[0]["image"] == images.W7_DDR_EXT and pinned[0]["bounds"] == "legacy"
+
+
 def test_ddr_preference_respects_verification_and_capacity(monkeypatch):
-    p = SimpleNamespace(M=5000, N=3000, lane_size=None, network=SimpleNamespace(x0=[1]*3000))
+    p = SimpleNamespace(M=5000, N=3000, lane_size=None, network=SimpleNamespace(x0=[1]*3000),
+                        ddr_profile=w7.copy_profile([1]*3000))
 
     def installed(path):
         if path.name == images.W7_DDR_SPARSE:

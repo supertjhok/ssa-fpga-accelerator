@@ -40,12 +40,13 @@ def __getattr__(name):
 def partition(model: Model, T: float, capacity: int = 4096, *, slots: int = 16, cache: bool = True) -> dict:
     """Plan adaptive DDR residency offline. Order lists original zero-based reaction indices."""
     from . import ddr, w7
-    variant = w7.ddr_candidates(model.network.x0)[0]
+    profile = w7.copy_profile(model.network.x0, reactions=model.network.reactions)
+    variant = w7.ddr_candidates(model.network.x0, profile=profile)[0]
     program = ddr.compile_model(model, T, capacity, variant=variant, cache=cache)
     decision = program.residency(slots)
     return dict(program.plan, T=T, pins=decision["pins"], sizes=program.sizes, order=program.order,
                 decision=decision, slots=slots, cache=program.cache_status,
-                ticket=program.ticket, image=variant, bounds=program.policy)
+                ticket=program.ticket, image=variant, bounds=program.policy, copy_profile=profile)
 
 
 def image_inventory() -> list[dict]:

@@ -186,6 +186,11 @@ class Problem:
         return max((r.order() for r in self.network.reactions), default=0)
 
     @_execution_property
+    def ddr_profile(self):
+        from . import w7
+        return w7.copy_profile(self.network.x0, reactions=self.network.reactions)
+
+    @_execution_property
     def lane_size(self):
         from .model import Model
         return self.model.lane_size if isinstance(self.model, Model) else None
@@ -1350,7 +1355,8 @@ class BoardB(Engine):
             previous = self.variant
             self.width, self.private, self.variant = 1, False, None
             large = p.M > 4096 or p.N > 512
-            options = [(1, False, name) for name in w7.ddr_candidates(p.network.x0)] if large else (
+            options = [(1, False, name) for name in w7.ddr_candidates(
+                p.network.x0, profile=p.ddr_profile)] if large else (
                 (5, False, images.W7_AUTO), (5, False, None), (5, True, None), (4, False, None))
             for width, private, variant in options:
                 if large and (p.M > w7.ddr_limit(variant) or p.N > w7.species_limit(variant)):
