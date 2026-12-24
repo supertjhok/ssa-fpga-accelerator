@@ -7,7 +7,7 @@
 #include <io.h>
 #include <fcntl.h>
 #endif
-static uint32_t mock_regs[768], storage[65536], *out=storage, nout, out_cap=65536, records, nsp, nval;
+static uint32_t mock_regs[768], output_storage[65536], *out=output_storage, nout, out_cap=65536, records, nsp, nval;
 static uint64_t events, drain_ticks;
 #define REG mock_regs
 #ifdef SSA_W7_DDR_HP
@@ -96,6 +96,10 @@ int main(void) {
 #ifdef W7_CAPTURE
 #ifdef SSA_W7_VOLUME
 #ifdef SSA_W7_ENVELOPE
+#ifdef SSA_W7_RESIDENT
+        if (buf[0]==ACTIVATE) fwrite(&records,4,1,stdout);
+        if (buf[0]==RATES) fwrite(model,4,received,stdout);
+#endif
 #ifdef SSA_W7_COMPILED
         if (buf[0]==0x5747443bu) fwrite(&records,4,1,stdout);
 #endif

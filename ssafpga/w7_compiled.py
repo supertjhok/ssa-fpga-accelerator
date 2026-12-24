@@ -22,7 +22,7 @@ def _compiler():
 
 def location(cache,variant,nw,horizon,capacity,bounds,laws):
     if cache is None:
-        cache = variant==images.W7_DDR_COMPILED
+        cache = variant in images.COMPILED_IMAGES
     if cache is False or os.getenv("SSA_MODEL_CACHE")=="off":
         return None
     folder = ddr_cache.directory() if cache is True else Path(cache)

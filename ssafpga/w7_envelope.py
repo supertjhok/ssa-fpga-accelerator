@@ -1,5 +1,7 @@
 """v34. Tighten time-dependent W7 bounds between power-of-two intervals."""
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from operator import index
 from pathlib import Path
 
 from . import ddr, images, net, w7_compiled, w7_intervals as intervals
@@ -51,7 +53,7 @@ def _limits(base, steps):
 def tighten(base, steps):
     """Compile local maxima and local inverse-rate tables, sharing one upload."""
     if base.program.variant not in images.ENVELOPE_IMAGES or type(steps) is not int or not _limits(base,steps):
-        raise ValueError("expected a v34-v36 plan and 1, 2, 4, 8, 16 or 32 representable intervals")
+        raise ValueError("expected a v34-v37 plan and 1, 2, 4, 8, 16 or 32 representable intervals")
     if steps == 1:
         return base
     shift = base.shift-(steps.bit_length()-1)
@@ -110,6 +112,7 @@ class Adaptive:
     selector: str = "auto"
     history: str | Path | bool | None = None
     _cache: Path | None = None
+    horizon: float | None = None
     _plans: dict = field(default_factory=dict,init=False)
     _states: dict = field(default_factory=dict,init=False)
 
@@ -127,6 +130,44 @@ class Adaptive:
     @property
     def program(self):
         return self.base.program
+
+    def with_rates(self, changes):
+        """Replace stochastic count rates by original zero-based reaction index.
+
+        Reuse the permutation, volume laws, numeric format and bounds policy.
+        The returned plan starts from the original initial populations. A new
+        compiled model is required for topology or volume-law changes.
+        """
+        from bngnet import Reaction
+        if self.horizon is None:
+            raise ValueError("expected a compiled envelope plan")
+        p = self.program
+        scale = self.horizon*(1 << p.lane.ft)/p.lane.end
+        edits, coefficients = {}, {}
+        for key,value in changes.items():
+            original = index(key)
+            if not 0<=original<len(p.order):
+                raise ValueError("unknown reaction index")
+            j = p.positions[original]
+            ch = p.lane.channels[j]
+            reactants = Counter(i for i,_ in ch.factors)
+            products = reactants.copy()
+            products.update(dict(ch.changes))
+            c = float(value)
+            edits[original] = Reaction(dict(reactants),dict(+products),c,c,str(c))
+            group = self.base.classes[j]
+            maximum = 1.
+            if group:
+                v,power = self.base.groups[group-1]
+                maximum = max(1.,v.fold**power)
+            coefficients[original] = c*scale*maximum
+        target = p.reprice(edits,coefficients=coefficients,profile=dict(sparse=p.lane.sparse_bounds))
+        if target is p:
+            return self
+        # A new payload gets fresh counter history and must pass local
+        # representability checks before using segmented descriptors.
+        return Adaptive(replace(self.base,program=target),self._fixed,self.selector,
+                        self.history,horizon=self.horizon)
 
     @property
     def schedule(self):
@@ -187,7 +228,7 @@ class Adaptive:
     def run_groups(self,link,seeds,slots=16,first=0,*,batch_size=256):
         """Return ordered (row, populations) pairs, one per independent seed.
 
-        The v35 server expands each group's first state on the ARM. v34
+        The v35 and later servers expand each group's first state on the ARM. v34
         and undecided interval probes use ordinary single-group launches.
         """
         from .w7_groups import run
@@ -204,15 +245,15 @@ class Adaptive:
 
 def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=None,
                   selector="auto",history=None,variant=images.W7_DDR_ENVELOPE,cache=None):
-    """Build an ensemble on a v34-v36 server. Use steps to fix the interval count.
+    """Build an ensemble on a v34-v37 server. Use steps to fix the interval count.
 
     Auto selection reuses local work counters. Set history=False to start
     fresh, or pass a directory for isolated feedback. selector="v34" replays
-    the original first-group rule without history. v36 enables the compiled
+    the original first-group rule without history. v36 and later enable the compiled
     model cache by default. Set cache=False or choose a cache directory.
     """
     if variant not in images.ENVELOPE_IMAGES:
-        raise ValueError("expected a v34-v36 envelope server")
+        raise ValueError("expected a v34-v37 envelope server")
     if history is True:
         history = None
     if selector not in ("auto","v34"):
@@ -226,7 +267,7 @@ def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=No
     if path is not None:
         cached = w7_compiled.load(path,variant)
         if cached is not None:
-            return Adaptive(cached,steps,selector,history,path)
+            return Adaptive(cached,steps,selector,history,path,horizon)
     groups, table, maxima = {}, [], {}
     for j in sorted(laws):
         law = laws[j]
@@ -261,4 +302,4 @@ def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=No
     base = _assemble(program,shift,classes,table,groups)
     if path is not None:
         w7_compiled.save(path,base)
-    return Adaptive(base,steps,selector,history,path)
+    return Adaptive(base,steps,selector,history,path,horizon)

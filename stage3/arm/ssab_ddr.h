@@ -48,7 +48,12 @@ enum { D_N=1<<ADDR_BITS, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
 
 typedef struct { u64 a,b; } Stream;
 typedef struct { u32 first, size, base, offset; } Block;
-static u32 model[MODEL_WORDS], received, token, identity[4];
+#ifdef SSA_W7_RESIDENT
+static u32 *model;
+#else
+static u32 model[MODEL_WORDS];
+#endif
+static u32 received, token, identity[4];
 static u32 n,m,blocks,mode,slots,scale;
 static inline u32 result_header(void) {
 #ifdef SSA_W7_OVERLAP
@@ -698,9 +703,18 @@ dense:
 #endif
 #endif
 #endif
+#ifdef SSA_W7_RESIDENT
+#include "ssab_resident.h"
+#endif
 // Only complete jobs cross the mailbox. The client resumes at the first
 // unreturned seed if there is insufficient room for another dense result.
 static void run_program(u32 *a,u32 words) {
+#ifdef SSA_W7_RESIDENT
+    if (words && (a[0]==ACTIVATE || a[0]==STAGE || a[0]==RATES)) {
+        resident_command(a,words);
+        return;
+    }
+#endif
 #ifdef SSA_W7_COMPILED
     // Read-only probe. Preserve the descriptor list, thinning header and
     // restore state. A real launch independently checks the same identity.

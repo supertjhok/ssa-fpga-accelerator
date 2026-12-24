@@ -13,6 +13,7 @@ from . import ddr_cache, images, net, w7
 from ssa_model.lane_b import LaneB
 from ssa_model.xoroshiro import stream_states
 
+ACTIVATE = 0x5747443c
 PROBE = 0x5747443b
 GROUPS = 0x5747443a
 ENVELOPE = 0x57474439
@@ -89,7 +90,7 @@ class Program:
     def payload(self):
         return struct.pack(f"<{len(self.words)}I", *self.words)
 
-    def reprice(self, reactions, *, profile=None):
+    def reprice(self, reactions, *, profile=None, coefficients=None):
         """Update indexed stochastic rates in the existing permutation and numeric format."""
         from ssa_model.lane_b import compile_channel, MAX_RATE
         words = self.words.copy()
@@ -99,7 +100,8 @@ class Program:
         for original, reaction in reactions.items():
             j = self.positions[original]
             old = channels[j]
-            new = compile_channel(reaction, self.lane.frac)
+            coefficient = None if coefficients is None else coefficients[original]
+            new = compile_channel(reaction, self.lane.frac, coefficient=coefficient)
             if (old.factors, old.changes) != (new.factors, new.changes):
                 raise ValueError("rate update changed topology")
             if new != old:
@@ -347,21 +349,24 @@ def temperature(link, *, recalibrate=False, variant=None):
     return dict(before=before, after=after, wall_s=reply.wall_s)
 
 
-def upload(link, program):
+def upload(link, program, *, force=False):
+    """Make a model active, or force full staging for a reference run."""
     require_idle(link, program.variant)
     start = time.perf_counter()
     chunks = retries = 0
-    if program.variant==images.W7_DDR_COMPILED and program.cache_status=="hit":
+    pool = program.variant==images.W7_DDR_RESIDENT
+    if not force and (pool or (program.variant==images.W7_DDR_COMPILED and program.cache_status=="hit")):
         # Never trust a host-side residency hint across jobs or resets.
         # A match skips staging only. Every launch still checks the full tag.
-        probe = [PROBE,program.ticket,len(program.words),*program.identity]
+        probe = [ACTIVATE if pool else PROBE,program.ticket,len(program.words),*program.identity]
         r = submit(link,probe)
-        if r.records not in (0,1) or r.out or r.flagged or r.events:
+        if r.records not in ((0,1,2) if pool else (0,1)) or r.out or r.flagged or r.events:
             raise net.NetError("invalid DDR probe reply")
         retries += r.udp["retries"]
         if r.records:
-            return dict(words=0,chunks=0,retries=retries,wall_s=time.perf_counter()-start)
-    if program.rate_request:
+            return dict(words=0,chunks=0,retries=retries,wall_s=time.perf_counter()-start,
+                        residency="active" if r.records==1 else "switched")
+    if not force and program.rate_request:
         try:
             r = submit(link, list(program.rate_request))
         except StaleModel:
@@ -371,14 +376,14 @@ def upload(link, program):
             if r.records != count or r.out:
                 raise net.NetError("DDR rate acknowledgment mismatch")
             return dict(words=len(program.rate_request), rates=count, chunks=1,
-                        retries=r.udp["retries"], wall_s=time.perf_counter()-start)
+                        retries=retries+r.udp["retries"], wall_s=time.perf_counter()-start, residency="patched")
     for part in program.chunks():
         r = submit(link, part)
         if r.records != part[2]+len(part)-3-len(program.identity) or r.out:
             raise net.NetError("DDR staging acknowledgment mismatch")
         retries += r.udp["retries"]
         chunks += 1
-    return dict(words=len(program.words), chunks=chunks, retries=retries, wall_s=time.perf_counter()-start)
+    return dict(words=len(program.words), chunks=chunks, retries=retries, wall_s=time.perf_counter()-start, residency="uploaded")
 
 
 def _expand(out, start, n, slots):

@@ -333,7 +333,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:24] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_VOLUME, images.W7_DDR_INCREMENTAL, images.W7_DDR_THIN, images.W7_DDR_ENVELOPE, images.W7_DDR_GROUPS, images.W7_DDR_COMPILED, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:25] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_VOLUME, images.W7_DDR_INCREMENTAL, images.W7_DDR_THIN, images.W7_DDR_ENVELOPE, images.W7_DDR_GROUPS, images.W7_DDR_COMPILED, images.W7_DDR_RESIDENT, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())
@@ -884,6 +884,46 @@ def test_sparse_policy_switch(sparse_capture):
     bad = cmds[0].copy()
     bad[5] |= 256
     assert b"error 44" in sparse_capture(*p.chunks(), bad).stderr
+
+
+def test_resident_firmware(tmp_path_factory):
+    from ssafpga import w7_envelope as E
+    from study.w7_volume_board import case
+    flags = ("PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 "
+             "WINDOW COMPACT GUARD EXT SPARSE OVERLAP PARALLEL VOLUME INCREMENTAL THIN ENVELOPE GROUPS COMPILED RESIDENT")
+    capture = build(tmp_path_factory,"-DW7_CAPTURE",*["-DSSA_W7_"+s for s in flags.split()])
+    plan = E.compile_model(*case("Lu",None)[:3],variant=images.W7_DDR_RESIDENT,steps=1,cache=False)
+    p = plan.program
+    variants = [plan.with_rates({0:11+i}).program for i in range(17)]
+    def activate(q):
+        return [ddr.ACTIVATE,q.ticket,len(q.words),*q.identity]
+    def checks(*commands):
+        r = capture(*commands)
+        r.check_returncode()
+        return [x for x, in struct.iter_unpack("<I",r.stdout)]
+    chunks = [next(q.chunks()) for q in variants]
+    a = next(p.chunks())
+    assert checks(activate(p),a,activate(p),chunks[0],activate(p),activate(p))==[0,1,2,1]
+    assert checks(*chunks[:16],activate(variants[0]),chunks[16],activate(variants[1]),
+                  activate(variants[0]),activate(variants[16]))==[2,0,2,2]
+    # A transfer interrupted after its first chunk cannot be activated.
+    piece = a[:20]
+    rest = [*a[:2],13,*a[3:7],*a[20:]]
+    assert checks(piece,activate(p),rest,activate(p))==[0,1]
+    assert capture(a,rest).returncode
+    q = variants[1]
+    patch = q.rate_request
+    assert checks(a,chunks[0],patch,activate(p),activate(q))==[*q.words,2,2]
+    assert b"error 43" in capture(chunks[1],patch).stderr
+    for idx in (1,2,3,4,5,6):
+        bad = list(patch)
+        bad[idx] ^= 1
+        assert b"error 43" in capture(a,bad).stderr
+    for bad in (patch[:-1],(*patch,*patch[-2:]),(*patch[:-2],len(p.order),0),
+                (*patch[:-1],0x40000000)):
+        assert capture(a,bad).returncode
+    warm = checks(a,plan.base.command(1),patch,activate(p),activate(q))
+    assert warm[-len(q.words)-2:]==[*q.words,2,2]
 
 
 def test_group_firmware(tmp_path_factory):

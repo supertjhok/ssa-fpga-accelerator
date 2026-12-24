@@ -244,6 +244,13 @@ The matching board switches are `--incremental` and `--thin`.
 The latter needs its own FPGA image. Run `python study/w7_boundary.py --run 33`
 with v33 active to compare thinning, static and 16-window operation.
 
+For the [v37 PS DDR model pool and rate updates](w7_resident.md), build
+with `./stage3/arm/build_ssab.ps1 -Resident` and load with
+`python stage3/run_w7_ddr.py --resident --load --check-capacity --slots 16 --repeats 1`.
+Select `variant=images.W7_DDR_RESIDENT` in `w7_envelope.compile_model`.
+Run `python study/w7_resident_board.py --check-pool` on a dedicated board
+to test eviction and version changes. This check replaces resident models.
+
 For [v36 persistent compiled models](w7_compiled.md), build with
 `./stage3/arm/build_ssab.ps1 -Compiled` and load with
 `python stage3/run_w7_ddr.py --compiled --load --check-capacity --slots 16 --repeats 1`.

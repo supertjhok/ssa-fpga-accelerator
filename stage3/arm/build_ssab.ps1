@@ -16,6 +16,7 @@ param(
     [switch]$Burst,
     [switch]$II2,
     [switch]$Window,
+    [switch]$Resident,
     [switch]$Compiled,
     [switch]$Groups,
     [switch]$Envelope,
@@ -31,6 +32,7 @@ param(
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
+if ($Resident) { $Compiled = [switch]$true }
 if ($Compiled) { $Groups = [switch]$true }
 if ($Groups) { $Envelope = [switch]$true }
 if ($Envelope) { $Thin = [switch]$true }
@@ -193,6 +195,11 @@ try {
                         $dest = "stage3/build/img_w7_ddr_compiled_net"
                         $version = 36
                         $defs += "-DSSA_W7_COMPILED"
+                        if ($Resident) {
+                            $dest = "stage3/build/img_w7_ddr_resident_net"
+                            $version = 37
+                            $defs += "-DSSA_W7_RESIDENT"
+                        }
                     }
                 }
             }

@@ -1,0 +1,285 @@
+{
+  "activations": [
+    {
+      "ticket": 4278536438,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.004451299988431856,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 1144042212,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.003365599986864254,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 3043435215,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0022465999936684966,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 2112787699,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0026929999876301736,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 2360935640,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0018743000109679997,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 571263027,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0018491999944671988,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 3072295686,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0024231999996118248,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 3545978904,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.001765700028045103,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 1179128621,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0023475000052712858,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 466808356,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0016497999895364046,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 2395055377,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0018592999840620905,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 3934617103,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0016403999761678278,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 2140550458,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0017186999903060496,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 1370522653,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0016159999941010028,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 3299069736,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0016860000032465905,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 2699498550,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.002051399991614744,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 4278536438,
+      "upload": {
+        "words": 0,
+        "chunks": 0,
+        "retries": 0,
+        "wall_s": 0.00023289999808184803,
+        "residency": "switched"
+      }
+    },
+    {
+      "ticket": 905207555,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0021283999958541244,
+        "residency": "uploaded"
+      }
+    },
+    {
+      "ticket": 4278536438,
+      "upload": {
+        "words": 0,
+        "chunks": 0,
+        "retries": 0,
+        "wall_s": 0.00022849999368190765,
+        "residency": "switched"
+      },
+      "verified_seed": 71,
+      "events": 1477,
+      "warm": false
+    },
+    {
+      "ticket": 1144042212,
+      "upload": {
+        "words": 3124,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0028594000032171607,
+        "residency": "uploaded"
+      },
+      "verified_seed": 72,
+      "events": 1558,
+      "warm": false
+    },
+    {
+      "ticket": 905207555,
+      "upload": {
+        "words": 0,
+        "chunks": 0,
+        "retries": 0,
+        "wall_s": 0.00041160002001561224,
+        "residency": "switched"
+      }
+    },
+    {
+      "ticket": 905207555,
+      "upload": {
+        "words": 0,
+        "chunks": 0,
+        "retries": 0,
+        "wall_s": 0.0003556000010576099,
+        "residency": "active"
+      }
+    },
+    {
+      "ticket": 2931797442,
+      "upload": {
+        "words": 14,
+        "rates": 1,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0006692000024486333,
+        "residency": "patched"
+      },
+      "verified_seed": 73,
+      "events": 1554,
+      "warm": false
+    },
+    {
+      "ticket": 3132127754,
+      "upload": {
+        "words": 16,
+        "rates": 2,
+        "chunks": 1,
+        "retries": 0,
+        "wall_s": 0.0004945999826304615,
+        "residency": "patched"
+      },
+      "verified_seed": 74,
+      "events": 1665,
+      "warm": true
+    },
+    {
+      "ticket": 2931797442,
+      "upload": {
+        "words": 0,
+        "chunks": 0,
+        "retries": 0,
+        "wall_s": 0.00023219999275170267,
+        "residency": "switched"
+      },
+      "verified_seed": 73,
+      "events": 1554,
+      "warm": false
+    },
+    {
+      "ticket": 4278536438,
+      "upload": {
+        "words": 0,
+        "chunks": 0,
+        "retries": 0,
+        "wall_s": 0.0003116000152658671,
+        "residency": "switched"
+      },
+      "verified_seed": 71,
+      "events": 1477,
+      "warm": false
+    }
+  ],
+  "mismatched_fields": 6
+}

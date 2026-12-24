@@ -93,7 +93,7 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_parallel.md) | 61,440 reactions, 4,096 species on v27–v36 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_parallel.md) | 61,440 reactions, 4,096 species on v27–v37 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
@@ -167,6 +167,11 @@ uses FPGA proposal and repair counters to choose page boundaries and
 resident blocks. Warm throughput improved 34% for Lyn 745 and 27% for
 Fyn at T=10. Across all 15 published cases, the measured six-call gain
 was only 0.8%. The default keeps the original layout policy.
+
+[W7 v37](docs/w7_resident.md) keeps up to 16 packed networks or parameter
+versions in PS DDR. Call `plan.with_rates({index: new_rate})` to create a
+trial with the same topology, volume laws and layout. The ARM can switch
+models or apply a short list of edits without another full upload.
 
 [W7 v36](docs/w7_compiled.md) caches compiled networks and volume
 descriptors across Python sessions. The ARM checks whether the requested
