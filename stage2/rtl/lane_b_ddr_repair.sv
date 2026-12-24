@@ -2,7 +2,7 @@
 // The flat mass table covers cold as well as pinned reactions. A dirty bit
 // invalidates each affected PS subtree until a miss requires its refresh.
 `default_nettype none
-module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, PARALLEL=0, localparam int A=EXT ? 12 : 11) (
+module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAIR=0,QUAD=0,BURST=0,II2=0,WINDOW=0,COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, PARALLEL=0, RAPID=0, localparam int A=EXT ? 12 : 11) (
     input wire [7:0] profile_addr,
     output wire [31:0] block_profile,
     output logic [31:0] zero_bypasses,zero_patches,adjacent_issues,
@@ -49,7 +49,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     output wire [255:0] peek_upper
 );
     typedef enum logic [4:0] {IDLE,CLEAR,NEXT_SLOT,FIELD,MARK,TEST,DROP,SCAN,WAIT_SCAN,
-        SCALE,PRODUCT,ADD,WIDEN,WRITE_RANGE,LAUNCH,DRAIN,RESUME} state_t;
+        SCALE,PRODUCT,ADD,WIDEN,WRITE_RANGE,LAUNCH,DRAIN,RESUME,DISCARD} state_t;
     state_t state;
     assign restart = state==RESUME;
     assign fetch = state==SCAN;
@@ -64,11 +64,15 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     // v15 fetches a full line of 16 CSR edges only on a line change.
     logic [255:0] edge_buffer;
     logic [63:0] marked;
-    // A skipped row cannot leave edge requests or metadata tokens in
-    // flight. Start both readers only once the new upper is known.
+    // v40 overlaps immutable dependency reads with the population scan.
+    // Metadata tokens are still created only for confirmed rows. A skipped
+    // sparse row drains its outstanding lines before the banks are reused.
     wire same_upper;
     wire prefetch_start = SPARSE && sparse_bounds ? state==WRITE_RANGE : state==TEST;
     wire prefetch_row = pos<limit && !marked[species[5:0]] && !same_upper;
+    wire start_edges = RAPID ? state==TEST : prefetch_start;
+    wire need_edges = RAPID ? (pos<limit && !marked[species[5:0]]) : prefetch_row;
+    wire pending_edges;
     wire edge_hit;
     // v18 keeps the first six banks of repair records in BRAM. Decode
     // the flat index first. A spill read follows any outstanding edge
@@ -346,6 +350,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
         assign ahead_valid = available[ahead[3+LB:4]];
         assign edge_line = next_line;
         assign edge_hit = available[pos[3+LB:4]];
+        assign pending_edges = reserved!=available;
         assign edge_buffer = lines[pos[3+LB:4]];
         wire [17:0] last_edge = limit-1'b1;
         always_ff @(posedge clk) begin
@@ -353,11 +358,11 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 active <= 0;
                 reserved <= 0;
                 available <= 0;
-            end else if (prefetch_start) begin
+            end else if (start_edges) begin
                 next_line <= pos[17:4];
                 last_line <= last_edge[17:4];
                 returning <= pos[3+LB:4];
-                active <= prefetch_row;
+                active <= need_edges;
                 reserved <= 0;
                 available <= 0;
             end else begin
@@ -366,6 +371,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                     next_line <= next_line+1'b1;
                     active <= next_line!=last_line;
                 end
+                if (RAPID && state==WRITE_RANGE && same_upper) active <= 0;
                 if (edge_reply && state!=IDLE) begin
                     available[returning] <= 1;
                     lines[returning] <= edge_data;
@@ -378,6 +384,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
             end
         end
     end else begin : demand
+    assign pending_edges = 0;
     logic [13:0] edge_tag;
     logic edge_pending,edge_cached;
     assign edge_line = pos[17:4];
@@ -401,6 +408,14 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
     localparam int F=A+1;
     logic [4*F-1:0] fields;
     logic [15:0] pending;
+    // Skip clean slots without changing the cyclic order of dirty logs.
+    wire [15:0] suffix = pending & (16'hffff << log_slot);
+    wire [15:0] choices = |suffix ? suffix : pending;
+    logic [3:0] next_dirty;
+    always_comb begin
+        next_dirty = 0;
+        for (int k=15;k>=0;k--) if (choices[k]) next_dirty=k[3:0];
+    end
     logic [A-7:0] clear_idx;
     (* ram_style="distributed" *) logic [63:0] seen [1<<(A-6)];
     // Invalidate the rows in parallel. The first mark in a row replaces
@@ -460,6 +475,7 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                         state <= OVERLAP && drain!=0 ? DRAIN : RESUME;
                     end
                     else if (pending[log_slot]) state <= FIELD;
+                    else if (RAPID) log_slot <= next_dirty;
                     else state <= DROP;
                 end
                 DROP: begin
@@ -524,8 +540,10 @@ module lane_b_ddr_repair #(parameter bit HP=0,MIG=0,PIPE=0,WIDE=0,PREFETCH=0,PAI
                 end
                 WRITE_RANGE: begin
                     gap <= PARALLEL ? 0 : 1;
-                    state <= pos==limit || same_upper ? FIELD : LAUNCH;
+                    if (RAPID && same_upper && pos<limit) state <= DISCARD;
+                    else state <= pos==limit || same_upper ? FIELD : LAUNCH;
                 end
+                DISCARD: if (!pending_edges) state <= FIELD;
                 LAUNCH: if (issue) begin
                     updates <= updates+1;
                     pos <= pos+1'b1;

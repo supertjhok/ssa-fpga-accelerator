@@ -21,6 +21,7 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--rapid", images.W7_DDR_RAPID, "v40 proposal and repair overlap"),
         ("--restore", images.W7_DDR_RESTORE, "v39 incremental selector and population restore"),
         ("--offset", images.W7_DDR_OFFSET, "v38 addressed PL DDR descriptor writes"),
         ("--resident", images.W7_DDR_RESIDENT, "v37 PS DDR model pool and rate patches"),

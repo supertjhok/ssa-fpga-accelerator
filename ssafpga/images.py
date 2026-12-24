@@ -39,6 +39,7 @@ W7_DDR_II2 = "img_w7_ddr_ii2_net"
 W7_DDR_WINDOW = "img_w7_ddr_window_net"
 W7_DDR_COMPACT = "img_w7_ddr_compact_net"
 W7_DDR_INCREMENTAL = "img_w7_ddr_incremental_net"
+W7_DDR_RAPID = "img_w7_ddr_rapid_net"
 W7_DDR_RESTORE = "img_w7_ddr_restore_net"
 W7_DDR_OFFSET = "img_w7_ddr_offset_net"
 W7_DDR_RESIDENT = "img_w7_ddr_resident_net"
@@ -55,7 +56,8 @@ W7_DDR_GUARD = "img_w7_ddr_guard_net"
 # Keep v24 ahead of v25 in the legacy fallback order (docs/w7_ddr_compact.md).
 # Prefer the 200 MHz v27 release for dense workloads. The supervisor
 # promotes v28 explicitly for low-copy models.
-RESIDENT_IMAGES = (W7_DDR_RESIDENT, W7_DDR_OFFSET, W7_DDR_RESTORE)
+RESTORE_IMAGES = (W7_DDR_RESTORE, W7_DDR_RAPID)
+RESIDENT_IMAGES = (W7_DDR_RESIDENT, W7_DDR_OFFSET, *RESTORE_IMAGES)
 COMPILED_IMAGES = (W7_DDR_COMPILED, *RESIDENT_IMAGES)
 GROUP_IMAGES = (W7_DDR_GROUPS, *COMPILED_IMAGES)
 ENVELOPE_IMAGES = (W7_DDR_ENVELOPE, *GROUP_IMAGES)
@@ -74,14 +76,14 @@ MIG_IMAGES = (*PIPE_IMAGES, W7_DDR_MIG)
 DIRECT_DDR_IMAGES = (*MIG_IMAGES, W7_DDR_HP)
 AUTO_DDR_IMAGES = (*DIRECT_DDR_IMAGES, W7_DDR_AUTO)
 W7_SERVERS = {W7_SCAN: 6, W7: W7_VERSION, W7_ARRAY: 8, W7_FIVE: 9, W7_SHARED: 9,
-              W7_AUTO: 10, W7_DDR: 11, W7_DDR_PL: 12, W7_DDR_AUTO: 13, W7_DDR_HP: 14, W7_DDR_MIG: 15, W7_DDR_PIPE: 16, W7_DDR_FLOW: 17, W7_DDR_WIDE: 18, W7_DDR_PREFETCH: 19, W7_DDR_PAIR: 20, W7_DDR_QUAD: 21, W7_DDR_BURST: 22, W7_DDR_II2: 23, W7_DDR_WINDOW: 24, W7_DDR_COMPACT: 25, W7_DDR_GUARD: 26, W7_DDR_EXT: 27, W7_DDR_SPARSE: 28, W7_DDR_OVERLAP: 29, W7_DDR_PARALLEL: 30, W7_DDR_VOLUME: 31, W7_DDR_INCREMENTAL: 32, W7_DDR_THIN: 33, W7_DDR_ENVELOPE: 34, W7_DDR_GROUPS: 35, W7_DDR_COMPILED: 36, W7_DDR_RESIDENT: 37, W7_DDR_OFFSET: 38, W7_DDR_RESTORE: 39}
+              W7_AUTO: 10, W7_DDR: 11, W7_DDR_PL: 12, W7_DDR_AUTO: 13, W7_DDR_HP: 14, W7_DDR_MIG: 15, W7_DDR_PIPE: 16, W7_DDR_FLOW: 17, W7_DDR_WIDE: 18, W7_DDR_PREFETCH: 19, W7_DDR_PAIR: 20, W7_DDR_QUAD: 21, W7_DDR_BURST: 22, W7_DDR_II2: 23, W7_DDR_WINDOW: 24, W7_DDR_COMPACT: 25, W7_DDR_GUARD: 26, W7_DDR_EXT: 27, W7_DDR_SPARSE: 28, W7_DDR_OVERLAP: 29, W7_DDR_PARALLEL: 30, W7_DDR_VOLUME: 31, W7_DDR_INCREMENTAL: 32, W7_DDR_THIN: 33, W7_DDR_ENVELOPE: 34, W7_DDR_GROUPS: 35, W7_DDR_COMPILED: 36, W7_DDR_RESIDENT: 37, W7_DDR_OFFSET: 38, W7_DDR_RESTORE: 39, W7_DDR_RAPID: 40}
 RELEASES = {
     W7_SCAN: 0x55B20100, W7: 0x55B30101, W7_ARRAY: 0x55B40401,
     W7_FIVE: 0x55B50501, W7_SHARED: 0x55B50502,
     W7_AUTO: 0x55B60501, W7_DDR: 0x55B70101, W7_DDR_PL: 0x55B80101, W7_DDR_AUTO: 0x55B90101,
     W7_DDR_HP: 0x55BA0101, W7_DDR_MIG: 0x55BB0101, W7_DDR_PIPE: 0x55BC0101, W7_DDR_FLOW: 0x55BD0101,
     W7_DDR_WIDE: 0x55BE0101, W7_DDR_PREFETCH: 0x55BF0101, W7_DDR_PAIR: 0x55C00101, W7_DDR_QUAD: 0x55C10101, W7_DDR_BURST: 0x55C20101, W7_DDR_II2: 0x55C30101, W7_DDR_WINDOW: 0x55C40101, W7_DDR_COMPACT: 0x55C50101, W7_DDR_GUARD: 0x55C60101, W7_DDR_EXT: 0x55C70101, W7_DDR_SPARSE: 0x55C80101, W7_DDR_OVERLAP: 0x55C90101, W7_DDR_PARALLEL: 0x55CA0101, W7_DDR_VOLUME: 0x55CA0101,
-    W7_DDR_INCREMENTAL: 0x55CA0101, W7_DDR_THIN: 0x55CB0101, W7_DDR_ENVELOPE: 0x55CB0101, W7_DDR_GROUPS: 0x55CB0101, W7_DDR_COMPILED: 0x55CB0101, W7_DDR_RESIDENT: 0x55CB0101, W7_DDR_OFFSET: 0x55CC0101, W7_DDR_RESTORE: 0x55CD0101,
+    W7_DDR_INCREMENTAL: 0x55CA0101, W7_DDR_THIN: 0x55CB0101, W7_DDR_ENVELOPE: 0x55CB0101, W7_DDR_GROUPS: 0x55CB0101, W7_DDR_COMPILED: 0x55CB0101, W7_DDR_RESIDENT: 0x55CB0101, W7_DDR_OFFSET: 0x55CC0101, W7_DDR_RESTORE: 0x55CD0101, W7_DDR_RAPID: 0x55CE0101,
     "img_9x16x16_net": 0x55A10910, "img_7x24x16_net": 0x55A10718, "img_5x32x16_net": 0x55A10520,
     "img_8x16x16_w5b_net": 0x55A30810, "img_6x24x16_w5b_net": 0x55A30618, "img_5x32x16_w5b_net": 0x55A30520,
     "img_vx4x16x16_net": 0x55A10410, "img_vx4x16x16_refined_net": 0x55A20410,
@@ -90,7 +92,7 @@ FILES = ("ssa_zc706.bit", "ssa_zc706_ps7_init.tcl", "image_id.txt", "ssajob.elf"
 
 
 def identify(image_id, version):
-    """v30–32 and v33–35 each share a bitstream. The server distinguishes their protocols."""
+    """v30–32 and v33–37 each share a bitstream. The server distinguishes their protocols."""
     return next((k for k, v in RELEASES.items() if v == image_id
                  and (k not in W7_SERVERS or version == W7_SERVERS[k])), None)
 
@@ -209,6 +211,7 @@ def main():
     parser.add_argument("--w7-ddr-pl-server", type=Path, help="tested W7 v12 DDR proposal server")
     parser.add_argument("--w7-ddr-parallel-server", type=Path, help="W7 v30 parallel repairs")
     parser.add_argument("--w7-ddr-incremental-server", type=Path, help="W7 v32 incremental repair")
+    parser.add_argument("--w7-ddr-rapid-server", type=Path, help="W7 v40 proposal and repair overlap")
     parser.add_argument("--w7-ddr-restore-server", type=Path, help="W7 v39 incremental selector and population restore")
     parser.add_argument("--w7-ddr-offset-server", type=Path, help="W7 v38 addressed PL DDR descriptor writes")
     parser.add_argument("--w7-ddr-resident-server", type=Path, help="W7 v37 PS DDR model pool")
@@ -257,6 +260,7 @@ def main():
                    W7_DDR_WINDOW: args.w7_ddr_window_server,
                    W7_DDR_COMPACT: args.w7_ddr_compact_server,
                    W7_DDR_INCREMENTAL: args.w7_ddr_incremental_server,
+                   W7_DDR_RAPID: args.w7_ddr_rapid_server,
                    W7_DDR_RESTORE: args.w7_ddr_restore_server,
                    W7_DDR_OFFSET: args.w7_ddr_offset_server,
                    W7_DDR_RESIDENT: args.w7_ddr_resident_server,

@@ -37,7 +37,7 @@ def panel(folder,variant,order):
         yield name,(plan,edits,weights,seeds)
 
 
-def measure(link,item,mode,force,*,restore=False):
+def measure(link,item,mode,force,*,restore=False,profile=False):
     plan,edits,weights,seeds = item
     t0 = perf_counter()
     target = plan.with_rates(edits) if mode=="rates" else plan
@@ -71,7 +71,7 @@ def measure(link,item,mode,force,*,restore=False):
             calls[-1].update(cold=cold,restored=sum(w["restored"] for w in windows),
                              changed_counts=int(np.count_nonzero(end!=initial)),
                              reused_list=bool(r.get("reused_list")))
-            if target.program.variant==images.W7_DDR_RESTORE:
+            if target.program.variant in images.RESTORE_IMAGES:
                 for key in ("population_writes","bound_writes","selector_writes","hot_writes"):
                     calls[-1][key] = sum(w[key] for w in windows)
             else:
@@ -80,8 +80,16 @@ def measure(link,item,mode,force,*,restore=False):
                 calls[-1].update(population_writes=16*len(initial)*max(1,cold),
                                  bound_writes=len(initial)*len(windows))
     events = sum(c["events"] for c in calls)
+    # Segmented replies only include detailed hardware cycles for the final
+    # interval. Never extrapolate those counters to the entire schedule.
+    diagnostics = {}
+    if profile and target.steps==1:
+        for field in ("scheduler_cycles","repair_cycles"):
+            diagnostics[field] = {key:sum(r[field][key] for r,x in rows) for key in rows[0][0][field]}
+        diagnostics["work"] = {key:sum(r[key] for r,x in rows) for key in
+                               ("barriers","scans","patches","hits","misses","edge_reads")}
     p = target.program
-    return dict(mode=mode,steps=target.steps,ticket=p.ticket,tag=p.identity,policy=p.policy,
+    return dict(**diagnostics,mode=mode,steps=target.steps,ticket=p.ticket,tag=p.identity,policy=p.policy,
                 edits=edits if mode=="rates" else {},indices=[p.positions[i] for i in edits],
                 species=len(p.lane.initial),reactions=len(p.order),trajectories=len(data),
                 calls=calls,events=events,events_s=events/total,total_s=total,

@@ -92,7 +92,7 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
     wire [63:0] r3;
     wire terminal;
     wire signed [129:0] target;
-    lane_b_draw draw (.retire(1'b0), .retire_slot(6'b0), .clk, .rst, .init, .seed, .seed_slot(bus_wdata[5:0]), .slot,
+    lane_b_draw draw (.issuing(1'b0), .retire(1'b0), .retire_slot(6'b0), .clk, .rst, .init, .seed, .seed_slot(bus_wdata[5:0]), .slot,
         .data, .total, .horizon, .scale, .valid(valid[29:0]), .t4(tag[4]), .t27(tag[27]), .t29(tag[29]), .t30(tag[30]),
         .done, .r3, .terminal, .target);
     wire [11:0] reaction;
@@ -363,7 +363,8 @@ module lane_b #(parameter logic [31:0] IMAGE_ID = 32'h55B30101,
 endmodule
 // Common W7 proposal pipeline. From issue, selection target at 14,
 // third draw at 5, terminal decision at 30. Keep total fixed through drain.
-module lane_b_draw #(parameter int RETIRE=0) (
+module lane_b_draw #(parameter int RETIRE=0, parameter bit FORWARD=0) (
+    input wire issuing,
     input wire retire,
     input wire [5:0] retire_slot,
     input wire clk, rst, init, seed,
@@ -386,8 +387,24 @@ module lane_b_draw #(parameter int RETIRE=0) (
     (* ram_style="distributed" *) logic [127:0] streams [64];
     logic [127:0] rng1, rng2, rng3, rng4;
     logic [63:0] a, b, c, r1, r2;
+    // The next visit can precede architectural retirement. Forward only
+    // within this issue burst. On any drain the committed store becomes
+    // authoritative again, including for a blocked slot and younger turns.
+    if (FORWARD) begin : speculative_rng
+        (* ram_style="distributed" *) logic [127:0] ahead [16];
+        logic [15:0] pending;
+        always_ff @(posedge clk) begin
+            if (!issuing || rst || init) pending <= 0;
+            else if (valid[3]) begin
+                ahead[t4[3:0]] <= rng4;
+                pending[t4[3:0]] <= 1;
+            end
+            rng1 <= pending[slot[3:0]] ? ahead[slot[3:0]] : streams[slot];
+        end
+    end else begin : committed_rng
+        always_ff @(posedge clk) rng1 <= streams[slot];
+    end
     always_ff @(posedge clk) begin
-        rng1 <= streams[slot];
         rng2 <= xoro_next_state(rng1);
         rng3 <= xoro_next_state(rng2);
         rng4 <= xoro_next_state(rng3);

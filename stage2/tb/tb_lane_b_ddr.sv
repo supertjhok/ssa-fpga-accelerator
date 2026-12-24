@@ -42,6 +42,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit WINDOW=0;
 `endif
+`ifdef DDR_RAPID
+    localparam bit RAPID=1;
+`else
+    localparam bit RAPID=0;
+`endif
 `ifdef DDR_RESTORE
     localparam bit RESTORE=1;
 `else
@@ -123,7 +128,7 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT),.SPARSE(SPARSE),.OVERLAP(OVERLAP),.PARALLEL(PARALLEL),.THIN(THIN),.OFFSET(OFFSET),.RESTORE(RESTORE)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT),.SPARSE(SPARSE),.OVERLAP(OVERLAP),.PARALLEL(PARALLEL),.THIN(THIN),.OFFSET(OFFSET),.RESTORE(RESTORE),.RAPID(RAPID)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
@@ -216,8 +221,8 @@ module tb_lane_b_ddr;
                 if (dut.dirty[dut.retiring] || dut.missed[dut.retiring])
                     $fatal(1,"retiring a blocked slot");
                 if (dut.retiring==0) begin
-                    if (cycle-prior<50) $fatal(1,"premature slot reuse");
-                    if (cycle-prior==50) pairs <= pairs+1;
+                    if (cycle-prior<dut.PERIOD) $fatal(1,"premature slot reuse");
+                    if (cycle-prior==dut.PERIOD) pairs <= pairs+1;
                     prior <= cycle;
                 end
             end
@@ -341,6 +346,30 @@ module tb_lane_b_ddr;
         val=bus_rdata;
         repeat (2) @(negedge clk);
     endtask
+    if (RAPID) begin : check_forward
+        int cycle, last[16], pairs, skipped, reads;
+        always @(posedge clk) begin
+            cycle <= cycle+1;
+            if (rst || dut.init) begin
+                for (int i=0;i<16;i++) last[i] <= -1000;
+                pairs <= 0;
+                skipped <= 0;
+                reads <= 0;
+            end else begin
+                if (dut.retire) begin
+                    if (dut.done[dut.retiring] || dut.missed[dut.retiring] || dut.dirty[dut.retiring])
+                        $fatal(1,"illegal retirement");
+                    if (cycle-last[dut.retiring]<42) $fatal(1,"short revisit");
+                    if (cycle-last[dut.retiring]==42) pairs <= pairs+1;
+                    last[dut.retiring] <= cycle;
+                end
+                if (dut.edge_req && dut.automatic_service.repair.fetch) reads <= reads+1;
+                if (dut.auto_range && dut.automatic_service.repair.same_upper) skipped <= skipped+1;
+                if (dut.auto_restart && dut.outstanding) $fatal(1,"pending reads at restart");
+            end
+        end
+        final $display("W7 block totals %d forwarded turns %d scan reads %d unchanged",pairs,reads,skipped);
+    end
     integer fast_count=0;
     bit [8191:0] expected_groups;
     bit [127:0] expected_bounds;

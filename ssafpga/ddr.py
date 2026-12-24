@@ -428,6 +428,15 @@ def _expand(out, start, n, slots):
     return out[:10] + [n] + out[11:start] + flat
 
 
+def edge_read_limit(variant, scans, updates):
+    if variant == images.W7_DDR_RAPID:
+        # A skipped row may prefetch up to four lines, with no updates.
+        # A consumed row touches at most two partial lines plus one
+        # full line per 16 updates. Each row is counted once in scans.
+        return 4*scans + updates//16
+    return updates
+
+
 def restore_counts(values, n, slots):
     pop, bounds, nodes, hot = values
     if (pop > n*slots or bounds > n or nodes > 127+5*4095 or hot > 5*4096):
@@ -445,7 +454,7 @@ def decode(program, command, out):
     header = {
         **dict.fromkeys(images.PREFETCH_IMAGES, 33), **dict.fromkeys(images.II2_IMAGES, 41),
         images.W7_DDR_OVERLAP: 41+2*count, **dict.fromkeys(images.PARALLEL_IMAGES, 44+2*count),
-        images.W7_DDR_RESTORE: 48+2*count,
+        **dict.fromkeys(images.RESTORE_IMAGES, 48+2*count),
         images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
         images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16,
     }.get(program.variant, HEADER)
@@ -458,7 +467,7 @@ def decode(program, command, out):
     row = dict(bounds=program.policy, candidates=out[0], barriers=out[1], scans=out[2], updates=out[3],
                hits=out[4], misses=out[5], patches=out[6], mode=mode, pins=pins,
                load_s=(out[8] | out[9] << 32)/net.GT_HZ, selections=out[header:header+count])
-    if program.variant == images.W7_DDR_RESTORE:
+    if program.variant in images.RESTORE_IMAGES:
         row.update(restore_counts(out[44:48], n, slots))
     parallel = program.variant in images.PARALLEL_IMAGES
     if program.variant in images.PROFILE_IMAGES and mode == PROPOSALS:
@@ -489,7 +498,8 @@ def decode(program, command, out):
             max_lines = 64512 if program.variant in images.WIDE_IMAGES else 3*w7.ddr_limit(program.variant)//4
             # v22 can reuse PS tables while refreshing a descriptor prefix.
             partial = program.variant in images.BURST_IMAGES and row["warm_tables"] and out[21]
-            if (not partial and row["warm_tables"] != (out[21] == 0)) or out[21] > max_lines or out[20] > row["updates"]:
+            max_edges = edge_read_limit(program.variant, row["scans"], row["updates"])
+            if (not partial and row["warm_tables"] != (out[21] == 0)) or out[21] > max_lines or out[20] > max_edges:
                 raise net.NetError("invalid PL DDR traffic counters")
         if program.variant in images.PIPE_IMAGES:
             if program.variant in images.WIDE_IMAGES:

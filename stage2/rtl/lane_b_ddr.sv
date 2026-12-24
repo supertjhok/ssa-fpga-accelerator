@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, PARALLEL=0, THIN=0, OFFSET=0, RESTORE=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, PARALLEL=0, THIN=0, OFFSET=0, RESTORE=0, RAPID=0) (
     output wire dram_req,dram_wr,
     output wire hold_reads,
     output wire [15:0] dram_line,
@@ -125,7 +125,12 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     // A slot's previous commit reaches dirty at +92. A new round
     // starts at +50 and retires its draw at +95. No speculative turn
     // changes RNG/time, counters, memory requests or population RAM.
-    localparam int PERIOD=50, DECIDE=45, ACCOUNT=FLOW ? DECIDE : 30;
+    // v40 starts another round after 42 clocks and retires at +51.
+    // The preceding writeback is visible at +92, before the +93 check.
+    // Time is read at +27 (after the preceding +51 retirement), while
+    // the speculative stream comes from the preceding draw at +4.
+    localparam int PERIOD=RAPID ? 42 : 50, DECIDE=RAPID ? 51 : 45;
+    localparam int ACCOUNT=FLOW ? DECIDE : 30;
     logic [5:0] phase;
     logic padding;
     wire last_turn = cursor+5'd1 == slots;
@@ -142,10 +147,12 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     end
     wire [3:0] retiring = tag[ACCOUNT];
     wire blocked = FLOW && valid[DECIDE-1] && (dirty[retiring] || (WIDE && missed[retiring]));
-    wire retire = valid[ACCOUNT-1] && (!FLOW || (state==ISSUE && !blocked && !fault));
+    wire retire = valid[ACCOUNT-1] && (!FLOW || (state==ISSUE && !blocked && !fault &&
+                          (!RAPID || !done[retiring])));
     wire round_end;
     dly #(.W(1),.N(DECIDE+1)) end_tag (.clk,.d(turn && last_turn),.q(round_end));
-    lane_b_draw #(.RETIRE(FLOW ? DECIDE : 0)) draw (
+    lane_b_draw #(.RETIRE(FLOW ? DECIDE : 0),.FORWARD(RAPID)) draw (
+        .issuing(state==ISSUE),
         .retire,.retire_slot({2'b0,retiring}),.clk, .rst, .init, .seed, .seed_slot(op_data[5:0]),
         .slot({2'b0,cursor}), .data(data[127:0]), .total, .horizon, .scale,
         .valid(valid[29:0]), .t4({2'b0,tag[4]}), .t27({2'b0,tag[27]}),
@@ -199,11 +206,11 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
                        else state <= ISSUE;
                 ISSUE: if (FLOW) begin
                     // Only the last slot may wrap. On partial restart
-                    // pad through the end of the 50-cycle period.
+                    // pad through the end of the round.
                     if (turn) cursor <= last_turn ? 0 : cursor+1'b1;
                     if (blocked || fault || complete || (round_end && (WIDE ? missed[0] : |missed))) begin
                         state <= DRAIN;
-                        delay_count <= 54;
+                        delay_count <= RAPID ? 45 : 54;
                         if (blocked) cursor <= retiring;
                         else cursor <= 0;
                     end
@@ -424,7 +431,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
             assign table_word = op_data;
             assign table_data = data;
         end
-        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT),.SPARSE(SPARSE),.OVERLAP(OVERLAP),.PARALLEL(PARALLEL)) repair (
+        lane_b_ddr_repair #(.HP(HP),.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT),.SPARSE(SPARSE),.OVERLAP(OVERLAP),.PARALLEL(PARALLEL),.RAPID(RAPID)) repair (
             .profile_addr(bus_addr[7:0]),.block_profile,.zero_bypasses,.zero_patches,.adjacent_issues,.mass_en,.sparse_bounds,
             .profile(repair_profile),.peak_meta,.mixed_reads,.meta_stalls,
             .edge_req,.edge_line,.meta_req,.meta_line,.edge_valid(dram_ack && (!WIDE || state==SERVICE)),.edge_data(dram_result),.clk,.rst,.init,.load(table_we),.begin_rowset,.abort_job(fault),

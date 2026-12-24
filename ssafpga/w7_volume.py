@@ -126,7 +126,7 @@ class Schedule:
         return self.decode(cmd,r,seed,slots,first,start,replay)
 
     def decode(self,cmd,r,seed,slots,first,start,replay):
-        width = {images.W7_DDR_VOLUME:10, images.W7_DDR_RESTORE:19}.get(self.program.variant,15)
+        width = {images.W7_DDR_VOLUME:10, **dict.fromkeys(images.RESTORE_IMAGES,19)}.get(self.program.variant,15)
         offset = width*len(self.ends)
         if len(r.out) <= offset or r.records != slots:
             raise net.NetError("incomplete volume schedule")

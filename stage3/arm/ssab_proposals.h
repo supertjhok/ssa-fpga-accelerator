@@ -260,7 +260,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_RESTORE)
+#if defined(SSA_W7_RAPID)
+    if (REG[0]!=0x55ce0101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_RESTORE)
     if (REG[0]!=0x55cd0101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_OFFSET)
     if (REG[0]!=0x55cc0101u || (REG[1]&1)) fail(39,0);

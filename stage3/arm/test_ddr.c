@@ -69,7 +69,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_RESTORE)
+#if defined(SSA_W7_RAPID)
+    REG[0]=0x55ce0101u;
+#elif defined(SSA_W7_RESTORE)
     REG[0]=0x55cd0101u;
 #elif defined(SSA_W7_OFFSET)
     REG[0]=0x55cc0101u;
