@@ -59,7 +59,9 @@ Trajectories per second:
 | 4 voxel lanes (55A10410) | 12.4 W | 16.3 W |
 
 Idle power is 65 to 86 % of the total, so a faster run is nearly always the more economical one. The
-supervisor's planning constants (17 W idle and 9 W more when running) are too high for these images.
+supervisor plans with these figures per image: 12.3 W idle and 6.0 W more when running for the direct lanes, 10.9 and
+2.5 W for the array, 12.4 and 3.9 W for the voxel lanes, 14.2 and 1.0 W for the DRAM-backed image (from its
+[v26 measurements](../study/results/w7_guard_26_energy.json)). Before, it assumed 17 and 9 W for every image.
 
 ## How far to trust it
 
@@ -73,7 +75,7 @@ supervisor's planning constants (17 W idle and 9 W more when running) are too hi
 
 ## What the supervisor picks
 
-Without history and with the matching image already running, it chose the board alone for the oscillator, Multisite and
+These choices were recorded with the old 17 and 9 W. Without history and with the matching image already running, it chose the board alone for the oscillator, Multisite and
 EGFR at weights 0.5 and 1. At weight 0 (speed only) it added the CPU, and on some large jobs the GPU. It chose the
 CPU for the dividing cell and for the Hill law. For these lattice jobs it chose exact simulation on the CPU: every
 approximate run needs about 7,300 exact trajectories as an accuracy check, as many as the job itself.

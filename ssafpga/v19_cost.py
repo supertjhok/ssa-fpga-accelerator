@@ -136,7 +136,7 @@ def rank(p, prefs, names, batches, *, learned=None, persistent=False, warm=(), e
     late: engine -> why it cannot promise the deadline (Preferences.deadline_p), or an empty string; it
     replaces the comparison of the deadline with the estimated time.
     """
-    from .supervise import POWER
+    from .supervise import BOARD_POWER, POWER
     names = tuple(dict.fromkeys(names))
     if not isinstance(batches, Mapping):
         sizes = tuple(batches)
@@ -171,6 +171,8 @@ def rank(p, prefs, names, batches, *, learned=None, persistent=False, warm=(), e
         calls = list(map(float, calls))
         elapsed = setup + sum(calls)
         busy, idle = POWER[device]
+        if name == "board_b":
+            busy, idle = BOARD_POWER[board_choice["family"] if board_choice else "ddr"]
         if _positive(entry.get("busy_W")):
             busy = entry["busy_W"]
         energy = float(elapsed * (busy + (idle if prefs.energy_basis == "gross" else 0.)))

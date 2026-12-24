@@ -196,6 +196,20 @@ def test_energy_uses_learned_power_and_the_smallest_job():
     assert shared["jump_cpu"].power_w < 90.0                    # fewer threads beside the GPU: less power
 
 
+def test_board_power_follows_the_image():
+    from types import SimpleNamespace as N
+    from ssafpga import images
+    assert S.board_power(N(name="board")) == S.BOARD_POWER["direct"]
+    assert S.board_power(N(name="board_vx")) == S.BOARD_POWER["voxel"]
+    assert S.board_power(N(name="board_b", variant=None)) == S.BOARD_POWER["array"]
+    assert S.board_power(N(name="board_b", variant=images.W7_AUTO)) == S.BOARD_POWER["array"]
+    assert S.board_power(N(name="board_b", variant=images.AUTO_DDR_IMAGES[0])) == S.BOARD_POWER["ddr"]
+    busy, idle = S.BOARD_POWER["array"]
+    r = S.Rate("board_b", "board", 100.0, 0.0, None, "test", power_w=busy, idle_w=idle)
+    for basis, watts in (("marginal", busy), ("gross", busy + idle)):
+        assert abs(S._energy([r], {"board_b": 1.0}, 1000, 10.0, S.Preferences(energy_basis=basis)) - 10 * watts) < 1e-9
+
+
 def test_check_is_sized_for_the_variance():
     # E5: a check of 1,000 exact trajectories caught a 0.13 variance bias 0 times in 20 at limit 0.1
     nc = S._n_check(S.Preferences(accuracy=0.1), 1_000_000, 9)

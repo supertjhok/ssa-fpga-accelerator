@@ -51,10 +51,24 @@ LOG = config.ROOT / "logs" / "supervisor_runs.jsonl"
 EXACT = ("lane_c", "rssa_cpu", "jump_cpu", "dm_gpu", "board", "board_b", "ir_ref")      # exact engines (jump_cpu counts no events)
 
 # ---- cost and bias tables (seeds; measured values replace them, see _learned) ----------------
-# Power, W: (marginal while busy, idle of the device). Estimates from stage 0 (RAPL, NVML: net
-# nJ/event x events/s) and stage 3 (UCD PL rails); the board's idle is the FDFD_PE estimate for the
-# whole board before optional CH1 metering; "board" busy includes ~5 W of host-side xsdb.
-POWER = {"cpu": (60.0, 40.0), "gpu": (75.0, 12.0), "board": (9.0, 17.0)}
+# Power, W: (marginal while busy, idle of the device). CPU and GPU: estimates from stage 0 (RAPL, NVML:
+# net nJ/event x events/s). Board: its whole 12 V input per image family, without the host's share.
+# direct, array and voxel: docs/board_energy.md; ddr: study/results/w7_guard_26_energy.json (0.3 to 2.9 W
+# above 14.2 W idle; later DDR releases were not metered).
+BOARD_POWER = {"direct": (6.0, 12.3), "array": (2.5, 10.9), "voxel": (3.9, 12.4), "ddr": (1.0, 14.2)}
+POWER = {"cpu": (60.0, 40.0), "gpu": (75.0, 12.0), "board": BOARD_POWER["direct"]}
+
+
+def board_power(eng) -> tuple[float, float]:
+    """(marginal, idle) W of the image a board engine would run on."""
+    if eng.name == "board_vx":
+        return BOARD_POWER["voxel"]
+    if eng.name == "board_b":
+        from . import w7
+        return BOARD_POWER["ddr" if getattr(eng, "variant", None) in w7.DDR_IMAGES else "array"]
+    return BOARD_POWER["direct"]
+
+
 # GPU direct method, float32, full occupancy: reactions -> events/s (stage 0, RTX 4060 Ti)
 GPU_RATE = [(16, 2.14e9), (18, 1.81e9), (288, 2.13e8), (3749, 4.59e6)]
 # Board, Design A: lane size -> events/s with every lane busy (stage 3); records drain at 2.8e6/s
@@ -132,6 +146,7 @@ class Rate:
                                            # full occupancy lasts as long as its slowest trajectory
     power_w: float | None = None           # marginal power while busy, learned per model (else POWER)
     ddr_wave: int = 0                    # slots per launch for paged W7 only
+    idle_w: float | None = None            # idle power of the board's image (else POWER)
 
 
 @dataclass
@@ -860,6 +875,10 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
                                   "table + 10G job costs" if per == 0 else "table + measured JTAG overheads")
         else:
             prof["excluded"]["board"] = "no events-per-trajectory estimate to cost it"
+    for name, r in rates.items():
+        if r.device == "board":
+            busy_w, idle_w = board_power(elig[name])
+            rates[name] = replace(r, idle_w=idle_w, power_w=busy_w if r.power_w is None else r.power_w)
     # kurtosis, for sizing n from a precision target
     if any(pilot_moms.values()):
         allm = Moments.merge_all([q for v in pilot_moms.values() for q in v])
@@ -993,6 +1012,8 @@ def _energy(rates: list[Rate], shares: dict, n: float, T: float, prefs: Preferen
         busy_w, idle_w = POWER[r.device]
         if r.power_w is not None:
             busy_w = r.power_w
+        if r.idle_w is not None:
+            idle_w = r.idle_w
         s = shares.get(r.engine, 0.0)
         busy = max(s * n / r.traj_per_s, _min_s(r)) if s > 0 else 0.0
         J += busy_w * (busy + (r.fixed_s if s > 0 else 0))
@@ -1793,9 +1814,9 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
         if energy["board_coarse"]:
             notes.append("Short or sparsely sampled board energy window. Use a longer ensemble for nJ/event.")
     elif board_chunks:
-        busy = sum(c.wall_s for c in board_chunks)
-        energy["board_predicted_J"] = POWER["board"][0] * busy + (POWER["board"][1] * wall
-                                                                   if prefs.energy_basis == "gross" else 0)
+        energy["board_predicted_J"] = sum(board_power(engines[c.engine])[0] * c.wall_s for c in board_chunks)
+        if prefs.energy_basis == "gross":
+            energy["board_predicted_J"] += max(board_power(engines[c.engine])[1] for c in board_chunks) * wall
     resources.close()
     parts = regroup([q for c in chunks for q in c.parts])
     allm = Moments.merge_all(parts)

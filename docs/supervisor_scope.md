@@ -490,9 +490,7 @@ lane C copy agree too.
 
 1. **Bias-check power.** The check sizes n_check for the mean. Kurtosis biases near the limit need about 24× more
    exact trajectories; the report states what was resolvable.
-2. **The board's power constants.** [Measured at the 12 V input](board_energy.md): 11 to 12 W idle and 2 to 7 W more when
-   running, against the 17 and 9 W the planner assumes.
-3. **The GPU's per-call cost** (0.75 s for Vilar) comes from its first runs' log; a model's first
+2. **The GPU's per-call cost** (0.75 s for Vilar) comes from its first runs' log; a model's first
    multi-device run uses the 0.6 s default.
 
 ### 8.5 The 10G board path (2026-12-16)
