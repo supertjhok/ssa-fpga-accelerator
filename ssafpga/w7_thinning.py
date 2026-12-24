@@ -42,6 +42,7 @@ class Thinning:
     classes: bytes
     table: tuple
     header: tuple
+    groups: tuple = ()
 
     def command(self, seed, slots=16, first=0):
         p = self.program
@@ -113,8 +114,12 @@ def compile_model(model, horizon, laws=None, *, cache=False, bounds="auto", capa
                 profile=dict(sparse=p.lane.sparse_bounds))
     if p.upper_total > (1 << 64)-1:
         raise OverflowError("thinning bound sum overflow")
+    return _assemble(p, shift, classes, table, groups)
+
+
+def _assemble(p, shift, classes, table, groups):
     mapping = [0]*((len(classes)+15)//16)
     for j,g in enumerate(classes):
         mapping[j//16] |= g << (2*(j%16))
     header = (ddr.THIN,len(classes),len(groups),shift,*mapping,*table)
-    return Thinning(p,shift,bytes(classes),tuple(table),header)
+    return Thinning(p,shift,bytes(classes),tuple(table),header,tuple(groups))

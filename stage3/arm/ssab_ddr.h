@@ -79,6 +79,11 @@ static const u32 *volume_map, *volume_scales;
 #ifdef SSA_W7_INCREMENTAL
 static u32 edited[D_M/32], reevaluated;
 #ifdef SSA_W7_THIN
+#ifdef SSA_W7_ENVELOPE
+enum { ENVELOPE=0x57474439 };
+static const u32 *envelope_table;
+static u32 envelope_groups;
+#endif
 enum { THIN=0x57474438 };
 static u32 thin_cfg[4+D_M/16+3*512], thin_length;
 #endif
@@ -694,12 +699,18 @@ dense:
 // unreturned seed if there is insufficient room for another dense result.
 static void run_program(const u32 *a,u32 words) {
 #ifdef SSA_W7_VOLUME
+#ifdef SSA_W7_ENVELOPE
+    envelope_table=NULL;
+#endif
     if (volume_map) reusable=list_slots=0;
     volume_map=NULL;
     continuing=0;
 #ifdef SSA_W7_THIN
     if (words && a[0]==THIN) { run_thin(a,words); return; }
     if (thin_length) thin_length=reusable=list_slots=0;
+#endif
+#ifdef SSA_W7_ENVELOPE
+    if (words && a[0]==ENVELOPE) { run_volume(a,words); return; }
 #endif
     if (words && a[0]==VOLUME) { run_volume(a,words); return; }
 #endif

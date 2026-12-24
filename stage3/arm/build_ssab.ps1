@@ -16,6 +16,7 @@ param(
     [switch]$Burst,
     [switch]$II2,
     [switch]$Window,
+    [switch]$Envelope,
     [switch]$Thin,
     [switch]$Incremental,
     [switch]$Volume,
@@ -28,6 +29,7 @@ param(
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
+if ($Envelope) { $Thin = [switch]$true }
 if ($Thin) { $Incremental = [switch]$true }
 if ($Incremental) { $Volume = [switch]$true }
 if ($Volume) { $Parallel = [switch]$true }
@@ -175,13 +177,18 @@ try {
             $dest = "stage3/build/img_w7_ddr_thin_net"
             $version = 33
             $defs += "-DSSA_W7_THIN"
+            if ($Envelope) {
+                $dest = "stage3/build/img_w7_ddr_envelope_net"
+                $version = 34
+                $defs += "-DSSA_W7_ENVELOPE"
+            }
         }
     }
-    if ($Volume -and !$Thin) {
-        # Reuse the verified parallel bitstream, preserving the v30 bundle.
-        python -c "from ssafpga import images; images.verify(images.store()/images.W7_DDR_PARALLEL)"
-        if ($LASTEXITCODE -ne 0) { throw "Missing verified v30 archive" }
-        $src = python -c "from ssafpga import images; print(images.store()/images.W7_DDR_PARALLEL)"
+    if (($Volume -and !$Thin) -or $Envelope) {
+        $baseImage = if ($Envelope) { "W7_DDR_THIN" } else { "W7_DDR_PARALLEL" }
+        python -c "from ssafpga import images; images.verify(images.store()/images.$baseImage)"
+        if ($LASTEXITCODE -ne 0) { throw "Missing verified $baseImage archive" }
+        $src = python -c "from ssafpga import images; print(images.store()/images.$baseImage)"
         New-Item -ItemType Directory -Force $dest | Out-Null
         foreach ($file in 'ssa_zc706.bit','ssa_zc706_ps7_init.tcl','image_id.txt') {
             Copy-Item -LiteralPath (Join-Path $src $file) -Destination $dest

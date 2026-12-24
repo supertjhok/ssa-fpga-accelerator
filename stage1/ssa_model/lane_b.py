@@ -33,7 +33,7 @@ class Channel:
         return q
 
 
-def compile_channel(r, frac):
+def compile_channel(r, frac, *, coefficient=None):
     if r.order() > 4 or any(k < 1 for k in r.reactants.values()):
         raise ValueError("Design B supports orders zero through four")
     changes = tuple(sorted(r.net().items()))
@@ -41,11 +41,12 @@ def compile_channel(r, frac):
         raise ValueError("Design B has four count addresses per candidate")
     if any(not -128 <= d <= 127 for _, d in changes):
         raise ValueError("stoichiometric change exceeds signed byte")
-    if not math.isfinite(r.c) or r.c < 0:
+    rate = r.c if coefficient is None else coefficient
+    if not math.isfinite(rate) or rate < 0:
         raise ValueError("invalid stochastic rate")
     factors = tuple((i, offset) for i, k in sorted(r.reactants.items()) for offset in range(k))
     # Divide by factorials once on the host. The datapath needs only multipliers.
-    c = r.c / math.prod(math.factorial(k) for k in r.reactants.values())
+    c = rate / math.prod(math.factorial(k) for k in r.reactants.values())
     m, e = math.frexp(c)
     C = round(m * (1 << 24))
     if C == 1 << 24:
@@ -77,7 +78,7 @@ class LaneB:
         return min(MAX_COUNT, value+(value+9)//10)
 
     @classmethod
-    def compile(cls, network, T, frac=40):
+    def compile(cls, network, T, frac=40, *, coefficients=None):
         if not (0 < T < 2**60 and 0 <= frac <= 56):
             raise ValueError("invalid horizon or rate fraction bits")
         if not 1 <= len(network.reactions) <= 65536 or not 1 <= len(network.x0) <= 65536:
@@ -88,11 +89,17 @@ class LaneB:
         end = round(T * (1 << ft))
         if not end:
             raise ValueError("horizon rounds to zero")
-        return cls([compile_channel(r, frac) for r in network.reactions], list(map(int, network.x0)),
-                   frac, ft, end, LaneConfig())
+        if coefficients is None:
+            channels = [compile_channel(r, frac) for r in network.reactions]
+        else:
+            rates = coefficients(ft, end)
+            channels = [compile_channel(r, frac, coefficient=c)
+                        for r,c in zip(network.reactions, rates, strict=True)]
+        return cls(channels, list(map(int, network.x0)), frac, ft, end, LaneConfig())
 
     def text(self, populations=None, thinning=None):
-        out = [f"LANE_B {3 if thinning else 1 if populations is None else 2} {len(self.channels)} {len(self.initial)} {self.frac} {self.ft} {self.end}"]
+        version = 1 + int(populations is not None) + 2*int(thinning is not None)
+        out = [f"LANE_B {version} {len(self.channels)} {len(self.initial)} {self.frac} {self.ft} {self.end}"]
         for u, extra in ((self.cfg.neglog.ln1p, [self.cfg.neglog.ln2]), (self.cfg.recip.inv1p, [])):
             out.append(" ".join(map(str, [u.xin, u.k, u.degree, u.D, u.F, u.G, *extra])))
             out.extend(" ".join(map(str, row)) for row in u.coefs)
@@ -107,7 +114,7 @@ class LaneB:
             out.append(" ".join(map(str, line)))
         if thinning:
             shift, ids, table = thinning
-            if populations is not None or len(ids)!=len(self.channels) or len(table)%512:
+            if len(ids)!=len(self.channels) or len(table)%512:
                 raise ValueError("invalid thinning reference input")
             out.append(" ".join(map(str, (shift,len(table)//512,*ids,*table))))
         return "\n".join(out) + "\n"

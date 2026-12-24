@@ -95,6 +95,9 @@ int main(void) {
         run_program(buf,size);
 #ifdef W7_CAPTURE
 #ifdef SSA_W7_VOLUME
+#ifdef SSA_W7_ENVELOPE
+        if (buf[0]==ENVELOPE) fwrite(out,4,nout,stdout);
+#endif
         if (buf[0]==VOLUME) fwrite(out,4,nout,stdout);
 #ifdef SSA_W7_THIN
         if (buf[0]==THIN) fwrite(out,4,nout,stdout);

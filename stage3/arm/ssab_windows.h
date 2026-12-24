@@ -5,8 +5,16 @@ static void run_volume(const u32 *a,u32 words) {
     if (words<5 || received<3 || !a[1] || a[1]>512 || !a[2] || a[2]>255 ||
         !a[3] || a[3]>D_M || a[3]!=model[1]) fail(44,words);
     const u32 steps=a[1], groups=a[2], prefix=4+(a[3]+3)/4;
-    if (words<prefix+groups+5) fail(44,words);
-    const u32 *first=a+prefix+groups;
+    u32 extra=0;
+#ifdef SSA_W7_ENVELOPE
+    if (a[0]==ENVELOPE) {
+        if (groups>3) fail(44,groups);
+        envelope_groups=groups;
+        extra=1+512*groups;
+    }
+#endif
+    if (words<prefix+extra+groups+5) fail(44,words);
+    const u32 *first=a+prefix+extra+groups;
     if (!first[4] || first[4]>SLOTS) fail(44,first[4]);
     const u32 stride=8+TAG+4*first[4]+(CACHE+3)/4;
 #ifdef SSA_W7_INCREMENTAL
@@ -15,7 +23,7 @@ static void run_volume(const u32 *a,u32 words) {
     const u32 fields=10;
 #endif
     const u32 summary=fields*steps;
-    if (words!=prefix+steps*(stride+groups) || out_cap<=summary) fail(44,words);
+    if (words!=prefix+steps*(stride+groups+extra) || out_cap<=summary) fail(44,words);
     volume_map=a+4;
     for (u32 j=0;j<a[3];j++)
         if (((volume_map[j/4]>>(8*(j%4)))&255)>groups) fail(44,j);
@@ -24,9 +32,20 @@ static void run_volume(const u32 *a,u32 words) {
     out_cap-=summary;
     u64 total=0, elapsed=0;
     for (u32 i=0;i<steps;i++) {
-        const u32 *cmd=first+i*(stride+groups);
+        const u32 *cmd=first+i*(stride+groups+extra);
         if (cmd[0]!=RUN || cmd[3]!=PROPOSALS || memcmp(cmd,first,6*sizeof(u32))) fail(44,i);
         volume_scales=cmd-groups;
+#ifdef SSA_W7_ENVELOPE
+        if (extra) {
+            envelope_table=volume_scales-extra;
+            u32 shift=envelope_table[0];
+            if (shift>35 || join(cmd+6)!=((u64)1<<(shift+28))) fail(44,i);
+            for (u32 j=1;j<extra;j+=2) {
+                s64 left=envelope_table[j], right=left+(int32_t)envelope_table[j+1];
+                if (left<(1<<27) || right<(1<<27) || right>UINT32_MAX) fail(44,j);
+            }
+        }
+#endif
         continuing=i!=0;
         list_slots=reusable=0;
 #ifdef SSA_W7_INCREMENTAL

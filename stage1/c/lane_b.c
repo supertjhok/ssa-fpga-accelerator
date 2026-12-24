@@ -90,7 +90,7 @@ static void load(const char *path) {
     char tag[16];
     if (!f || fscanf(f, "%15s", tag) != 1 || strcmp(tag, "LANE_B"))
         die("expected LANE_B input");
-    int version = field(f, 1, 3);
+    int version = field(f, 1, 4);
     M = field(f, 1, 65536); N = field(f, 1, 65536);
     frac = field(f, 0, 56); ft = field(f, 1, 61);
     end = read_i64(f);
@@ -109,7 +109,7 @@ static void load(const char *path) {
     start = array(sizeof(int), N+1);
     edges = array(sizeof(int), 4*M);
     for (int k = 0; k < K; k++) {
-        if (k && version != 2) memcpy(x+k*N, x, N*sizeof(*x));
+        if (k && (version & 1)) memcpy(x+k*N, x, N*sizeof(*x));
         else for (int i = 0; i < N; i++) x[k*N+i] = field(f, 0, CMAX);
     }
     for (int i = 0; i < N; i++) {
@@ -144,7 +144,7 @@ static void load(const char *path) {
         if (r->addresses > 4) die("too many distinct counts");
         update(j);
     }
-    if (version == 3) {
+    if (version >= 3) {
         phase_shift = field(f, 0, 36);
         int groups = field(f, 1, 3);
         classes = array(sizeof(*classes), M);

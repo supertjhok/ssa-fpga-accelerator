@@ -83,6 +83,7 @@ class Schedule:
     classes: bytes
     factors: tuple
     ends: tuple
+    tables: tuple = ()  # v34 only, one (shift, *knots) per interval
 
     def lane_at(self, i):
         lane = self.program.lane
@@ -96,12 +97,15 @@ class Schedule:
         n, g = len(self.ends), len(self.factors[0])
         m = len(self.classes)
         padded = self.classes+bytes(-m % 4)
-        if 4+len(padded)//4+n*(14+4*slots+g) > net.PROG_MAX_W:
+        extra = sum(map(len,self.tables))
+        if 4+len(padded)//4+n*(14+4*slots+g)+extra > net.PROG_MAX_W:
             raise ValueError("volume schedule exceeds the 10G mailbox")
-        words = [ddr.VOLUME, n, g, m, *struct.unpack(f"<{len(padded)//4}I", padded)]
+        words = [ddr.ENVELOPE if self.tables else ddr.VOLUME, n, g, m, *struct.unpack(f"<{len(padded)//4}I", padded)]
         for i, (ticks, factors) in enumerate(zip(self.ends, self.factors, strict=True)):
             cmd = self.program.command(seed, slots, self.program.pins, first+i*slots)
             cmd[6:8] = ddr.pair(ticks)
+            if self.tables:
+                words.extend(self.tables[i])
             words.extend(factors)
             words.extend(cmd)
         return words
@@ -161,7 +165,9 @@ class Schedule:
             raise ValueError("missing interval")
         for i, window in enumerate(row["windows"]):
             ref = self.lane_at(i).run(slots, row["seed"], first=row["first"]+i*slots,
-                                      populations=state, deferred=True)
+                                      populations=state, deferred=True,
+                                      thinning=(self.tables[i][0], self.classes, self.tables[i][1:])
+                                      if self.tables else None)
             state = ref["final"]
             if (any(ref[k] != window[k] for k in ("events", "candidates", "updates"))
                     or checksum(x for pop in state for x in pop) != window["checksum"]):

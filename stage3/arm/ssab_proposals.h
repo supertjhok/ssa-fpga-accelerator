@@ -47,6 +47,13 @@ static void pack_channel(u32 j,const u32 *r) {
     packed[j][2]=high>>4;
 #endif
 #ifdef SSA_W7_THIN
+#ifdef SSA_W7_ENVELOPE
+    if (envelope_table) {
+        u32 id=(volume_map[j/4]>>(8*(j%4)))&255;
+        if (id && r[4]!=UINT32_MAX) fail(32,j);
+        packed[j][2]|=id<<25;
+    } else
+#endif
     if (thin_length) {
         u32 id=(thin_cfg[4+j/16]>>(2*(j%16)))&3;
         if (id && r[4]!=UINT32_MAX) fail(32,j);
@@ -274,6 +281,13 @@ static void load_pl(void) {
     if (REG[0]!=0x55b80101u || (REG[1]&1)) fail(39,0);
 #endif
 #ifdef SSA_W7_THIN
+#ifdef SSA_W7_ENVELOPE
+    // The local time origin and inverse-rate knots restart each interval.
+    if (envelope_table) {
+        emit(32,envelope_table[0]);
+        for (u32 i=0;i<256*envelope_groups;i++) write64(33,256+i,join(envelope_table+1+2*i));
+    }
+#endif
     if (thin_length && !warm) {
         u32 pos=4+(m+15)/16;
         emit(32,thin_cfg[3]);

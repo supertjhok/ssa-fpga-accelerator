@@ -131,17 +131,21 @@ def configurations(name):
     return (0, 1, 4, 16) if name in NETWORKS else (0, 1, 4, 16, 64)
 
 
-def measure(link, name, directory, windows, variant=VARIANT):
+def measure(link, name, directory, windows, variant=VARIANT, *, steps=None):
     model, horizon, laws, weights = case(name, directory)
     repetitions = len(SEEDS) if name in NETWORKS else 256
     ddr.require_idle(link, variant)
     thin = windows is None
+    adaptive = thin and variant == images.W7_DDR_ENVELOPE
     if thin:
-        from ssafpga import w7_thinning
-        if variant != images.W7_DDR_THIN:
-            raise ValueError("thinning requires the v33 image")
+        from ssafpga import w7_thinning, w7_envelope
+        if not adaptive and variant != images.W7_DDR_THIN:
+            raise ValueError("thinning requires the v33 or v34 image")
     start = perf_counter()
-    if thin:
+    if adaptive:
+        plan = w7_envelope.compile_model(model,horizon,laws,steps=steps)
+        p = plan.program
+    elif thin:
         plan = w7_thinning.compile_model(model,horizon,laws)
         p = plan.program
     else:
@@ -168,7 +172,10 @@ def measure(link, name, directory, windows, variant=VARIANT):
     # Replay every thinning group, plus one complete 16-slot group at
     # each window resolution. Hash all final counts outside the timer.
     row, final = saved[0]
-    if windows:
+    if adaptive:
+        for r,x in saved:
+            plan.verify(r,x)
+    elif windows:
         plan.verify(row, final)
     else:
         from stage3.run_w7_ddr import validate
@@ -179,13 +186,15 @@ def measure(link, name, directory, windows, variant=VARIANT):
     calls = []
     for r, x in saved:
         digest.update(np.asarray(x,dtype="<u4").tobytes())
-        intervals = r["windows"] if windows else [r]
+        intervals = r.get("windows",[r])
         calls.append(dict(seed=r["seed"], events=r["events"], device_s=r["device_s"],
                           load_s=sum(w["load_s"] for w in intervals),
                           candidates=sum(w["candidates"] for w in intervals),
                           updates=sum(w["updates"] for w in intervals),
                           recalibrations=sum(int(w["recalibrated"]) for w in intervals),
                           replay=r.get("thermal_replay",False), retries=r["udp"]["retries"]))
+        if thin:
+            calls[-1].update(intervals=len(intervals), misses=r.get("misses"))
         if windows and variant != VARIANT:
             calls[-1].update({k: sum(w[k] for w in intervals) for k in
                               ("incremental","evaluated","restored","written_lines","setup_beats")})
@@ -201,6 +210,11 @@ def measure(link, name, directory, windows, variant=VARIANT):
                    mean=mean, sd=sd, events=events, compile_s=compiled-start, total_s=elapsed,
                    device_s=device, events_s=events/elapsed, device_events_s=events/device,
                    load_s=sum(c["load_s"] for c in calls), calls=calls)
+    if adaptive:
+        summary.update(chosen=plan.steps, layout=p.plan, requested=steps, checked_boundaries=steps or 1,
+                       interval_checks=sum(c["intervals"] for c in calls))
+        if plan.steps > 1:
+            summary["audit_envelope"]=saved[-1][0]["windows"]
     if windows:
         summary["audit_windows"]=row["windows"]
     if name in GROWTH:
@@ -221,7 +235,7 @@ def check(row):
     if ((windows is not None and windows not in configurations(name)) or [c["seed"] for c in row["calls"]] != list(seeds)
             or row["trajectories"] != 16*len(seeds)
             or row["checked_slots"] != (row["trajectories"] if windows is None else 16)
-            or row["checked_boundaries"] != (windows or 1)
+            or row["checked_boundaries"] != (row.get("requested") or windows or 1)
             or len(row.get("audit_windows",[])) != (windows or 0)
             or sum(c["events"] for c in row["calls"]) != row["events"]
             or sum(c["device_s"] for c in row["calls"]) != row["device_s"]

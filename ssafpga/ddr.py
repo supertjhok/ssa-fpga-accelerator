@@ -13,6 +13,7 @@ from . import ddr_cache, images, net, w7
 from ssa_model.lane_b import LaneB
 from ssa_model.xoroshiro import stream_states
 
+ENVELOPE = 0x57474439
 THIN = 0x57474438
 VOLUME = 0x57474437
 BATCH = 0x57474436
@@ -222,13 +223,13 @@ def _cached_model(model, horizon, capacity, variant, cache, lane, profile):
     return program
 
 
-def _compile(model, horizon, capacity, variant, lane, profile):
+def _compile(model, horizon, capacity, variant, lane, profile, *, planner=None):
     from study.w7_partition import plan
     lane = lane or LaneB.compile(model.network, horizon)
     n, m = len(lane.initial), len(lane.channels)
     if n > w7.species_limit(variant) or m > w7.ddr_limit(variant):
         raise ValueError(f"DDR image supports {w7.species_limit(variant)} species and {w7.ddr_limit(variant)} reactions")
-    report, layouts = plan(model, horizon, capacity, extended_ddr=n > 2048)
+    report, layouts = (planner or plan)(model, horizon, capacity, extended_ddr=n > 2048)
     layout = layouts[report["chosen"]]
     if report["blocks"] > 128:
         raise ValueError("more than 128 selector blocks")
@@ -303,13 +304,13 @@ def first_fault(link, variant=images.W7_DDR_GUARD):
 def submit(link, words):
     # Allow for each independent firmware watchdog (v27 up to 360 s).
     groups = words[1] if len(words) >= 2 and words[0] == BATCH and 1 <= words[1] <= 16 else 1
-    timeout = 375*groups if words[0] in (RUN, BATCH, THIN, VOLUME) else 135
+    timeout = 375*groups if words[0] in (RUN, BATCH, THIN, ENVELOPE, VOLUME) else 135
     result = net.run_job(link, words, cb=24, batches=1, poll=.002, timeout=timeout)
-    if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] in (RUN, BATCH, THIN, VOLUME, RATES):
+    if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] in (RUN, BATCH, THIN, ENVELOPE, VOLUME, RATES):
         raise StaleModel("DDR model no longer staged")
-    if result.status == net.ST_ERROR and result.err[0] == 46 and words[0] in (RUN, BATCH, THIN, VOLUME):
+    if result.status == net.ST_ERROR and result.err[0] == 46 and words[0] in (RUN, BATCH, THIN, ENVELOPE, VOLUME):
         raise HardwareFault(result.err[1])
-    if result.status == net.ST_ERROR and result.err[0] == 51 and words[0] in (RUN, BATCH, THIN, VOLUME):
+    if result.status == net.ST_ERROR and result.err[0] == 51 and words[0] in (RUN, BATCH, THIN, ENVELOPE, VOLUME):
         raise ThermalDrift(result)
     if result.status != net.ST_DONE:
         raise net.NetError(f"DDR job failed: {result.err}")

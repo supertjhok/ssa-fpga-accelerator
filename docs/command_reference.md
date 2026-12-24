@@ -244,6 +244,12 @@ The matching board switches are `--incremental` and `--thin`.
 The latter needs its own FPGA image. Run `python study/w7_boundary.py --run 33`
 with v33 active to compare thinning, static and 16-window operation.
 
+For [v34 adaptive envelopes](w7_envelope.md), build the ARM server with
+`./stage3/arm/build_ssab.ps1 -Envelope` using the verified v33 archive.
+Load with `python stage3/run_w7_ddr.py --envelope --load --check-capacity --slots 16 --repeats 1`.
+Run `python study/w7_envelope_board.py --run 34` for the single-interval
+control and the adaptive comparison.
+
 Use `--quad` for [v21 four-way cold search](w7_ddr_quad.md),
 `--pair` for [v20 paired cold search](w7_ddr_pair.md),
 `--prefetch` for [v19 concurrent repair reads](w7_ddr_prefetch.md),
