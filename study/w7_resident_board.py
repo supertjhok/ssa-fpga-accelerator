@@ -37,7 +37,7 @@ def panel(folder,variant,order):
         yield name,(plan,edits,weights,seeds)
 
 
-def measure(link,item,mode,force):
+def measure(link,item,mode,force,*,restore=False):
     plan,edits,weights,seeds = item
     t0 = perf_counter()
     target = plan.with_rates(edits) if mode=="rates" else plan
@@ -64,6 +64,21 @@ def measure(link,item,mode,force):
                                           for w in windows),
                           recalibrations=sum(int(w["recalibrated"]) for w in windows),
                           replay=r["thermal_replay"],retries=r["udp"]["retries"]))
+        if restore:
+            initial = np.asarray(target.program.lane.initial)
+            end = np.asarray(x).reshape(16,-1)
+            cold = sum(not w.get("warm_tables",w.get("incremental")) for w in windows)
+            calls[-1].update(cold=cold,restored=sum(w["restored"] for w in windows),
+                             changed_counts=int(np.count_nonzero(end!=initial)),
+                             reused_list=bool(r.get("reused_list")))
+            if target.program.variant==images.W7_DDR_RESTORE:
+                for key in ("population_writes","bound_writes","selector_writes","hot_writes"):
+                    calls[-1][key] = sum(w[key] for w in windows)
+            else:
+                # v38 broadcasts x0 to every slot on independent launches.
+                # Warm continuation intervals already retain PL populations.
+                calls[-1].update(population_writes=16*len(initial)*max(1,cold),
+                                 bound_writes=len(initial)*len(windows))
     events = sum(c["events"] for c in calls)
     p = target.program
     return dict(mode=mode,steps=target.steps,ticket=p.ticket,tag=p.identity,policy=p.policy,

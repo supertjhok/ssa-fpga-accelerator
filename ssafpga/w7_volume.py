@@ -126,7 +126,7 @@ class Schedule:
         return self.decode(cmd,r,seed,slots,first,start,replay)
 
     def decode(self,cmd,r,seed,slots,first,start,replay):
-        width = 10 if self.program.variant == images.W7_DDR_VOLUME else 15
+        width = {images.W7_DDR_VOLUME:10, images.W7_DDR_RESTORE:19}.get(self.program.variant,15)
         offset = width*len(self.ends)
         if len(r.out) <= offset or r.records != slots:
             raise net.NetError("incomplete volume schedule")
@@ -142,7 +142,7 @@ class Schedule:
             windows.append(dict(events=e, candidates=c, updates=updates, checksum=check,
                                 load_s=(l+(h << 32))/net.GT_HZ, device_s=(a+(b << 32))/net.GT_HZ,
                                 recalibrated=recal))
-            if width == 15:
+            if width >= 15:
                 warm, touched, restored, lines, beats = r.out[j+10:j+15]
                 m = len(self.program.order)
                 if (warm not in (0,1) or (warm and (not j or recal)) or touched > m
@@ -151,6 +151,8 @@ class Schedule:
                     raise net.NetError("invalid boundary work counters")
                 windows[-1].update(incremental=bool(warm), evaluated=touched, restored=restored,
                                    written_lines=lines, setup_beats=beats)
+                if width == 19:
+                    windows[-1].update(ddr.restore_counts(r.out[j+15:j+19], len(self.program.lane.initial), slots))
         if (sum(w["events"] for w in windows) != r.events
                 or abs(sum(w["device_s"] for w in windows)-r.drain_s) > 1/net.GT_HZ
                 or windows[-1]["checksum"] != checksum(final)

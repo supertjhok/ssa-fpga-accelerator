@@ -177,7 +177,7 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
     print(slots, "slots", len(trace), "proposals", len(pauses), "pauses")
 
 
-def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, overlap, parallel, thin=False, addressed=False):
+def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, overlap, parallel, thin=False, addressed=False, restore=False):
     """Use the native firmware to produce the same HP0 commands and MIG layout as hardware."""
     import shutil
     import struct
@@ -188,7 +188,7 @@ def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, 
 
     variant = images.W7_DDR_PARALLEL if parallel else images.W7_DDR_OVERLAP if overlap else images.W7_DDR_SPARSE if sparse else images.W7_DDR_EXT if ext else images.W7_DDR_GUARD if guard else images.W7_DDR_COMPACT if compact else images.W7_DDR_WINDOW if window else images.W7_DDR_II2
     if thin:
-        variant = images.W7_DDR_OFFSET if addressed else images.W7_DDR_THIN
+        variant = images.W7_DDR_RESTORE if restore else images.W7_DDR_OFFSET if addressed else images.W7_DDR_THIN
         from ssafpga import w7_thinning
         from study.w7_volume_board import case
         model, duration, laws, _ = case(path, HERE.parent/"stage3/build/mixed")
@@ -226,6 +226,8 @@ def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, 
         flags.extend(["VOLUME", "INCREMENTAL", "THIN"])
     if addressed:
         flags.extend(["ENVELOPE","GROUPS","COMPILED","RESIDENT","OFFSET"])
+    if restore:
+        flags.append("RESTORE")
     fw = build/"activity.exe"
     subprocess.run([gcc, "-O2", "-std=c11", "-DW7_ACTIVITY", *("-DSSA_W7_"+s for s in flags),
                     str(HERE.parent/"stage3/arm/test_ddr.c"), "-o", str(fw)], env=env, check=True)
@@ -272,6 +274,7 @@ if __name__ == "__main__":
     parser.add_argument("--quad", action="store_true")
     parser.add_argument("--burst", action="store_true")
     parser.add_argument("--ii2", action="store_true")
+    parser.add_argument("--restore", action="store_true", help="v39 incremental state restoration")
     parser.add_argument("--offset", action="store_true", help="v38 addressed PL DRAM updates")
     parser.add_argument("--thin", action="store_true", help="--activity selects a volume case name")
     parser.add_argument("--parallel", action="store_true")
@@ -291,7 +294,7 @@ if __name__ == "__main__":
     if args.no_saif and not args.activity:
         parser.error("--no-saif requires --activity")
     # Each generation retains the preceding generation's features.
-    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2", "window", "compact", "guard", "ext", "sparse", "overlap", "parallel", "thin", "offset")
+    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2", "window", "compact", "guard", "ext", "sparse", "overlap", "parallel", "thin", "offset", "restore")
     enabled = [name for name in releases if getattr(args, name)]
     suffix = ""
     if enabled:
@@ -351,7 +354,7 @@ if __name__ == "__main__":
             raise SystemExit(out[-2000:])
         print(next(line for line in out.splitlines() if "PASS addressed descriptor" in line))
     if args.activity:
-        activity(build, args.activity, args.horizon, args.window, args.compact, args.guard, args.ext, args.sparse, args.bounds, args.overlap, args.parallel, args.thin, args.offset)
+        activity(build, args.activity, args.horizon, args.window, args.compact, args.guard, args.ext, args.sparse, args.bounds, args.overlap, args.parallel, args.thin, args.offset, args.restore)
         run([tool("xvlog"), "-sv", *defines, "-d", "DDR_ACTIVITY", *sources], build)
         run([tool("xelab"), "-O3", "-debug", "typical", "tb_lane_b_ddr", "-s", "activity"], build)
         (build/"trace.tcl").write_text("run all\n"*3 + "quit\n" if args.no_saif else """run all

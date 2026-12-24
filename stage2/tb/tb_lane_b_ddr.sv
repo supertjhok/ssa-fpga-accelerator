@@ -42,6 +42,11 @@ module tb_lane_b_ddr;
 `else
     localparam bit WINDOW=0;
 `endif
+`ifdef DDR_RESTORE
+    localparam bit RESTORE=1;
+`else
+    localparam bit RESTORE=0;
+`endif
 `ifdef DDR_OFFSET
     localparam bit OFFSET=1;
 `else
@@ -118,7 +123,7 @@ module tb_lane_b_ddr;
     wire hold_reads;
     wire [255:0] dram_payload,dram_result;
     wire [31:0] thermal;
-    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT),.SPARSE(SPARSE),.OVERLAP(OVERLAP),.PARALLEL(PARALLEL),.THIN(THIN),.OFFSET(OFFSET)) dut (.*);
+    lane_b_ddr #(.AUTO(AUTO!=0),.HP(HP),.MIG(MIG),.PIPE(PIPE),.FLOW(FLOW),.WIDE(WIDE),.PREFETCH(PREFETCH),.PAIR(PAIR),.QUAD(QUAD),.BURST(BURST),.II2(II2),.WINDOW(WINDOW),.COMPACT(COMPACT),.GUARD(GUARD),.EXT(EXT),.SPARSE(SPARSE),.OVERLAP(OVERLAP),.PARALLEL(PARALLEL),.THIN(THIN),.OFFSET(OFFSET),.RESTORE(RESTORE)) dut (.*);
     always #2.5 clk = !clk;
     integer f, op, addr, line_no=0, cold=0, refreshes=0;
     logic [31:0] payload [6];
@@ -337,6 +342,17 @@ module tb_lane_b_ddr;
         repeat (2) @(negedge clk);
     endtask
     integer fast_count=0;
+    bit [8191:0] expected_groups;
+    bit [127:0] expected_bounds;
+    if (RESTORE) always @(posedge clk) begin
+        if (rst || dut.init) begin
+            expected_groups='0;
+            expected_bounds='0;
+        end else begin
+            if (dut.auto_patch) expected_groups[dut.leaf[18:6]]=1;
+            if (dut.auto_range) expected_bounds[dut.auto_species[11:5]]=1;
+        end
+    end
     int expected_updates[128], expected_patches[128];
     if (OVERLAP) begin : check_overlap
         integer fence;
@@ -374,6 +390,19 @@ module tb_lane_b_ddr;
             prof[1] !== (PARALLEL ? 0 : issued) || prof[0]+prof[4]>elapsed || prof[7]>issued)
             $fatal(1,"bad II2 launch, gap, wait or drain accounting");
         fast_count += prof[7];
+        if (RESTORE) begin
+            logic [31:0] word;
+            for (int i=0;i<256;i++) begin
+                rd(1024+i,word);
+                if (word!==expected_groups[32*i +: 32]) $fatal(1,"bad selector mask %d",i);
+            end
+            for (int i=0;i<4;i++) begin
+                rd(768+i,word);
+                if (word!==expected_bounds[32*i +: 32]) $fatal(1,"bad range mask %d",i);
+            end
+            $display("W7 block totals %d dirty groups %d bound regions",
+                     $countones(expected_groups),$countones(expected_bounds));
+        end
         if (OVERLAP) begin
             int updates, patches, sum_u, sum_p;
             if (PARALLEL) begin

@@ -53,7 +53,7 @@ def _limits(base, steps):
 def tighten(base, steps):
     """Compile local maxima and local inverse-rate tables, sharing one upload."""
     if base.program.variant not in images.ENVELOPE_IMAGES or type(steps) is not int or not _limits(base,steps):
-        raise ValueError("expected a v34-v38 plan and 1, 2, 4, 8, 16 or 32 representable intervals")
+        raise ValueError("expected a v34-v39 plan and 1, 2, 4, 8, 16 or 32 representable intervals")
     if steps == 1:
         return base
     shift = base.shift-(steps.bit_length()-1)
@@ -245,7 +245,7 @@ class Adaptive:
 
 def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=None,
                   selector="auto",history=None,variant=images.W7_DDR_ENVELOPE,cache=None):
-    """Build an ensemble on a v34-v38 server. Use steps to fix the interval count.
+    """Build an ensemble on a v34-v39 server. Use steps to fix the interval count.
 
     Auto selection reuses local work counters. Set history=False to start
     fresh, or pass a directory for isolated feedback. selector="v34" replays
@@ -253,7 +253,7 @@ def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=No
     model cache by default. Set cache=False or choose a cache directory.
     """
     if variant not in images.ENVELOPE_IMAGES:
-        raise ValueError("expected a v34-v38 envelope server")
+        raise ValueError("expected a v34-v39 envelope server")
     if history is True:
         history = None
     if selector not in ("auto","v34"):

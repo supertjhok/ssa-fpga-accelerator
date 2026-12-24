@@ -16,6 +16,7 @@ param(
     [switch]$Burst,
     [switch]$II2,
     [switch]$Window,
+    [switch]$Restore,
     [switch]$Offset,
     [switch]$Resident,
     [switch]$Compiled,
@@ -33,6 +34,7 @@ param(
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
+if ($Restore) { $Offset = [switch]$true }
 if ($Offset) { $Resident = [switch]$true }
 if ($Resident) { $Compiled = [switch]$true }
 if ($Compiled) { $Groups = [switch]$true }
@@ -205,6 +207,11 @@ try {
                                 $dest = "stage3/build/img_w7_ddr_offset_net"
                                 $version = 38
                                 $defs += "-DSSA_W7_OFFSET"
+                                if ($Restore) {
+                                    $dest = "stage3/build/img_w7_ddr_restore_net"
+                                    $version = 39
+                                    $defs += "-DSSA_W7_RESTORE"
+                                }
                             }
                         }
                     }

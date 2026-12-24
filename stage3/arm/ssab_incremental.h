@@ -34,6 +34,9 @@ static void advance_bounds(void) {
         edited[j/32]|=1u<<(j%32);
         pending[j/32]|=1u<<(j%32);
         changed[owner[j]/32]|=1u<<(owner[j]%32);
+#ifdef SSA_W7_RESTORE
+        mark_group(j);
+#endif
         rate_end=j+1;
     }
     // Apply decreases first, avoiding an artificial transient overflow.
@@ -45,6 +48,9 @@ static void advance_bounds(void) {
             u64 next=rate(j,hi);
             if (next==masses[j]) continue;
             changed[owner[j]/32]|=1u<<(owner[j]%32);
+#ifdef SSA_W7_RESTORE
+            mark_group(j);
+#endif
             if (next<masses[j]) set_mass(j,next,0);
             else { work[count]=j; larger[count++]=next; }
         }

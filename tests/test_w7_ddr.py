@@ -333,7 +333,8 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:26] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_VOLUME, images.W7_DDR_INCREMENTAL, images.W7_DDR_THIN, images.W7_DDR_ENVELOPE, images.W7_DDR_GROUPS, images.W7_DDR_COMPILED, images.W7_DDR_RESIDENT, images.W7_DDR_OFFSET, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    expected = (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_VOLUME, images.W7_DDR_INCREMENTAL, images.W7_DDR_THIN, images.W7_DDR_ENVELOPE, images.W7_DDR_GROUPS, images.W7_DDR_COMPILED, images.W7_DDR_RESIDENT, images.W7_DDR_OFFSET, images.W7_DDR_RESTORE, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:len(expected)] == expected
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())
@@ -886,6 +887,77 @@ def test_sparse_policy_switch(sparse_capture):
     assert b"error 44" in sparse_capture(*p.chunks(), bad).stderr
 
 
+def test_restore_commands(tmp_path_factory):
+    """Run the actual warm builder and compare every changed payload with a cold load."""
+    flags = ("PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 "
+             "WINDOW COMPACT GUARD EXT SPARSE OVERLAP PARALLEL VOLUME INCREMENTAL THIN "
+             "ENVELOPE GROUPS COMPILED RESIDENT OFFSET RESTORE")
+    capture = build(tmp_path_factory,"-DW7_CAPTURE","-DW7_CAPTURE_RESTORE",*["-DSSA_W7_"+s for s in flags.split()])
+    r = Reaction({0:1},{0:1},.125,.125,"k")
+    nw = Network("restore",["a","b","c"],[5,8,0],[r]*4101,{})
+    p = ddr.compile_model(SimpleNamespace(network=nw),1.,4096,images.W7_DDR_RESTORE,
+                          cache=False,bounds="legacy")
+    assert p.sizes==[4096,5]
+    q = p.reprice({p.order[j]:replace(r,c=.25) for j in (64,65,4099)},profile=dict(sparse=False))
+
+    def frames(*requests):
+        result = capture(*requests)
+        result.check_returncode()
+        raw = result.stdout
+        while raw:
+            size, = struct.unpack_from("<I",raw)
+            writes = {}
+            data = [0]*6
+            for value,reg in struct.iter_unpack("<II",raw[4:4+size*8]):
+                if 16<=reg<=21:
+                    data[reg-16]=value
+                elif reg in (3,4,5,6,7,24,27,31,35):
+                    payload = data[:1] if reg==3 else data[4:] if reg in (27,35) else (
+                        data[:] if reg in (7,24) else data[:2])
+                    assert value not in writes.setdefault(reg,{})
+                    writes[reg][value]=payload
+            yield writes,struct.unpack_from("<5I",raw,4+size*8)
+            raw = raw[24+size*8:]
+
+    launch = p.command(73,3,[0,1])
+    target = q.command(74,5,[0,1])
+    (_,cold),(warm,counters) = frames(*p.chunks(),launch,q.rate_request,target)
+    (full,_), = frames(*q.chunks(),target)
+    assert cold[:2]==(9,3)
+    # Two changed endpoints and every population of two newly active slots.
+    assert set(warm[3])=={0,8193,12288,12289,12290,16384,16385,16386}
+    affected = set(range(64,128)) | set(range(4032,4096)) | set(range(4096,4101))
+    assert set(warm[7])==set(warm[24])=={64,65,4099}
+    assert set(warm[35])==set(warm[27])==affected-set(warm[7])
+    assert set(warm[31])=={1,63,64}
+    assert set(warm[5])=={1,2,4,8,16,32,64}
+    expected = set()
+    for j in affected:
+        leaf = 4096+j%4096
+        while leaf>1:
+            if not leaf%2:
+                expected.add((j//4096)*4096+leaf//2)
+            leaf//=2
+    assert set(warm[6])==expected
+    assert counters==(8,3,len(expected)+7,len(affected),0)
+    for reg,values in warm.items():
+        for key,data in values.items():
+            reference = full[{27:24,35:7}.get(reg,reg)][key]
+            assert data==reference[-len(data):]
+    # Replacing a pin restores its complete bank. A second repeat reuses the
+    # group command stream. A rate edit must retire that cached group.
+    switched = p.command(76,3,[1,0])
+    t = p.reprice({p.order[4095]:replace(r,c=.375)},profile=dict(sparse=False))
+    edit = t.command(76,3,[1,0])
+    _,(moved,move_counts),(a,ac),(b,bc),(patched,pc),(reset,reset_counts) = frames(
+        *p.chunks(),launch,switched,switched,switched,t.rate_request,edit,edit)
+    assert len(moved[7])==4101 and 35 not in moved and move_counts[0]==2
+    assert a==b and ac[-1]==0 and bc[-1]==1
+    assert pc[-1]==0 and patched[7][8191]==reset[7][8191]
+    # The sixth launch simulates a temperature drift and reloads all slots.
+    assert reset_counts==cold and len(reset[3])==9
+
+
 def test_offset_firmware(tmp_path_factory):
     flags = ("PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 "
              "WINDOW COMPACT GUARD EXT SPARSE OVERLAP PARALLEL VOLUME INCREMENTAL THIN "
@@ -962,16 +1034,19 @@ def test_resident_firmware(tmp_path_factory):
     assert warm[-len(q.words)-2:]==[*q.words,2,2]
 
 
-def test_group_firmware(tmp_path_factory):
+@pytest.mark.parametrize("variant",[images.W7_DDR_GROUPS,images.W7_DDR_RESTORE])
+def test_group_firmware(tmp_path_factory,variant):
     from ssafpga import w7_envelope as E, w7_groups as G
     from study.w7_volume_board import case
     flags = ("PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 "
              "WINDOW COMPACT GUARD EXT SPARSE OVERLAP PARALLEL VOLUME INCREMENTAL THIN ENVELOPE GROUPS COMPILED")
+    if variant==images.W7_DDR_RESTORE:
+        flags+=" RESIDENT OFFSET RESTORE"
     capture = build(tmp_path_factory, "-DW7_CAPTURE", "-DW7_CAPTURE_STREAMS",
                     *["-DSSA_W7_"+s for s in flags.split()])
     model,T,laws,_ = case("Lu",None)
     for n,slots in ((1,16),(8,3),(32,16)):
-        plan = E.compile_model(model,T,laws,variant=images.W7_DDR_GROUPS,steps=n).schedule
+        plan = E.compile_model(model,T,laws,variant=variant,steps=n).schedule
         chunks = list(plan.program.chunks())
         probe = [ddr.PROBE,plan.program.ticket,len(plan.program.words),*plan.program.identity]
         wrong = []
@@ -992,6 +1067,21 @@ def test_group_firmware(tmp_path_factory):
         pos = 0
         for i in range(3):
             assert raw[pos] >= 44
+            if variant==images.W7_DDR_RESTORE:
+                start = pos+5
+                size = len(plan.program.lane.initial)
+                if n>1:
+                    assert raw[start+15]==slots*size
+                    assert all(raw[start+19*w+15]==0 for w in range(1,n))
+                    start+=19*n
+                pop,bounds,nodes,hot = raw[start+44:start+48]
+                if n>1:
+                    assert pop==0 and bounds==size
+                elif not i:
+                    assert pop==slots*size and bounds==size and hot==len(plan.program.order)
+                else:
+                    assert pop==sum(x!=0 for x in plan.program.lane.initial)*slots
+                    assert bounds==nodes==hot==0
             pos += raw[pos]+5
         assert raw[pos:] == plan.command(seeds[-1],slots,17)
         for index,value in ((1,0),(1,257),(2,0),(2,2**32-1),(3,ddr.BATCH)):

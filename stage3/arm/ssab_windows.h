@@ -17,7 +17,9 @@ static void run_volume(const u32 *a,u32 words) {
     const u32 *first=a+prefix+extra+groups;
     if (!first[4] || first[4]>SLOTS) fail(44,first[4]);
     const u32 stride=8+TAG+4*first[4]+(CACHE+3)/4;
-#ifdef SSA_W7_INCREMENTAL
+#ifdef SSA_W7_RESTORE
+    const u32 fields=15+RESTORE_FIELDS;
+#elif defined(SSA_W7_INCREMENTAL)
     const u32 fields=15;
 #else
     const u32 fields=10;
@@ -67,6 +69,9 @@ static void run_volume(const u32 *a,u32 words) {
 #ifdef SSA_W7_INCREMENTAL
         s[10]=warm; s[11]=warm ? reevaluated : m; s[12]=restored;
         s[13]=written_lines; s[14]=used;
+#ifdef SSA_W7_RESTORE
+        memcpy(s+15,out+44,RESTORE_FIELDS*sizeof(u32));
+#endif
 #endif
         total+=events;
         elapsed+=drain_ticks;

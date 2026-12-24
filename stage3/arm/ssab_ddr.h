@@ -23,7 +23,9 @@ enum { ADDR_BITS=11 };
 enum { D_N=1<<ADDR_BITS, BLOCKS=128, LEAVES=4096, SLOTS=16, MAX_COUNT=0xffffff,
        COEFF=3072, MODEL_WORDS=3+BLOCKS+D_N+9*D_M+COEFF,
        RATES=0x57474434, STAGE=0x57474431, RUN=0x57474432, SOFTWARE=129, NO_PIN=128,
-#ifdef SSA_W7_PARALLEL
+#ifdef SSA_W7_RESTORE
+       TAG=4, HEADER=48, THERMAL=0x57474433
+#elif defined(SSA_W7_PARALLEL)
        TAG=4, HEADER=44, THERMAL=0x57474433
 #elif defined(SSA_W7_II2)
        TAG=4, HEADER=41, THERMAL=0x57474433
@@ -346,6 +348,9 @@ static void prepare(void) {
         if (initial[i]>MAX_COUNT) fail(32,i);
         interval(i,initial[i],initial[i]);
     }
+#ifdef SSA_W7_RESTORE
+    if (!warm)
+#endif
     for (u32 k=0;k<slots;k++) memcpy(counts[k],initial,4*n);
     }
     memset(clock_at,0,sizeof clock_at);
@@ -507,6 +512,9 @@ static void run_program(const u32 *a,u32 words) {
             packed[j][3]=rx[9*j]=a[i+1];
             update(j,0);
             changed[b/32]|=1u<<(b%32);
+#ifdef SSA_W7_RESTORE
+            mark_group(j);
+#endif
 #ifdef SSA_W7_OFFSET
             edited[j/32]|=1u<<(j%32);
 #endif
@@ -597,8 +605,10 @@ static void run_program(const u32 *a,u32 words) {
     if (warm && !refreshed && !memcmp(pin,last_pin,sizeof pin)) {
         if (out_cap<result_header()+blocks+result_words(n,slots)) fail(30,m);
         memset(selections,0,sizeof selections);
+#ifndef SSA_W7_RESTORE
         // Counts are read back in place. Restore the initial row for broadcast.
         memcpy(counts[0],channels-n,4*n);
+#endif
         load_pl();
     } else
 #endif
@@ -612,6 +622,9 @@ static void run_program(const u32 *a,u32 words) {
 #ifdef SSA_W7_DDR_AUTO
     if (mode==PROPOSALS) {
         memcpy(last_pin,pin,sizeof pin);
+#ifdef SSA_W7_RESTORE
+        last_slots=slots;
+#endif
         reusable=1;
     }
 #endif
@@ -659,6 +672,12 @@ static void run_program(const u32 *a,u32 words) {
 #ifdef SSA_W7_OVERLAP
 #ifdef SSA_W7_PARALLEL
     for (u32 i=0;i<3;i++) out[41+i]=mode==PROPOSALS ? REG[156+i] : 0;
+#endif
+#ifdef SSA_W7_RESTORE
+    out[44]=mode==PROPOSALS ? pop_writes : 0;
+    out[45]=mode==PROPOSALS ? bound_writes : 0;
+    out[46]=mode==PROPOSALS ? node_writes : 0;
+    out[47]=mode==PROPOSALS ? hot_writes : 0;
 #endif
     // Only transfer active pages, with zeros for the software path.
     for (u32 b=0;b<blocks;b++) {

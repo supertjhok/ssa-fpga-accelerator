@@ -244,6 +244,13 @@ The matching board switches are `--incremental` and `--thin`.
 The latter needs its own FPGA image. Run `python study/w7_boundary.py --run 33`
 with v33 active to compare thinning, static and 16-window operation.
 
+For [v39 incremental selector and population restoration](w7_restore.md),
+build FPGA selector 24 and the ARM server with
+`./stage3/arm/build_ssab.ps1 -Restore`. Use
+`python stage3/run_w7_ddr.py --restore --load --check-capacity --slots 16 --repeats 1`
+to load the image and exercise it over 10G. Select
+`variant=images.W7_DDR_RESTORE` for prepared ensembles.
+
 For [v38 addressed PL DDR descriptor writes](w7_offset.md), build FPGA
 selector 23 and the ARM server with `./stage3/arm/build_ssab.ps1 -Offset`.
 Load and check with

@@ -81,6 +81,9 @@ static u32 reusable,warm,refreshed,restored,changed[4],last_pin[CACHE];
 // Two immutable records per tagged DDR line. Masses remain in BRAM.
 static u32 spill[D_M-LOCAL_META][4] __attribute__((aligned(128)));
 #endif
+#ifdef SSA_W7_RESTORE
+#include "ssab_restore.h"
+#endif
 static void load_repair_tables(void) {
     restored=0;
     if (!warm) {
@@ -101,11 +104,25 @@ static void load_repair_tables(void) {
         Block p=page[id];
 #ifdef SSA_W7_DDR_HP
         u32 level=p.base<64 ? 1 : p.base/64;
-        for (u32 g=0;g*64<p.size;g++)
-            write64(31,(id<<6)|g,sub[p.offset+level+g]);
+        for (u32 g=0;g*64<p.size;g++) {
+#ifdef SSA_W7_RESTORE
+            if (!((dirty_groups[id]>>g)&1)) continue;
 #endif
+            write64(31,(id<<6)|g,sub[p.offset+level+g]);
+        }
+#endif
+#ifndef SSA_W7_RESTORE
         restored+=p.size;
+#endif
         for (u32 k=0;k<p.size;k++) {
+#ifdef SSA_W7_RESTORE
+            if (!(k%64)) {
+                u64 bit=1ull<<(k/64);
+                if (!(dirty_groups[id]&bit)) { k+=63; continue; }
+                if (streamed[id]&bit) { restored+=64; k+=63; continue; }
+            }
+            restored++;
+#endif
             u32 j=p.first+k;
             int reload=!warm;
 #ifdef SSA_W7_BURST
@@ -179,7 +196,10 @@ static void refresh_cold(u32 id) {
 // A repeated restore list has a variable job/seed prefix and a constant
 // body. Only reuse it when every skipped page is still clean, the
 // destination banks match and every stream will be reinitialized.
-static u32 list_slots,list_mask[4],list_size,reused_list;
+static u32 list_slots,list_size;
+#ifndef SSA_W7_RESTORE
+static u32 list_mask[4],reused_list;
+#endif
 static void publish_setup(u32 words) {
     // HP0 is noncoherent. Publish whole cache lines before the doorbell.
     if (!warm) Xil_DCacheFlushRange((INTPTR)packed,m*sizeof packed[0]);
@@ -240,7 +260,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_OFFSET)
+#if defined(SSA_W7_RESTORE)
+    if (REG[0]!=0x55cd0101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_OFFSET)
     if (REG[0]!=0x55cc0101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_THIN)
     if (REG[0]!=0x55cb0101u || (REG[1]&1)) fail(39,0);
@@ -285,7 +307,11 @@ static void load_pl(void) {
     if (REG[0]!=0x55b90101u || (REG[1]&1)) fail(39,0);
 #endif
     // Save this before init clears the PL stale bitmap.
+#ifdef SSA_W7_RESTORE
+    collect_groups();
+#else
     if (warm) for (u32 w=0;w<4;w++) changed[w]|=REG[28+w];
+#endif
 #else
     if (REG[0]!=0x55b80101u || (REG[1]&1)) fail(39,0);
 #endif
@@ -309,6 +335,11 @@ static void load_pl(void) {
         emit(19,rng[k].b>>32);
         write64(2,k,rng[k].a);
     }
+#ifdef SSA_W7_RESTORE
+    // Even equal page masks can describe different group and slot deltas.
+    reused_list=0;
+    restore_populations();
+#else
 #ifdef SSA_W7_DDR_HP
     reused_list=warm && slots==list_slots && !memcmp(pin,last_pin,sizeof pin) &&
                 !memcmp(changed,list_mask,sizeof changed);
@@ -346,13 +377,21 @@ static void load_pl(void) {
         emit(16,counts[0][i]);
         for (u32 k=0;k<slots;k++) emit(3,(k<<ADDR_BITS)|i);
     }
+#endif
 #ifdef SSA_W7_DDR_AUTO
     load_repair_tables();
 #endif
+#ifdef SSA_W7_RESTORE
+    restore_root();
+#else
     for (u32 k=1;k<BLOCKS;k++) write64(5,k,global[2*k]);
+#endif
     for (u32 b=0;b<CACHE;b++) if (pin[b]<blocks) {
-        Block p=page[pin[b]];
         emit(9,(b<<8)|128|pin[b]);
+#ifdef SSA_W7_RESTORE
+        restore_bank(b);
+#else
+        Block p=page[pin[b]];
 #ifdef SSA_W7_DDR_AUTO
         if (warm && pin[b]==last_pin[b] && !(changed[pin[b]/32]&(1u<<(pin[b]%32)))) continue;
 #endif
@@ -368,14 +407,21 @@ static void load_pl(void) {
 #endif
         for (u32 k=1;k<LEAVES;k++) write64(6,(b<<12)|k,sub[p.offset+2*k]);
         for (u32 k=0;k<p.size;k++) load_rx(7,(b<<12)|k,p.first+k);
+#endif
     }
 #ifdef SSA_W7_DDR_AUTO
     memset(changed,0,sizeof changed);
+#ifdef SSA_W7_RESTORE
+    memset(dirty_groups,0,sizeof dirty_groups);
+#endif
 #ifdef SSA_W7_DDR_HP
     while (used%16) emit(0,0);
     list_size=used;
     publish_setup(used);
     wait_pl(ticks());
+#ifdef SSA_W7_RESTORE
+    if (warm && !volume_map) publish_groups();
+#endif
 #ifdef SSA_W7_MIG
 #ifdef SSA_W7_BURST
     if (warm && rate_end) {

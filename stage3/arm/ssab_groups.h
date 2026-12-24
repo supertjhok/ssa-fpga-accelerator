@@ -33,7 +33,11 @@ static void run_groups(u32 *a,u32 words) {
         // command, descriptor, geometry, timing and stream checks.
         if (i) {
             u32 steps=cmd[0]==THIN ? 1 : cmd[1];
+#ifdef SSA_W7_RESTORE
+            u32 summary=cmd[0]==THIN ? 0 : (15+RESTORE_FIELDS)*steps;
+#else
             u32 summary=cmd[0]==THIN ? 0 : 15*steps;
+#endif
             u32 worst=summary+result_header()+blocks+result_words(n,slots);
             if (cap-pos<5+worst) break;
             u32 stride=8+TAG+4*slots+(CACHE+3)/4;

@@ -7,7 +7,7 @@
 #include <io.h>
 #include <fcntl.h>
 #endif
-static uint32_t mock_regs[768], output_storage[65536], *out=output_storage, nout, out_cap=65536, records, nsp, nval;
+static uint32_t mock_regs[1280], output_storage[65536], *out=output_storage, nout, out_cap=65536, records, nsp, nval;
 static uint64_t events, drain_ticks;
 #define REG mock_regs
 #ifdef SSA_W7_DDR_HP
@@ -69,7 +69,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_OFFSET)
+#if defined(SSA_W7_RESTORE)
+    REG[0]=0x55cd0101u;
+#elif defined(SSA_W7_OFFSET)
     REG[0]=0x55cc0101u;
 #elif defined(SSA_W7_THIN)
     REG[0]=0x55cb0101u;
@@ -117,11 +119,30 @@ int main(void) {
 #ifdef SSA_W7_MIG
         // Inject +/-24 and +/-25 XADC counts without touching hardware.
         if (buf[0]==RUN) {
+#ifdef W7_CAPTURE_RESTORE
+            static const int drift[]={0,0,0,0,0,25};
+#else
             static const int drift[]={0,24,25,-24,-25,0};
+#endif
             REG[133]=(REG[133]&0xfffff000)|(2600+drift[runs++%6]);
         }
         run_program(buf,size);
-#ifdef W7_CAPTURE
+#ifdef W7_CAPTURE_RESTORE
+        if (buf[0]==RUN) {
+            fwrite(&used,4,1,stdout);
+            fwrite(commands,8,used,stdout);
+            fwrite(out+44,4,RESTORE_FIELDS,stdout);
+            fwrite(&reused_list,4,1,stdout);
+            // Supply a complete synthetic endpoint and the two PL dirty
+            // maps for the *next* launch. Exercise the high mask word.
+            for (u32 k=0;k<slots;k++) memcpy(counts[k],channels-n,4*n);
+            counts[0][0]++;
+            counts[2][1]++;
+            REG[28]=1;
+            REG[SELECTOR_MAP+1]=1u<<31;
+            REG[BOUNDS_MAP]=1;
+        }
+#elif defined(W7_CAPTURE)
 #ifdef SSA_W7_VOLUME
 #ifdef SSA_W7_ENVELOPE
 #ifdef SSA_W7_RESIDENT

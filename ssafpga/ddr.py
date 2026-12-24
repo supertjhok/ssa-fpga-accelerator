@@ -428,6 +428,13 @@ def _expand(out, start, n, slots):
     return out[:10] + [n] + out[11:start] + flat
 
 
+def restore_counts(values, n, slots):
+    pop, bounds, nodes, hot = values
+    if (pop > n*slots or bounds > n or nodes > 127+5*4095 or hot > 5*4096):
+        raise net.NetError("invalid incremental restoration counters")
+    return dict(population_writes=pop, bound_writes=bounds, selector_writes=nodes, hot_writes=hot)
+
+
 def decode(program, command, out):
     slots, mode = command[4], command[3]
     n, count = len(program.lane.initial), len(program.sizes)
@@ -438,6 +445,7 @@ def decode(program, command, out):
     header = {
         **dict.fromkeys(images.PREFETCH_IMAGES, 33), **dict.fromkeys(images.II2_IMAGES, 41),
         images.W7_DDR_OVERLAP: 41+2*count, **dict.fromkeys(images.PARALLEL_IMAGES, 44+2*count),
+        images.W7_DDR_RESTORE: 48+2*count,
         images.W7_DDR_WIDE: 30, images.W7_DDR_FLOW: 27,
         images.W7_DDR_PIPE: 23, images.W7_DDR_MIG: 22, images.W7_DDR_HP: 18, images.W7_DDR_AUTO: 16,
     }.get(program.variant, HEADER)
@@ -450,6 +458,8 @@ def decode(program, command, out):
     row = dict(bounds=program.policy, candidates=out[0], barriers=out[1], scans=out[2], updates=out[3],
                hits=out[4], misses=out[5], patches=out[6], mode=mode, pins=pins,
                load_s=(out[8] | out[9] << 32)/net.GT_HZ, selections=out[header:header+count])
+    if program.variant == images.W7_DDR_RESTORE:
+        row.update(restore_counts(out[44:48], n, slots))
     parallel = program.variant in images.PARALLEL_IMAGES
     if program.variant in images.PROFILE_IMAGES and mode == PROPOSALS:
         for field, start in (("updates", header-2*count), ("patches", header-count)):

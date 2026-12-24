@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, PARALLEL=0, THIN=0, OFFSET=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, PARALLEL=0, THIN=0, OFFSET=0, RESTORE=0) (
     output wire dram_req,dram_wr,
     output wire hold_reads,
     output wire [15:0] dram_line,
@@ -249,7 +249,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         logic [191:0] q, held;
         always_ff @(posedge clk) begin
             if (fill && op_addr == 7) desc[op_data[11:0]] <= data[127:0];
-            if ((fill && op_addr == 7) || update)
+            if ((fill && (op_addr == 7 || (RESTORE && op_addr == 35))) || update)
                 masses[update ? key[11:0] : op_data[11:0]] <=
                     update ? (AUTO ? new_mass : data[127:64]) : data[191:128];
             rd <= index; // 53
@@ -598,6 +598,13 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         end
         for (genvar i=0;i<8;i++) assign snapshot[i] = saved[i];
     end
+    // The ARM samples the completed job before HP0 init clears the maps.
+    wire [31:0] restore_word;
+    if (RESTORE) begin : restore
+        lane_b_restore_map tracker (.clk,.rst,.init,.patch(auto_patch),.key,
+            .range_we(auto_range),.species(auto_species),.addr(bus_addr[7:0]),
+            .groups(bus_addr[10]),.word(restore_word));
+    end else assign restore_word = 0;
     wire [3:0] which = bus_addr[5:2];
     always_ff @(posedge clk) begin
         bus_rvalid <= bus_re && !peek;
@@ -647,11 +654,53 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         if (PARALLEL && bus_addr==157) bus_rdata <= zero_patches;
         if (PARALLEL && bus_addr==158) bus_rdata <= adjacent_issues;
         if (OVERLAP && bus_addr[11:8]==2) bus_rdata <= block_profile;
+        if (RESTORE && (bus_addr[11:8]==4 || bus_addr[11:2]==10'd192))
+            bus_rdata <= restore_word;
         if (result && !busy) begin
             bus_rvalid <= 1;
             bus_rdata <= {8'd0,counts[23:0]};
         end
         if (rst) bus_rvalid <= 0;
     end
+endmodule
+// One independent LUTRAM column per 64-leaf group. A write of 1 is
+// idempotent, including adjacent commits to different groups of one block.
+// A short setup that overlaps clearing falls back to full affected pages.
+module lane_b_restore_map (
+    input wire clk,rst,init,patch,range_we,groups,
+    input wire [18:0] key,
+    input wire [11:0] species,
+    input wire [7:0] addr,
+    output wire [31:0] word
+);
+    logic [7:0] clear_row;
+    logic fallback,mark;
+    logic [12:0] index;
+    logic [127:0] bounds;
+    wire clearing = !clear_row[7];
+    always_ff @(posedge clk) begin
+        index <= key[18:6];
+        mark <= patch && !rst && !init;
+        if (rst || init) begin
+            clear_row <= 0;
+            fallback <= 0;
+            bounds <= 0;
+        end else begin
+            if (clearing) clear_row <= clear_row+1'b1;
+            if (clearing && mark) fallback <= 1;
+            if (range_we) bounds[species[11:5]] <= 1;
+        end
+    end
+    wire [63:0] mask;
+    for (genvar i=0;i<64;i++) begin : columns
+        (* ram_style="distributed" *) logic dirty [128];
+        always_ff @(posedge clk)
+            if (clearing || (mark && index[5:0]==i))
+                dirty[clearing ? clear_row[6:0] : index[12:6]] <= !clearing;
+        assign mask[i] = dirty[addr[7:1]];
+    end
+    assign word = groups ? ((clearing || fallback) ? 32'hffffffff :
+                            (addr[0] ? mask[63:32] : mask[31:0])) :
+                            bounds[32*addr[1:0] +: 32];
 endmodule
 `default_nettype wire
