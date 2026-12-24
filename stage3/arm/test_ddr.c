@@ -96,6 +96,9 @@ int main(void) {
 #ifdef W7_CAPTURE
 #ifdef SSA_W7_VOLUME
 #ifdef SSA_W7_ENVELOPE
+#ifdef SSA_W7_COMPILED
+        if (buf[0]==0x5747443bu) fwrite(&records,4,1,stdout);
+#endif
 #ifdef SSA_W7_GROUPS
         if (buf[0]==GROUPS) {
             fwrite(out,4,nout,stdout);

@@ -92,7 +92,7 @@ def run(ensemble,link,seeds,slots,first,batch_size):
         pos = len(results)
         n,source = ensemble._select(slots)
         settled = ensemble._settled(slots,n,source)
-        if (not settled or ensemble.program.variant!=images.W7_DDR_GROUPS
+        if (not settled or ensemble.program.variant not in images.GROUP_IMAGES
                 or batch_size==1 or len(seeds)-pos==1):
             row,final = ensemble.run(link,seeds[pos],slots,first)
             row.update(submission=1,batch_index=0,batch_groups=1)

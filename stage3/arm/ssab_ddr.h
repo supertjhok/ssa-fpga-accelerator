@@ -701,6 +701,16 @@ dense:
 // Only complete jobs cross the mailbox. The client resumes at the first
 // unreturned seed if there is insufficient room for another dense result.
 static void run_program(u32 *a,u32 words) {
+#ifdef SSA_W7_COMPILED
+    // Read-only probe. Preserve the descriptor list, thinning header and
+    // restore state. A real launch independently checks the same identity.
+    if (words && a[0]==0x5747443bu) {
+        if (words!=3+TAG || !a[2] || a[2]>MODEL_WORDS) fail(42,words);
+        records=(a[1]==token && a[2]==received && !memcmp(a+3,identity,sizeof identity));
+        nout=0;
+        return;
+    }
+#endif
 #ifdef SSA_W7_VOLUME
 #ifdef SSA_W7_ENVELOPE
     envelope_table=NULL;

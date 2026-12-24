@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import ddr, images, net, w7_intervals as intervals
+from . import ddr, images, net, w7_compiled, w7_intervals as intervals
 from .w7_activity import classify
 from .w7_thinning import Thinning, _assemble, inverse_table
 from .w7_volume import Schedule, Volume, _encode, _scaled, lower
@@ -50,8 +50,8 @@ def _limits(base, steps):
 
 def tighten(base, steps):
     """Compile local maxima and local inverse-rate tables, sharing one upload."""
-    if base.program.variant not in (images.W7_DDR_ENVELOPE,images.W7_DDR_GROUPS) or type(steps) is not int or not _limits(base,steps):
-        raise ValueError("expected a v34 or v35 plan and 1, 2, 4, 8, 16 or 32 representable intervals")
+    if base.program.variant not in images.ENVELOPE_IMAGES or type(steps) is not int or not _limits(base,steps):
+        raise ValueError("expected a v34-v36 plan and 1, 2, 4, 8, 16 or 32 representable intervals")
     if steps == 1:
         return base
     shift = base.shift-(steps.bit_length()-1)
@@ -109,6 +109,7 @@ class Adaptive:
     steps: int | None = None
     selector: str = "auto"
     history: str | Path | bool | None = None
+    _cache: Path | None = None
     _plans: dict = field(default_factory=dict,init=False)
     _states: dict = field(default_factory=dict,init=False)
 
@@ -116,7 +117,12 @@ class Adaptive:
         self._fixed = self.steps
         self._plans[1] = self.base
         if self.steps is not None:
-            self._plans[self.steps] = tighten(self.base,self.steps)
+            self._plans[self.steps] = self._schedule(self.steps)
+
+    def _schedule(self,n):
+        if type(n) is not int or not _limits(self.base,n):
+            raise ValueError("invalid or unrepresentable thinning interval count")
+        return w7_compiled.schedule(self._cache,self.base,n,tighten)
 
     @property
     def program(self):
@@ -129,7 +135,7 @@ class Adaptive:
     def _plan(self,n):
         if n not in self._plans:
             try:
-                self._plans[n] = tighten(self.base,n)
+                self._plans[n] = self._schedule(n)
             except OverflowError:
                 # A local maximum can fall below the W7 numeric range.
                 return 1
@@ -197,15 +203,16 @@ class Adaptive:
 
 
 def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=None,
-                  selector="auto",history=None,variant=images.W7_DDR_ENVELOPE):
-    """Build an ensemble on the v34 or v35 server. Use steps to fix the interval count.
+                  selector="auto",history=None,variant=images.W7_DDR_ENVELOPE,cache=None):
+    """Build an ensemble on a v34-v36 server. Use steps to fix the interval count.
 
     Auto selection reuses local work counters. Set history=False to start
     fresh, or pass a directory for isolated feedback. selector="v34" replays
-    the original first-group rule without history.
+    the original first-group rule without history. v36 enables the compiled
+    model cache by default. Set cache=False or choose a cache directory.
     """
-    if variant not in (images.W7_DDR_ENVELOPE,images.W7_DDR_GROUPS):
-        raise ValueError("expected a v34 or v35 envelope server")
+    if variant not in images.ENVELOPE_IMAGES:
+        raise ValueError("expected a v34-v36 envelope server")
     if history is True:
         history = None
     if selector not in ("auto","v34"):
@@ -215,6 +222,11 @@ def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=No
     nw = model.network
     if not laws or not set(laws).issubset(range(len(nw.reactions))):
         raise ValueError("expected varying rates indexed by original reaction")
+    path = w7_compiled.location(cache,variant,nw,horizon,capacity,bounds,laws)
+    if path is not None:
+        cached = w7_compiled.load(path,variant)
+        if cached is not None:
+            return Adaptive(cached,steps,selector,history,path)
     groups, table, maxima = {}, [], {}
     for j in sorted(laws):
         law = laws[j]
@@ -247,4 +259,6 @@ def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=No
     for j,law in laws.items():
         classes[program.positions[j]] = groups[law]
     base = _assemble(program,shift,classes,table,groups)
-    return Adaptive(base,steps,selector,history)
+    if path is not None:
+        w7_compiled.save(path,base)
+    return Adaptive(base,steps,selector,history,path)

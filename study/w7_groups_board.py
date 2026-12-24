@@ -64,11 +64,11 @@ def validate(row,v,name,mode,train):
         raise ValueError("incorrect workload or selector history")
     pos = submissions = 0
     while pos<len(calls):
-        count = calls[pos]["batch_groups"] if v==35 else 1
+        count = calls[pos]["batch_groups"] if v>=35 else 1
         if not 1<=count<=min(256,len(calls)-pos):
             raise ValueError("invalid group count")
         for i,c in enumerate(calls[pos:pos+count]):
-            if v==35 and (c["batch_groups"]!=count or c["batch_index"]!=i or c["submission"]!=int(i==0)
+            if v>=35 and (c["batch_groups"]!=count or c["batch_index"]!=i or c["submission"]!=int(i==0)
                           or c["intervals"]!=calls[pos]["intervals"]):
                 raise ValueError("invalid group sequence")
         pos += count

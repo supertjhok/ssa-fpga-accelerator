@@ -1,6 +1,7 @@
 """Content-addressed, non-executable DDR program cache and residency feedback."""
 from __future__ import annotations
 
+from copy import deepcopy
 from functools import lru_cache
 import hashlib
 import json
@@ -44,27 +45,31 @@ def write(path, data):
         Path(f.name).unlink(missing_ok=True)
 
 
-def save(program):
+def save(program, *, path=None, extra=None):
     # Keep just the wire words and the planner output. No object deserialization.
     metadata = json.dumps(dict(key=program.cache_key, plan=program.plan, order=program.order,
-                               ft=program.lane.ft, end=program.lane.end, frac=program.lane.frac),
+                               ft=program.lane.ft, end=program.lane.end, frac=program.lane.frac, extra=extra),
                           separators=(",", ":"), allow_nan=False).encode()
-    body = struct.pack("<I", len(metadata)) + metadata + struct.pack(f"<{len(program.words)}I", *program.words)
-    write(directory() / (program.cache_key+".bin"), hashlib.sha256(body).digest()+body)
+    body = struct.pack("<I", len(metadata)) + metadata + program.payload
+    if extra is not None:
+        # Freshly compiled immutable records can seed the same two-entry
+        # cache used after a disk load. Never share an editable list.
+        encoded = program.payload[-36*len(program.order):]
+        _channel_slot(encoded)["records"] = tuple(program.lane.channels)
+    write(path or directory() / (program.cache_key+".bin"), hashlib.sha256(body).digest()+body)
 
 
 def lookup(cache_key, variant, *, profile=None):
     """Missing or partially written cache entries simply require recompilation."""
     try:
-        return _read(cache_key, variant, profile)
+        return read_program(directory() / (cache_key+".bin"), cache_key, variant, profile)[0]
     except (OSError, ValueError, KeyError, TypeError, AttributeError, struct.error, IndexError):
         return None
 
 
-def _read(cache_key, variant, profile=None):
+def read_program(path, cache_key, variant, profile=None, *, restore_policy=False):
     from .ddr import Program
     from .w7 import ddr_limit, species_limit
-    path = directory() / (cache_key+".bin")
     if path.stat().st_size > 8*1024*1024:
         raise ValueError("oversized DDR cache entry")
     raw = path.read_bytes()
@@ -84,13 +89,33 @@ def _read(cache_key, variant, profile=None):
         raise ValueError("invalid cached block layout")
     start = 3+b+3072
     initial = words[start:start+n]
-    channels = list(_channels(payload[4*(start+n):].tobytes()))
-    lane = LaneB(channels, initial, meta["frac"], meta["ft"], meta["end"], LaneConfig())
-    return Program(lane, meta["plan"], meta["order"], sizes, words, zlib.crc32(payload), variant,
-                   cache_key=cache_key, cache_status="hit", profile=profile)
+    encoded = payload[4*(start+n):].tobytes()
+    slot = _channel_slot(encoded)
+    if "records" not in slot:
+        slot["records"] = _channels(encoded)
+    channels = list(slot["records"])
+    lane = LaneB(channels, initial, meta["frac"], meta["ft"], meta["end"], deepcopy(_default_config()))
+    extra = meta.get("extra")
+    if restore_policy:
+        if extra["policy"] not in ("legacy","sparse"):
+            raise ValueError("invalid cached policy")
+        profile = dict(sparse=extra["policy"]=="sparse")
+    program = Program(lane, meta["plan"], meta["order"], sizes, words, zlib.crc32(payload), variant,
+                      cache_key=cache_key, cache_status="hit", profile=profile)
+    program.payload = bytes(payload)
+    return program, extra
+
+
+@lru_cache(maxsize=1)
+def _default_config():
+    return LaneConfig()
 
 
 @lru_cache(maxsize=2)
+def _channel_slot(encoded):
+    return {}
+
+
 def _channels(encoded):
     # Channel is frozen and its fields are immutable. Share the records,
     # giving each caller its own editable list. Validate the file on every hit.

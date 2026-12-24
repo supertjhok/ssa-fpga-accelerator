@@ -20,7 +20,7 @@ def prepare(link,name,folder,directory,variant=IMAGE):
     """Three disjoint 16-slot jobs. Never reuse evaluation counters as training."""
     model,T,laws,_ = case(name,directory)
     t0 = perf_counter()
-    plan = w7_envelope.compile_model(model,T,laws,history=folder,variant=variant)
+    plan = w7_envelope.compile_model(model,T,laws,history=folder,variant=variant,cache=False)
     ddr.upload(link,plan.program)
     rows = [plan.run(link,seed) for seed in TRAIN]
     elapsed = perf_counter()-t0

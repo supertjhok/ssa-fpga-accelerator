@@ -13,6 +13,7 @@ from . import ddr_cache, images, net, w7
 from ssa_model.lane_b import LaneB
 from ssa_model.xoroshiro import stream_states
 
+PROBE = 0x5747443b
 GROUPS = 0x5747443a
 ENVELOPE = 0x57474439
 THIN = 0x57474438
@@ -350,6 +351,16 @@ def upload(link, program):
     require_idle(link, program.variant)
     start = time.perf_counter()
     chunks = retries = 0
+    if program.variant==images.W7_DDR_COMPILED and program.cache_status=="hit":
+        # Never trust a host-side residency hint across jobs or resets.
+        # A match skips staging only. Every launch still checks the full tag.
+        probe = [PROBE,program.ticket,len(program.words),*program.identity]
+        r = submit(link,probe)
+        if r.records not in (0,1) or r.out or r.flagged or r.events:
+            raise net.NetError("invalid DDR probe reply")
+        retries += r.udp["retries"]
+        if r.records:
+            return dict(words=0,chunks=0,retries=retries,wall_s=time.perf_counter()-start)
     if program.rate_request:
         try:
             r = submit(link, list(program.rate_request))

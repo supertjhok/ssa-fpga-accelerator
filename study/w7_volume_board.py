@@ -131,19 +131,20 @@ def configurations(name):
     return (0, 1, 4, 16) if name in NETWORKS else (0, 1, 4, 16, 64)
 
 
-def measure(link, name, directory, windows, variant=VARIANT, *, steps=None, selector="v34", history=False, batch_size=256):
+def measure(link, name, directory, windows, variant=VARIANT, *, steps=None, selector="v34", history=False, batch_size=256, cache=None):
     model, horizon, laws, weights = case(name, directory)
     repetitions = len(SEEDS) if name in NETWORKS else 256
     ddr.require_idle(link, variant)
     thin = windows is None
-    adaptive = thin and variant in (images.W7_DDR_ENVELOPE, images.W7_DDR_GROUPS)
+    adaptive = thin and variant in images.ENVELOPE_IMAGES
     if thin:
         from ssafpga import w7_thinning, w7_envelope
         if not adaptive and variant != images.W7_DDR_THIN:
             raise ValueError("thinning requires a v33 or later image")
     start = perf_counter()
     if adaptive:
-        plan = w7_envelope.compile_model(model,horizon,laws,steps=steps,selector=selector,history=history,variant=variant)
+        options = {} if cache is None else dict(cache=cache)
+        plan = w7_envelope.compile_model(model,horizon,laws,steps=steps,selector=selector,history=history,variant=variant,**options)
         p = plan.program
     elif thin:
         plan = w7_thinning.compile_model(model,horizon,laws)
@@ -156,7 +157,7 @@ def measure(link, name, directory, windows, variant=VARIANT, *, steps=None, sele
     saved, values = [], []
     seeds = SEEDS if name in NETWORKS else range(18001,18001+repetitions)
     grouped = (plan.run_groups(link,seeds,batch_size=batch_size)
-               if adaptive and variant==images.W7_DDR_GROUPS else None)
+               if adaptive and variant in images.GROUP_IMAGES else None)
     for i,seed in enumerate(seeds):
         if grouped is not None:
             row,final = grouped[i]
@@ -220,6 +221,8 @@ def measure(link, name, directory, windows, variant=VARIANT, *, steps=None, sele
                    device_s=device, events_s=events/elapsed, device_events_s=events/device,
                    load_s=sum(c["load_s"] for c in calls), calls=calls)
     if adaptive:
+        summary.update(cache_status=p.cache_status, descriptor_warm=row.get("warm_tables"),
+                       descriptor_list=row.get("reused_list"))
         summary.update(chosen=plan.steps, layout=p.plan, requested=steps,
                        checked_boundaries=calls[0]["intervals"],
                        interval_checks=sum(c["intervals"] for c in calls))
