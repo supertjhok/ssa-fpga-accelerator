@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, PARALLEL=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, PARALLEL=0, THIN=0) (
     output wire dram_req,dram_wr,
     output wire hold_reads,
     output wire [15:0] dram_line,
@@ -102,7 +102,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire resume_job = !HP && direct && bus_addr == 11;
     wire replay = HP ? hp_replay : load && op_addr == 12;
     wire [3:0] replay_slot = HP ? hp_slot : op_data[3:0];
-    wire [63:0] done, r3;
+    wire [63:0] done, r3, arrival;
     wire complete = &(done[15:0] | disabled_slots);
     wire begin_rowset = AUTO && state==CHECK && !fault && !complete && !missed && dirty[cursor];
     assign recal = MIG && direct && bus_addr==133 && bus_wdata==32'h52454341;
@@ -149,7 +149,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         .retire,.retire_slot({2'b0,retiring}),.clk, .rst, .init, .seed, .seed_slot(op_data[5:0]),
         .slot({2'b0,cursor}), .data(data[127:0]), .total, .horizon, .scale,
         .valid(valid[29:0]), .t4({2'b0,tag[4]}), .t27({2'b0,tag[27]}),
-        .t29({2'b0,tag[29]}), .t30({2'b0,tag[30]}), .done, .r3, .terminal, .target);
+        .t29({2'b0,tag[29]}), .t30({2'b0,tag[30]}), .done, .r3, .terminal, .target,.arrival);
 
     always_ff @(posedge clk) begin
         if (load && op_addr >= 16 && op_addr <= 21) data[32*op_addr[2:0] +: 32] <= op_data;
@@ -330,7 +330,13 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
     wire signed [129:0] threshold;
     wire [63:0] test, actual;
     mulp #(.A(65),.B(65),.STAGES(10)) accept_mul (.clk, .a({1'b0,uniform3}), .b({1'b0,mass}), .p(threshold));
-    dly #(.W(64),.N(RATE-10)) da (.clk, .d(threshold[127:64]), .q(test));
+    if (THIN) begin : candidate_time
+        // An unused fourth factor selector has its MSB set. Its two
+        // low bits carry the class without adding a descriptor word.
+        lane_b_thinning sampler (.clk,.load,.addr(op_addr),.value(op_data),.data(data[63:0]),
+            .arrival,.retire,.retiring,.slot,.group_id(descriptor[91] ? descriptor[90:89] : 2'b0),
+            .threshold10(threshold[127:48]),.test33(test));
+    end else dly #(.W(64),.N(RATE-10)) da (.clk, .d(threshold[127:64]), .q(test));
     logic [95:0] factors;
     logic [39:0] coeff;
     logic [READ:0] active;

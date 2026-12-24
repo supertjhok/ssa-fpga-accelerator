@@ -76,6 +76,13 @@ static const u32 *channels;
 // The uploaded model remains immutable even on a longjmp from a failed window.
 static u32 window_rx[9*D_M], continuing;
 static const u32 *volume_map, *volume_scales;
+#ifdef SSA_W7_INCREMENTAL
+static u32 edited[D_M/32], reevaluated;
+#ifdef SSA_W7_THIN
+enum { THIN=0x57474438 };
+static u32 thin_cfg[4+D_M/16+3*512], thin_length;
+#endif
+#endif
 #include "ssab_volume.h"
 #endif
 static s64 coeff[2][256][3];
@@ -197,8 +204,8 @@ static inline void write64(u32 reg,u32 index,u64 value) {
 #endif
     emit(reg,index);
 }
-static void update(u32 j,int live) {
-    u64 next=rate(j,hi), old=masses[j];
+static void set_mass(u32 j,u64 next,int live) {
+    u64 old=masses[j];
     if (next==old) return;
     if (next>UINT64_MAX-(global[1]-old)) fail(35,j);
     masses[j]=next;
@@ -218,6 +225,8 @@ static void update(u32 j,int live) {
         patches++;
     }
 }
+
+static void update(u32 j,int live) { set_mass(j,rate(j,hi),live); }
 
 static inline u32 walk(const u64 *tree,u32 base,u64 *target) {
     u32 k=1;
@@ -266,6 +275,10 @@ static u32 result_words(u32 width,u32 rows) {
     return width*rows;
 #endif
 }
+
+#ifdef SSA_W7_INCREMENTAL
+#include "ssab_incremental.h"
+#endif
 
 static void prepare(void) {
     if (received<3) fail(30,received);
@@ -549,10 +562,20 @@ static void run_program(const u32 *a,u32 words) {
     // Only a completed job on the same upload can leave reusable tables.
     // Invalidate before any path that can fail via longjmp.
     warm=reusable && mode==PROPOSALS;
+#ifdef SSA_W7_INCREMENTAL
+    if (continuing && memcmp(pin,last_pin,sizeof pin)) warm=0;
+#endif
 #ifdef SSA_W7_BURST
     if (!warm) rate_end=0;
 #endif
     reusable=0;
+#ifdef SSA_W7_INCREMENTAL
+    reevaluated=0;
+    if (warm && continuing) {
+        advance_bounds();
+        load_pl();
+    } else
+#endif
     if (warm && !refreshed && !memcmp(pin,last_pin,sizeof pin)) {
         if (out_cap<result_header()+blocks+result_words(n,slots)) fail(30,m);
         memset(selections,0,sizeof selections);
@@ -663,13 +686,21 @@ dense:
 #ifdef SSA_W7_EXT
 #ifdef SSA_W7_VOLUME
 #include "ssab_windows.h"
+#ifdef SSA_W7_THIN
+#include "ssab_thin.h"
+#endif
 #endif
 // Only complete jobs cross the mailbox. The client resumes at the first
 // unreturned seed if there is insufficient room for another dense result.
 static void run_program(const u32 *a,u32 words) {
 #ifdef SSA_W7_VOLUME
+    if (volume_map) reusable=list_slots=0;
     volume_map=NULL;
     continuing=0;
+#ifdef SSA_W7_THIN
+    if (words && a[0]==THIN) { run_thin(a,words); return; }
+    if (thin_length) thin_length=reusable=list_slots=0;
+#endif
     if (words && a[0]==VOLUME) { run_volume(a,words); return; }
 #endif
     if (!words || a[0]!=BATCH) { run_one(a,words); return; }

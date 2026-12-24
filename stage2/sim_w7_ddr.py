@@ -177,7 +177,7 @@ def generate(f, slots, seed, auto=False, hp=False, pipe=False, resident=False, w
     print(slots, "slots", len(trace), "proposals", len(pauses), "pauses")
 
 
-def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, overlap, parallel):
+def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, overlap, parallel, thin=False):
     """Use the native firmware to produce the same HP0 commands and MIG layout as hardware."""
     import shutil
     import struct
@@ -187,9 +187,19 @@ def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, 
     from ssafpga import config, Model, images, ddr
 
     variant = images.W7_DDR_PARALLEL if parallel else images.W7_DDR_OVERLAP if overlap else images.W7_DDR_SPARSE if sparse else images.W7_DDR_EXT if ext else images.W7_DDR_GUARD if guard else images.W7_DDR_COMPACT if compact else images.W7_DDR_WINDOW if window else images.W7_DDR_II2
-    program = ddr.compile_model(Model.load(path), horizon, variant=variant, bounds=bounds)
-    cmd = program.command(73, 16, program.pins[:5])
-    ref = program.lane.run(16, 73, deferred=True, repair_profile=overlap)
+    if thin:
+        variant = images.W7_DDR_THIN
+        from ssafpga import w7_thinning
+        from study.w7_volume_board import case
+        model, duration, laws, _ = case(path, HERE.parent/"stage3/build/mixed")
+        plan = w7_thinning.compile_model(model, horizon or duration, laws, bounds=bounds)
+        program = plan.program
+        cmd = plan.command(73)
+        ref = plan.reference(73)
+    else:
+        program = ddr.compile_model(Model.load(path), horizon, variant=variant, bounds=bounds)
+        cmd = program.command(73, 16, program.pins[:5])
+        ref = program.lane.run(16, 73, deferred=True, repair_profile=overlap)
     env = config.tool_env()
     gcc = shutil.which("gcc", path=env["PATH"])
     flags = "PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2".split()
@@ -207,6 +217,8 @@ def activity(build, path, horizon, window, compact, guard, ext, sparse, bounds, 
         flags.append("OVERLAP")
     if parallel:
         flags.append("PARALLEL")
+    if thin:
+        flags.extend(["VOLUME", "INCREMENTAL", "THIN"])
     fw = build/"activity.exe"
     subprocess.run([gcc, "-O2", "-std=c11", "-DW7_ACTIVITY", *("-DSSA_W7_"+s for s in flags),
                     str(HERE.parent/"stage3/arm/test_ddr.c"), "-o", str(fw)], env=env, check=True)
@@ -253,6 +265,7 @@ if __name__ == "__main__":
     parser.add_argument("--quad", action="store_true")
     parser.add_argument("--burst", action="store_true")
     parser.add_argument("--ii2", action="store_true")
+    parser.add_argument("--thin", action="store_true", help="--activity selects a volume case name")
     parser.add_argument("--parallel", action="store_true")
     parser.add_argument("--overlap", action="store_true")
     parser.add_argument("--sparse", action="store_true")
@@ -270,7 +283,7 @@ if __name__ == "__main__":
     if args.no_saif and not args.activity:
         parser.error("--no-saif requires --activity")
     # Each generation retains the preceding generation's features.
-    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2", "window", "compact", "guard", "ext", "sparse", "overlap", "parallel")
+    releases = ("auto", "hp", "mig", "pipe", "flow", "wide", "prefetch", "pair", "quad", "burst", "ii2", "window", "compact", "guard", "ext", "sparse", "overlap", "parallel", "thin")
     enabled = [name for name in releases if getattr(args, name)]
     suffix = ""
     if enabled:
@@ -313,6 +326,8 @@ if __name__ == "__main__":
                 print(f"5 {line:x} 0", file=f)
                 generate(f, 16, 73, auto, hp, args.pipe, compact=args.compact, wide=args.wide)
     rtl = ["ssa_common", "lane_b_counts", "lane_b_select", "lane_b_rate", "lane_b", "lane_b_ddr_repair", "lane_b_ddr_hp", "lane_b_ddr"]
+    if args.thin:
+        rtl.append("lane_b_thinning")
     defines = [item for name in releases if getattr(args, name)
                for item in ("-d", f"DDR_{name.upper()}")]
     sources = [str(HERE.parent/"stage3/rtl/ssa_mig_bridge.sv")] if args.mig else []
@@ -321,7 +336,7 @@ if __name__ == "__main__":
     if args.pair:
         sources.append(str(HERE/"tb/tb_lane_b_ddr_pair.sv"))
     if args.activity:
-        activity(build, args.activity, args.horizon, args.window, args.compact, args.guard, args.ext, args.sparse, args.bounds, args.overlap, args.parallel)
+        activity(build, args.activity, args.horizon, args.window, args.compact, args.guard, args.ext, args.sparse, args.bounds, args.overlap, args.parallel, args.thin)
         run([tool("xvlog"), "-sv", *defines, "-d", "DDR_ACTIVITY", *sources], build)
         run([tool("xelab"), "-O3", "-debug", "typical", "tb_lane_b_ddr", "-s", "activity"], build)
         (build/"trace.tcl").write_text("run all\n"*3 + "quit\n" if args.no_saif else """run all

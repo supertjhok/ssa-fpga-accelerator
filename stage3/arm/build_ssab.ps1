@@ -16,6 +16,8 @@ param(
     [switch]$Burst,
     [switch]$II2,
     [switch]$Window,
+    [switch]$Thin,
+    [switch]$Incremental,
     [switch]$Volume,
     [switch]$Parallel,
     [switch]$Overlap,
@@ -26,6 +28,8 @@ param(
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
+if ($Thin) { $Incremental = [switch]$true }
+if ($Incremental) { $Volume = [switch]$true }
 if ($Volume) { $Parallel = [switch]$true }
 if ($Parallel) { $Overlap = [switch]$true }
 if ($Overlap) { $Sparse = [switch]$true }
@@ -162,6 +166,18 @@ try {
         $dest = "stage3/build/img_w7_ddr_volume_net"
         $version = 31
         $defs += "-DSSA_W7_VOLUME"
+        if ($Incremental) {
+            $dest = "stage3/build/img_w7_ddr_incremental_net"
+            $version = 32
+            $defs += "-DSSA_W7_INCREMENTAL"
+        }
+        if ($Thin) {
+            $dest = "stage3/build/img_w7_ddr_thin_net"
+            $version = 33
+            $defs += "-DSSA_W7_THIN"
+        }
+    }
+    if ($Volume -and !$Thin) {
         # Reuse the verified parallel bitstream, preserving the v30 bundle.
         python -c "from ssafpga import images; images.verify(images.store()/images.W7_DDR_PARALLEL)"
         if ($LASTEXITCODE -ne 0) { throw "Missing verified v30 archive" }

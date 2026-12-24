@@ -65,7 +65,11 @@
 #define OUT_ADDR    0x08000000u
 #define JOB_MAGIC   0x4A4F4231u          /* "JOB1" */
 #define BOOT_MAGIC  0x55A0B007u
-#if defined(SSA_W7_VOLUME)
+#if defined(SSA_W7_THIN)
+#define VERSION     33u
+#elif defined(SSA_W7_INCREMENTAL)
+#define VERSION     32u
+#elif defined(SSA_W7_VOLUME)
 #define VERSION     31u
 #elif defined(SSA_W7_PARALLEL)
 #define VERSION     30u

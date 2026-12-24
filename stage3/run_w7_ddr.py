@@ -21,6 +21,8 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--thin", images.W7_DDR_THIN, "v33 time-dependent acceptance"),
+        ("--incremental", images.W7_DDR_INCREMENTAL, "v32 incremental volume repair"),
         ("--volume", images.W7_DDR_VOLUME, "v31 volume schedule server on v30 PL"),
         ("--parallel", images.W7_DDR_PARALLEL, "v30 parallel repair and exact zero bypass"),
         ("--overlap", images.W7_DDR_OVERLAP, "v29 overlapped repair and per-block counters"),
@@ -245,7 +247,7 @@ def main():
         ap.error("expected 1..16 slots, positive repeats and --load with --archive")
     name = args.variant
     if args.bounds == "sparse" and name not in images.SPARSE_IMAGES:
-        ap.error("--bounds sparse requires --sparse, --overlap --parallel or --volume")
+        ap.error("--bounds sparse requires v28 or later")
     results = dict(transport="10G UDP", image_id=f"{images.RELEASES[name]:08X}",
                    server=images.W7_SERVERS[name], pl_hz=w7.pl_hz(name))
     link = net.Link()

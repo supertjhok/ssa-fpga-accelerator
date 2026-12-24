@@ -237,7 +237,12 @@ server with `./stage3/arm/build_ssab.ps1 -Volume` from the verified v30
 archive. Use `python stage3/run_w7_ddr.py --volume --load --check-capacity --slots 16 --repeats 1`
 to load and check the bundle. The volume experiment itself runs via
 `python study/w7_volume_board.py --run egfr_net fceri_gamma2 ST Lu Jia`.
-The new approximation requires explicit selection in Python.
+The approximation requires explicit selection in Python.
+For [v32 incremental updates and v33 candidate-time thinning](w7_boundary.md)
+use the ARM build switches `-Incremental` and `-Thin`, respectively.
+The matching board switches are `--incremental` and `--thin`.
+The latter needs its own FPGA image. Run `python study/w7_boundary.py --run 33`
+with v33 active to compare thinning, static and 16-window operation.
 
 Use `--quad` for [v21 four-way cold search](w7_ddr_quad.md),
 `--pair` for [v20 paired cold search](w7_ddr_pair.md),

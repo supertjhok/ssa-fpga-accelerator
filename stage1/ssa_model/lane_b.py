@@ -91,8 +91,8 @@ class LaneB:
         return cls([compile_channel(r, frac) for r in network.reactions], list(map(int, network.x0)),
                    frac, ft, end, LaneConfig())
 
-    def text(self, populations=None):
-        out = [f"LANE_B {1 if populations is None else 2} {len(self.channels)} {len(self.initial)} {self.frac} {self.ft} {self.end}"]
+    def text(self, populations=None, thinning=None):
+        out = [f"LANE_B {3 if thinning else 1 if populations is None else 2} {len(self.channels)} {len(self.initial)} {self.frac} {self.ft} {self.end}"]
         for u, extra in ((self.cfg.neglog.ln1p, [self.cfg.neglog.ln2]), (self.cfg.recip.inv1p, [])):
             out.append(" ".join(map(str, [u.xin, u.k, u.degree, u.D, u.F, u.G, *extra])))
             out.extend(" ".join(map(str, row)) for row in u.coefs)
@@ -105,10 +105,15 @@ class LaneB:
             for pair in c.factors + c.changes:
                 line.extend(pair)
             out.append(" ".join(map(str, line)))
+        if thinning:
+            shift, ids, table = thinning
+            if populations is not None or len(ids)!=len(self.channels) or len(table)%512:
+                raise ValueError("invalid thinning reference input")
+            out.append(" ".join(map(str, (shift,len(table)//512,*ids,*table))))
         return "\n".join(out) + "\n"
 
     def run(self, slots=64, seed=1, banks=4, *, trace=False, timeout=300, deferred=False, first=0,
-            repair_profile=False, populations=None):
+            repair_profile=False, populations=None, thinning=None):
         if not (1 <= slots <= 64 and banks in (1, 2, 4, 8) and 0 <= seed < 2**64):
             raise ValueError("expected 1..64 slots, 1/2/4/8 banks and an unsigned 64-bit seed")
         if not 0 <= first <= 2**64-slots:
@@ -118,7 +123,7 @@ class LaneB:
             path = Path(td) / "lane_b.txt"
             if populations is not None and len(populations) != slots:
                 raise ValueError("expected one population row per slot")
-            path.write_text(self.text(populations))
+            path.write_text(self.text(populations, thinning))
             r = subprocess.run([str(EXE), str(path), str(slots), str(seed), str(banks), str(int(trace)),
                                 str(int(deferred)), *state, *(["sparse"] if self.sparse_bounds else []),
                                 *(["repairs"] if repair_profile else [])],

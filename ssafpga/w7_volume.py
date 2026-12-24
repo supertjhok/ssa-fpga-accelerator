@@ -1,4 +1,4 @@
-"""Experimental time-dependent volume schedules for the W7 v31 ARM server.
+"""Experimental time-dependent volume schedules for W7 v31 and later ARM servers.
 
 Input rates are stochastic count rates at t=0. Each reaction may have its
 own (V(t)/V(0))**power law. The default for unassigned reactions is fixed.
@@ -119,12 +119,13 @@ class Schedule:
             ddr.temperature(link, recalibrate=True, variant=self.program.variant)
             replay = True
             r = ddr.submit(link, cmd)
-        offset = 10*len(self.ends)
+        width = 10 if self.program.variant == images.W7_DDR_VOLUME else 15
+        offset = width*len(self.ends)
         if len(r.out) <= offset or r.records != slots:
             raise net.NetError("incomplete volume schedule")
         row, final = ddr.decode(self.program, cmd[-(14+4*slots):], r.out[offset:])
         windows = []
-        for j in range(0, offset, 10):
+        for j in range(0, offset, width):
             e, c, l, h, a, b, t0, t1, check, updates = r.out[j:j+10]
             before, after = map(ddr._temperature, (t0, t1))
             recal = before["recal_count"] != after["recal_count"]
@@ -134,6 +135,15 @@ class Schedule:
             windows.append(dict(events=e, candidates=c, updates=updates, checksum=check,
                                 load_s=(l+(h << 32))/net.GT_HZ, device_s=(a+(b << 32))/net.GT_HZ,
                                 recalibrated=recal))
+            if width == 15:
+                warm, touched, restored, lines, beats = r.out[j+10:j+15]
+                m = len(self.program.order)
+                if (warm not in (0,1) or (warm and (not j or recal)) or touched > m
+                        or restored > m or not beats or beats%16 or lines > 64512
+                        or (not warm and (touched != m or restored != m))):
+                    raise net.NetError("invalid boundary work counters")
+                windows[-1].update(incremental=bool(warm), evaluated=touched, restored=restored,
+                                   written_lines=lines, setup_beats=beats)
         if (sum(w["events"] for w in windows) != r.events
                 or abs(sum(w["device_s"] for w in windows)-r.drain_s) > 1/net.GT_HZ
                 or windows[-1]["checksum"] != checksum(final)
@@ -167,8 +177,8 @@ def schedule(program, laws, windows):
     for effective laws, surface chemistry and transport. The model ticket,
     original ordering and initial counts always refer to the base upload.
     """
-    if program.variant != images.W7_DDR_VOLUME or not isinstance(windows, int) or not 1 <= windows <= 512:
-        raise ValueError("expected a v31 program and 1..512 windows")
+    if program.variant not in images.VOLUME_IMAGES or not isinstance(windows, int) or not 1 <= windows <= 512:
+        raise ValueError("expected a v31 or newer volume program and 1..512 windows")
     lane = program.lane
     if lane.end < windows:
         raise ValueError("time resolution too low")
@@ -206,10 +216,8 @@ def schedule(program, laws, windows):
     return Schedule(program, bytes(ids), factors, tuple(b-a for a, b in ranges))
 
 
-def compile_model(model, horizon, windows, *, cache=None, bounds="auto", capacity=4096):
-    """Opt-in lowering of mass-action IR with at most one varying volume per rate.
-
-    Returns a Schedule. Upload its .program once before calling .run().
+def lower(model, horizon):
+    """Lower mass-action IR with at most one varying volume per rate.
     All initial volume and parameter factors are folded into the base c.
     """
     from .model import Model, _network_of
@@ -236,6 +244,13 @@ def compile_model(model, horizon, windows, *, cache=None, bounds="auto", capacit
             else:
                 raise ValueError(f"unsupported scale {key}")
             nw.reactions[j].c *= base**power
-    program = ddr.compile_model(Model(nw, model.path), horizon, capacity, images.W7_DDR_VOLUME,
+    return Model(nw, model.path), laws
+
+
+def compile_model(model, horizon, windows, *, cache=None, bounds="auto", capacity=4096,
+                  variant=images.W7_DDR_VOLUME):
+    """Upload the returned schedule's .program once before calling .run()."""
+    base, laws = lower(model, horizon)
+    program = ddr.compile_model(base, horizon, capacity, variant,
                                 cache=cache, bounds=bounds)
     return schedule(program, laws, windows)

@@ -26,6 +26,9 @@ static int64_t ln2;
 static uint64_t events, candidates, quick, exits, updates, stalls, slow_reads, writes, lookups;
 static uint64_t barriers, scans;
 static int pilot;
+static int phase_shift;
+static uint8_t *classes;
+static uint32_t knots[4][256][2];
 static uint64_t *evaluated, *patched, zero_products, zero_patches;
 
 static void *array(size_t size, size_t length) {
@@ -87,7 +90,7 @@ static void load(const char *path) {
     char tag[16];
     if (!f || fscanf(f, "%15s", tag) != 1 || strcmp(tag, "LANE_B"))
         die("expected LANE_B input");
-    int version = field(f, 1, 2);
+    int version = field(f, 1, 3);
     M = field(f, 1, 65536); N = field(f, 1, 65536);
     frac = field(f, 0, 56); ft = field(f, 1, 61);
     end = read_i64(f);
@@ -106,7 +109,7 @@ static void load(const char *path) {
     start = array(sizeof(int), N+1);
     edges = array(sizeof(int), 4*M);
     for (int k = 0; k < K; k++) {
-        if (k && version == 1) memcpy(x+k*N, x, N*sizeof(*x));
+        if (k && version != 2) memcpy(x+k*N, x, N*sizeof(*x));
         else for (int i = 0; i < N; i++) x[k*N+i] = field(f, 0, CMAX);
     }
     for (int i = 0; i < N; i++) {
@@ -140,6 +143,16 @@ static void load(const char *path) {
         }
         if (r->addresses > 4) die("too many distinct counts");
         update(j);
+    }
+    if (version == 3) {
+        phase_shift = field(f, 0, 36);
+        int groups = field(f, 1, 3);
+        classes = array(sizeof(*classes), M);
+        for (int j = 0; j < M; j++) classes[j] = field(f, 0, groups);
+        for (int i = 1; i <= groups; i++) for (int k = 0; k < 256; k++) {
+            knots[i][k][0] = (uint32_t)read_i64(f);
+            knots[i][k][1] = (uint32_t)read_i64(f);
+        }
     }
     fclose(f);
     // Sparse species -> dependent reactions, with each repeated reactant listed once.
@@ -246,7 +259,17 @@ static void simulate(Rng base, int banks, int trace, int deferred) {
             cycle++;
             lookups += r->addresses;
             uint32_t *row = x+k*N;
-            uint64_t test = ((u128)next64(g)*tree[node]) >> 64;
+            u128 draw = (u128)next64(g)*tree[node];
+            uint64_t test = draw >> 64;
+            if (classes && classes[j]) {
+                uint64_t phase = t[k] >> phase_shift;
+                if (phase >= (1u<<28)) die("invalid thinning timestamp");
+                uint32_t *pair = knots[classes[j]][phase>>20];
+                int64_t slope = (int32_t)pair[1];
+                uint64_t weight = pair[0]+((slope*(int64_t)(phase&0xfffff))>>20);
+                u128 adjusted = ((draw >> 48)*weight) >> 43;
+                test = adjusted > UINT64_MAX ? UINT64_MAX : (uint64_t)adjusted;
+            }
             int accept = test < r->lower;
             quick += accept;
             if (!accept) accept = test < propensity(r, row);

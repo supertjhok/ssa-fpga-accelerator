@@ -43,7 +43,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_PARALLEL)
+#if defined(SSA_W7_THIN)
+    REG[0]=0x55cb0101u;
+#elif defined(SSA_W7_PARALLEL)
     REG[0]=0x55ca0101u;
 #elif defined(SSA_W7_OVERLAP)
     REG[0]=0x55c90101u;
@@ -94,6 +96,9 @@ int main(void) {
 #ifdef W7_CAPTURE
 #ifdef SSA_W7_VOLUME
         if (buf[0]==VOLUME) fwrite(out,4,nout,stdout);
+#ifdef SSA_W7_THIN
+        if (buf[0]==THIN) fwrite(out,4,nout,stdout);
+#endif
 #endif
 #ifdef SSA_W7_SPARSE
         if (buf[0]==RUN && buf[3]==SOFTWARE) fwrite(&events,sizeof events,1,stdout);
@@ -102,7 +107,11 @@ int main(void) {
 #elif defined(W7_ACTIVITY)
         // Capture the native firmware's actual cold setup and PL DDR
         // payloads for a full-size XSim run, before any synthetic replay.
-        if (buf[0]==RUN) {
+        if (buf[0]==RUN
+#ifdef SSA_W7_THIN
+            || buf[0]==THIN
+#endif
+        ) {
             fwrite(&used,4,1,stdout);
             fwrite(&global[1],8,1,stdout);
             fwrite(commands,8,used,stdout);

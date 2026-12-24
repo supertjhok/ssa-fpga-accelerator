@@ -18,7 +18,7 @@
 # Eighth argument 1 enables autonomous service on the paired five-lane array.
 set design_b [lindex $argv 5]
 if {$design_b eq ""} {set design_b 0}
-if {$design_b ni {0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21}} {error "Unknown W7 architecture"}
+if {$design_b ni {0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22}} {error "Unknown W7 architecture"}
 set share_tables [expr {[lindex $argv 6] eq "1"}]
 set auto_service [expr {[lindex $argv 7] eq "1"}]
 set lanes [lindex $argv 0]
@@ -33,7 +33,7 @@ if {$vxmask == ""} { set vxmask 0 }
 set vxmask [expr {$vxmask}]
 set nn 16
 if {$design_b >= 2} {
-    if {!$use_net || $lanes != 1 || $vxmask || $mm != ($design_b>=9 ? 61440 : $design_b>=7 ? 40960 : 32768) || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3, 4, 5 or 6, or 1 2 1 40960 0 7 or 8, or 1 2 1 61440 0 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or 21" }
+    if {!$use_net || $lanes != 1 || $vxmask || $mm != ($design_b>=9 ? 61440 : $design_b>=7 ? 40960 : 32768) || $share_tables} { error "Paged W7 needs -tclargs 1 2 1 32768 0 2, 3, 4, 5 or 6, or 1 2 1 40960 0 7 or 8, or 1 2 1 61440 0 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 or 22" }
     set nn [expr {$design_b>=18 ? 4096 : 2048}]
 } elseif {$design_b} {
     if {!$use_net || $lanes ni {1 4 5} || $vxmask || $mm != 4096} { error "W7 requires -tclargs <1,4,5> 2 1 4096 0 1" }
@@ -45,6 +45,7 @@ set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$design_b} { set image_id "32'h55B30101" }
 if {$design_b == 2} { set image_id "32'h55B70101" }
 if {$design_b == 14} { set image_id "32'h55C30101" }
+if {$design_b == 22} { set image_id "32'h55CB0101" }
 if {$design_b == 21} { set image_id "32'h55CA0101" }
 if {$design_b == 20} { set image_id "32'h55C90101" }
 if {$design_b == 19} { set image_id "32'h55C80101" }
@@ -158,6 +159,7 @@ read_verilog -sv lane_model_pkg.sv
 if {$design_b == 2} { read_verilog -sv $s2/lane_b_paged.sv }
 if {$design_b >= 5} { read_verilog -sv $s2/lane_b_ddr_hp.sv }
 if {$design_b >= 4} { read_verilog -sv $s2/lane_b_ddr_repair.sv }
+if {$design_b >= 22} { read_verilog -sv $s2/lane_b_thinning.sv }
 if {$design_b >= 3} { read_verilog -sv $s2/lane_b_ddr.sv }
 if {$design_b} {
     foreach f {ssa_common.sv lane_b_select.sv lane_b_counts.sv lane_b_rate.sv lane_b_service.sv lane_b.sv lane_b_array.sv} {
@@ -243,7 +245,7 @@ if {$design_b >= 17} {
     set_clock_uncertainty -setup 0.220 $clk
     # Spread v30's dual rate pipelines and adjacent-write forwarding.
     # The default placer congested the southbound routing channels.
-    if {$design_b == 21} {
+    if {$design_b >= 21} {
         place_design -directive AltSpreadLogic_high
     } else {
         place_design

@@ -373,6 +373,7 @@ module lane_b_draw #(parameter int RETIRE=0) (
     input wire [6:0] scale,
     input wire [29:0] valid,
     input wire [5:0] t4, t27, t29, t30,
+    output wire [63:0] arrival,
     output logic [63:0] done, r3,
     output logic terminal,
     output wire signed [129:0] target
@@ -471,6 +472,7 @@ module lane_b_draw #(parameter int RETIRE=0) (
     if (RETIRE != 0) begin : late_draw
         wire [127:0] stream_next;
         wire [63:0] time_next;
+        assign arrival = time_next;
         wire finished;
         dly #(.W(128),.N(RETIRE-4)) ds (.clk,.d(rng4),.q(stream_next));
         dly #(.W(64),.N(RETIRE-29)) dt_next (.clk,.d(future[63:0]),.q(time_next));
@@ -485,6 +487,7 @@ module lane_b_draw #(parameter int RETIRE=0) (
             else if (retire && finished) done[retire_slot] <= 1;
         end
     end else begin : early_draw
+      assign arrival = future[63:0];
       always_ff @(posedge clk) begin
         if (seed) streams[seed_slot] <= data;
         else if (valid[3]) streams[t4] <= rng4;

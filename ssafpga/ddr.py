@@ -13,6 +13,7 @@ from . import ddr_cache, images, net, w7
 from ssa_model.lane_b import LaneB
 from ssa_model.xoroshiro import stream_states
 
+THIN = 0x57474438
 VOLUME = 0x57474437
 BATCH = 0x57474436
 STAGE, RUN = 0x57474431, 0x57474432
@@ -43,7 +44,7 @@ def with_bounds(lane, variant, bounds="auto", *, profile=None, order=None):
     if bounds not in ("auto", "legacy", "sparse"):
         raise ValueError("bounds must be auto, legacy or sparse")
     if bounds == "sparse" and variant not in images.SPARSE_IMAGES:
-        raise ValueError("sparse bounds require the v28, v29, v30 or v31 image")
+        raise ValueError("sparse bounds require the v28 or later image")
     if bounds == "auto" and variant in images.SPARSE_IMAGES:
         if profile is None:
             from .w7_activity import packed_profile
@@ -302,13 +303,13 @@ def first_fault(link, variant=images.W7_DDR_GUARD):
 def submit(link, words):
     # Allow for each independent firmware watchdog (v27 up to 360 s).
     groups = words[1] if len(words) >= 2 and words[0] == BATCH and 1 <= words[1] <= 16 else 1
-    timeout = 375*groups if words[0] in (RUN, BATCH, VOLUME) else 135
+    timeout = 375*groups if words[0] in (RUN, BATCH, THIN, VOLUME) else 135
     result = net.run_job(link, words, cb=24, batches=1, poll=.002, timeout=timeout)
-    if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] in (RUN, BATCH, VOLUME, RATES):
+    if result.status == net.ST_ERROR and result.err[0] == 43 and words[0] in (RUN, BATCH, THIN, VOLUME, RATES):
         raise StaleModel("DDR model no longer staged")
-    if result.status == net.ST_ERROR and result.err[0] == 46 and words[0] in (RUN, BATCH, VOLUME):
+    if result.status == net.ST_ERROR and result.err[0] == 46 and words[0] in (RUN, BATCH, THIN, VOLUME):
         raise HardwareFault(result.err[1])
-    if result.status == net.ST_ERROR and result.err[0] == 51 and words[0] in (RUN, BATCH, VOLUME):
+    if result.status == net.ST_ERROR and result.err[0] == 51 and words[0] in (RUN, BATCH, THIN, VOLUME):
         raise ThermalDrift(result)
     if result.status != net.ST_DONE:
         raise net.NetError(f"DDR job failed: {result.err}")

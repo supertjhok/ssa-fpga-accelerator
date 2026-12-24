@@ -67,7 +67,7 @@ def test_ddr_release_flags():
         for flag, version in (("--v12", 12), ("--proposals", 12), ("--auto", 13),
                               ("--hp", 14), ("--mig", 15), ("--pipe", 16),
                               ("--flow", 17), ("--wide", 18), ("--prefetch", 19), ("--pair", 20), ("--quad", 21), ("--burst", 22), ("--ii2", 23), ("--window", 24), ("--compact", 25), ("--guard", 26),
-                              ("--ext", 27), ("--sparse", 28), ("--overlap", 29), ("--parallel", 30), ("--volume", 31)):
+                              ("--ext", 27), ("--sparse", 28), ("--overlap", 29), ("--parallel", 30), ("--volume", 31), ("--incremental", 32), ("--thin",33)):
             assert images.W7_SERVERS[parser.parse_args([flag]).variant] == version
         with pytest.raises(SystemExit):
             parser.parse_args(["--wide", "--prefetch"])
@@ -333,7 +333,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:19] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_VOLUME, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:21] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_VOLUME, images.W7_DDR_INCREMENTAL, images.W7_DDR_THIN, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())
@@ -693,6 +693,43 @@ def test_volume_native(tmp_path_factory):
         bad = cmd.copy()
         bad[index] = value
         assert capture(*p.chunks(),bad).returncode
+    assert capture(*p.chunks(),cmd[:-1]).returncode
+
+
+def test_boundary_native(tmp_path_factory):
+    from ssafpga import w7_thinning
+    from ssafpga.w7_volume import schedule, Volume
+    from study.w7_volume_board import case
+    flags = ("PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 "
+             "WINDOW COMPACT GUARD EXT SPARSE OVERLAP PARALLEL VOLUME INCREMENTAL THIN")
+    capture = build(tmp_path_factory, "-DW7_CAPTURE", *["-DSSA_W7_"+s for s in flags.split()])
+    p = replace(sparse_program(),variant=images.W7_DDR_INCREMENTAL)
+    plan = schedule(p,{2:(Volume(2.),-1),3:(Volume(.5,"linear"),1)},4)
+    cmd = plan.command(14)
+    result = capture(*p.chunks(),cmd,cmd)
+    result.check_returncode()
+    raw = [v for v, in struct.iter_unpack("<I",result.stdout)]
+    size = len(raw)//2
+    for i in (0,size):
+        assert raw[i+10:i+60:15] == [0,1,1,1]
+        assert raw[i+11] == len(p.order)
+        assert all(2 <= x <= len(p.order) for x in raw[i+26:i+60:15])
+
+    model, T, laws, _ = case("Lu",None)
+    thin = w7_thinning.compile_model(model,T,laws)
+    p = thin.program
+    cmd = thin.command(23)
+    plain = p.command(23,16,p.pins)
+    other = cmd.copy()
+    other[5] += 1
+    result = capture(*p.chunks(),cmd,cmd,other,plain)
+    result.check_returncode()
+    raw = [v for v, in struct.iter_unpack("<I",result.stdout)]
+    assert raw[12::len(raw)//4] == [0,1,0,0]
+    for i,value in [(1,0),(2,4),(3,0),(4,3),(5,0),(6,0x80000000),(len(thin.header),ddr.STAGE)]:
+        bad = cmd.copy()
+        bad[i] = value
+        assert capture(*p.chunks(),bad).returncode, i
     assert capture(*p.chunks(),cmd[:-1]).returncode
 
 

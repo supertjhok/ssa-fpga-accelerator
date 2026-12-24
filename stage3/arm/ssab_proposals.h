@@ -46,6 +46,13 @@ static void pack_channel(u32 j,const u32 *r) {
     packed[j][1]=(low>>32) | (u32)(high<<28);
     packed[j][2]=high>>4;
 #endif
+#ifdef SSA_W7_THIN
+    if (thin_length) {
+        u32 id=(thin_cfg[4+j/16]>>(2*(j%16)))&3;
+        if (id && r[4]!=UINT32_MAX) fail(32,j);
+        packed[j][2]|=id<<25;
+    }
+#endif
     packed[j][3]=r[0];
 }
 
@@ -95,6 +102,10 @@ static void load_repair_tables(void) {
             u32 j=p.first+k;
             int reload=!warm;
 #ifdef SSA_W7_BURST
+#ifdef SSA_W7_INCREMENTAL
+            if (continuing) reload |= (edited[j/32]>>(j%32))&1u;
+            else
+#endif
             reload |= j<rate_end;
 #endif
             if (reload) {
@@ -215,7 +226,9 @@ static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_PARALLEL)
+#if defined(SSA_W7_THIN)
+    if (REG[0]!=0x55cb0101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_PARALLEL)
     if (REG[0]!=0x55ca0101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_OVERLAP)
     if (REG[0]!=0x55c90101u || (REG[1]&1)) fail(39,0);
@@ -260,6 +273,13 @@ static void load_pl(void) {
 #else
     if (REG[0]!=0x55b80101u || (REG[1]&1)) fail(39,0);
 #endif
+#ifdef SSA_W7_THIN
+    if (thin_length && !warm) {
+        u32 pos=4+(m+15)/16;
+        emit(32,thin_cfg[3]);
+        for (u32 i=0;i<256*thin_cfg[2];i++) write64(33,256+i,join(thin_cfg+pos+2*i));
+    }
+#endif
     write64(1,slots|(scale<<8)|(sparse_bounds<<15),end);
     for (u32 k=0;k<slots;k++) {
         emit(18,rng[k].b);
@@ -289,6 +309,10 @@ static void load_pl(void) {
         write64(4,i,lo[i]|((u64)hi[i]<<24));
 #ifdef SSA_W7_VOLUME
         if (continuing) {
+#ifdef SSA_W7_INCREMENTAL
+            // Init resets the draw pipeline but preserves the PL population RAM.
+            if (warm) continue;
+#endif
             for (u32 k=0;k<slots;k++) {
                 emit(16,counts[k][i]);
                 emit(3,(k<<ADDR_BITS)|i);
@@ -308,6 +332,16 @@ static void load_pl(void) {
         emit(9,(b<<8)|128|pin[b]);
 #ifdef SSA_W7_DDR_AUTO
         if (warm && pin[b]==last_pin[b] && !(changed[pin[b]/32]&(1u<<(pin[b]%32)))) continue;
+#endif
+#ifdef SSA_W7_INCREMENTAL
+        if (volume_map) {
+            // Only the ancestors of real leaves can be visited. Include the
+            // last partial subtree at every level, even when its mass is zero.
+            for (u32 level=1;level<LEAVES;level*=2) {
+                u32 span=LEAVES/level, limit=level+(p.size+span-1)/span;
+                for (u32 k=level;k<limit;k++) write64(6,(b<<12)|k,sub[p.offset+2*k]);
+            }
+        } else
 #endif
         for (u32 k=1;k<LEAVES;k++) write64(6,(b<<12)|k,sub[p.offset+2*k]);
         for (u32 k=0;k<p.size;k++) load_rx(7,(b<<12)|k,p.first+k);

@@ -131,13 +131,22 @@ def configurations(name):
     return (0, 1, 4, 16) if name in NETWORKS else (0, 1, 4, 16, 64)
 
 
-def measure(link, name, directory, windows):
+def measure(link, name, directory, windows, variant=VARIANT):
     model, horizon, laws, weights = case(name, directory)
     repetitions = len(SEEDS) if name in NETWORKS else 256
-    ddr.require_idle(link, VARIANT)
+    ddr.require_idle(link, variant)
+    thin = windows is None
+    if thin:
+        from ssafpga import w7_thinning
+        if variant != images.W7_DDR_THIN:
+            raise ValueError("thinning requires the v33 image")
     start = perf_counter()
-    p = ddr.compile_model(model, horizon, variant=VARIANT, cache=False)
-    plan = schedule(p, laws, windows) if windows else None
+    if thin:
+        plan = w7_thinning.compile_model(model,horizon,laws)
+        p = plan.program
+    else:
+        p = ddr.compile_model(model, horizon, variant=variant, cache=False)
+        plan = schedule(p, laws, windows) if windows else None
     compiled = perf_counter()
     upload = ddr.upload(link,p)
     saved, values = [], []
@@ -156,42 +165,52 @@ def measure(link, name, directory, windows):
     data = np.concatenate(values)
     mean, sd = data.mean(axis=0).tolist(), data.std(axis=0,ddof=1).tolist()
     elapsed = perf_counter()-start
-    # Replay one complete 16-slot group at every resolution. Audit all
-    # other groups with the transport and summary checks in the decoder.
+    # Replay every thinning group, plus one complete 16-slot group at
+    # each window resolution. Hash all final counts outside the timer.
     row, final = saved[0]
-    if plan:
+    if windows:
         plan.verify(row, final)
     else:
         from stage3.run_w7_ddr import validate
-        ref = p.lane.run(16,row["seed"],deferred=True,repair_profile=True)
-        validate(row,final,ref,p.sizes)
+        for r, x in (saved if thin else saved[:1]):
+            ref = plan.reference(r["seed"]) if thin else p.lane.run(16,r["seed"],deferred=True,repair_profile=True)
+            validate(r,x,ref,p.sizes)
+    digest = hashlib.sha256()
     calls = []
     for r, x in saved:
-        intervals = r["windows"] if plan else [r]
+        digest.update(np.asarray(x,dtype="<u4").tobytes())
+        intervals = r["windows"] if windows else [r]
         calls.append(dict(seed=r["seed"], events=r["events"], device_s=r["device_s"],
                           load_s=sum(w["load_s"] for w in intervals),
                           candidates=sum(w["candidates"] for w in intervals),
                           updates=sum(w["updates"] for w in intervals),
                           recalibrations=sum(int(w["recalibrated"]) for w in intervals),
                           replay=r.get("thermal_replay",False), retries=r["udp"]["retries"]))
+        if windows and variant != VARIANT:
+            calls[-1].update({k: sum(w[k] for w in intervals) for k in
+                              ("incremental","evaluated","restored","written_lines","setup_beats")})
     events = sum(c["events"] for c in calls)
     device = sum(c["device_s"] for c in calls)
     summary = dict(model=name, T=horizon, windows=windows, trajectories=len(data), species=len(p.lane.initial),
                    reactions=len(p.order), bounds=p.policy, ticket=p.ticket, uploaded=upload,
                    laws=[dict(kind=v.kind, fold=v.fold, power=power, reactions=count)
-                         for (v,power),count in Counter(laws.values()).items()] if windows else [],
-                   checked_slots=16, checked_boundaries=windows or 1,
+                         for (v,power),count in Counter(laws.values()).items()] if plan else [],
+                   checked_slots=len(data) if thin else 16, checked_boundaries=windows or 1,
+                   final_sha256=digest.hexdigest(),
                    first_sha256=hashlib.sha256(np.asarray(final,dtype="<u4").tobytes()).hexdigest(),
                    mean=mean, sd=sd, events=events, compile_s=compiled-start, total_s=elapsed,
                    device_s=device, events_s=events/elapsed, device_events_s=events/device,
                    load_s=sum(c["load_s"] for c in calls), calls=calls)
-    if plan:
+    if windows:
         summary["audit_windows"]=row["windows"]
     if name in GROWTH:
-        summary.update(continuous=moments(name), piecewise=moments(name,windows))
-        summary["z"]=(mean[1]-summary["piecewise"]["mean"])*sqrt(len(data))/summary["piecewise"]["sd"]
-    ddr.require_idle(link, VARIANT)
-    if ddr.first_fault(link, VARIANT) is not None:
+        summary["continuous"]=moments(name)
+        if not thin:
+            summary["piecewise"]=moments(name,windows)
+        reference = summary["continuous" if thin else "piecewise"]
+        summary["z"]=(mean[1]-reference["mean"])*sqrt(len(data))/reference["sd"]
+    ddr.require_idle(link, variant)
+    if ddr.first_fault(link, variant) is not None:
         raise ValueError("latched PL fault")
     return summary
 
@@ -199,10 +218,11 @@ def measure(link, name, directory, windows):
 def check(row):
     name, windows = row["model"], row["windows"]
     seeds = SEEDS if name in NETWORKS else range(18001,18257)
-    if (windows not in configurations(name) or [c["seed"] for c in row["calls"]] != list(seeds)
+    if ((windows is not None and windows not in configurations(name)) or [c["seed"] for c in row["calls"]] != list(seeds)
             or row["trajectories"] != 16*len(seeds)
-            or row["checked_slots"] != 16 or row["checked_boundaries"] != (windows or 1)
-            or len(row.get("audit_windows",[])) != windows
+            or row["checked_slots"] != (row["trajectories"] if windows is None else 16)
+            or row["checked_boundaries"] != (windows or 1)
+            or len(row.get("audit_windows",[])) != (windows or 0)
             or sum(c["events"] for c in row["calls"]) != row["events"]
             or sum(c["device_s"] for c in row["calls"]) != row["device_s"]
             or not 0 < row["device_s"] <= row["total_s"]

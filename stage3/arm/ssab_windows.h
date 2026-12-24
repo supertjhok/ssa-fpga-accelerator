@@ -9,7 +9,12 @@ static void run_volume(const u32 *a,u32 words) {
     const u32 *first=a+prefix+groups;
     if (!first[4] || first[4]>SLOTS) fail(44,first[4]);
     const u32 stride=8+TAG+4*first[4]+(CACHE+3)/4;
-    const u32 summary=10*steps;
+#ifdef SSA_W7_INCREMENTAL
+    const u32 fields=15;
+#else
+    const u32 fields=10;
+#endif
+    const u32 summary=fields*steps;
     if (words!=prefix+steps*(stride+groups) || out_cap<=summary) fail(44,words);
     volume_map=a+4;
     for (u32 j=0;j<a[3];j++)
@@ -23,8 +28,12 @@ static void run_volume(const u32 *a,u32 words) {
         if (cmd[0]!=RUN || cmd[3]!=PROPOSALS || memcmp(cmd,first,6*sizeof(u32))) fail(44,i);
         volume_scales=cmd-groups;
         continuing=i!=0;
-        // Different initial populations require fresh bounds and all trees.
         list_slots=reusable=0;
+#ifdef SSA_W7_INCREMENTAL
+        // run_one invalidates this reuse hint on calibration or policy change.
+        // No reuse across schedule calls or after an interrupted job.
+        reusable=continuing;
+#endif
         nout=0;
         events=drain_ticks=0;
         run_one(cmd,stride);
@@ -32,10 +41,14 @@ static void run_volume(const u32 *a,u32 words) {
         u32 hash=2166136261u;
         for (u32 k=0;k<slots;k++)
             for (u32 j=0;j<n;j++) hash=(hash^counts[k][j])*16777619u;
-        u32 *s=base+10*i;
+        u32 *s=base+fields*i;
         s[0]=events; s[1]=proposals; s[2]=out[8]; s[3]=out[9];
         s[4]=drain_ticks; s[5]=drain_ticks>>32; s[6]=out[18]; s[7]=out[19];
         s[8]=hash; s[9]=repairs;
+#ifdef SSA_W7_INCREMENTAL
+        s[10]=warm; s[11]=warm ? reevaluated : m; s[12]=restored;
+        s[13]=written_lines; s[14]=used;
+#endif
         total+=events;
         elapsed+=drain_ticks;
     }
