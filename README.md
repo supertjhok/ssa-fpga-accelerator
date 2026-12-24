@@ -93,7 +93,7 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_parallel.md) | 61,440 reactions, 4,096 species on v27–v34 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_parallel.md) | 61,440 reactions, 4,096 species on v27–v35 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
@@ -167,6 +167,13 @@ uses FPGA proposal and repair counters to choose page boundaries and
 resident blocks. Warm throughput improved 34% for Lyn 745 and 27% for
 Fyn at T=10. Across all 15 published cases, the measured six-call gain
 was only 0.8%. The default keeps the original layout policy.
+
+[W7 v35](docs/w7_groups.md) lets the ARM schedule up to 256 independent
+trajectory groups per 10G job once interval selection settles. On the
+five-model first-use panel the same FPGA bitstream ran the ensembles
+in 5.863 s versus 6.852 s on v34. Most of the savings came from Lu and
+Jia, each with 4,096 trajectories. Use the v35 server and
+`plan.run_groups(link, seeds)` to opt in.
 
 [Interval selection](docs/w7_intervals.md) on the [W7 v34 image](docs/w7_envelope.md)
 uses FPGA proposal counts and setup traffic to choose between 1 and 32

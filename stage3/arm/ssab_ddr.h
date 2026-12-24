@@ -693,11 +693,14 @@ dense:
 #include "ssab_windows.h"
 #ifdef SSA_W7_THIN
 #include "ssab_thin.h"
+#ifdef SSA_W7_GROUPS
+#include "ssab_groups.h"
+#endif
 #endif
 #endif
 // Only complete jobs cross the mailbox. The client resumes at the first
 // unreturned seed if there is insufficient room for another dense result.
-static void run_program(const u32 *a,u32 words) {
+static void run_program(u32 *a,u32 words) {
 #ifdef SSA_W7_VOLUME
 #ifdef SSA_W7_ENVELOPE
     envelope_table=NULL;
@@ -706,6 +709,9 @@ static void run_program(const u32 *a,u32 words) {
     volume_map=NULL;
     continuing=0;
 #ifdef SSA_W7_THIN
+#ifdef SSA_W7_GROUPS
+    if (words && a[0]==GROUPS) { run_groups(a,words); return; }
+#endif
     if (words && a[0]==THIN) { run_thin(a,words); return; }
     if (thin_length) thin_length=reusable=list_slots=0;
 #endif

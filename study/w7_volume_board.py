@@ -131,19 +131,19 @@ def configurations(name):
     return (0, 1, 4, 16) if name in NETWORKS else (0, 1, 4, 16, 64)
 
 
-def measure(link, name, directory, windows, variant=VARIANT, *, steps=None, selector="v34", history=False):
+def measure(link, name, directory, windows, variant=VARIANT, *, steps=None, selector="v34", history=False, batch_size=256):
     model, horizon, laws, weights = case(name, directory)
     repetitions = len(SEEDS) if name in NETWORKS else 256
     ddr.require_idle(link, variant)
     thin = windows is None
-    adaptive = thin and variant == images.W7_DDR_ENVELOPE
+    adaptive = thin and variant in (images.W7_DDR_ENVELOPE, images.W7_DDR_GROUPS)
     if thin:
         from ssafpga import w7_thinning, w7_envelope
         if not adaptive and variant != images.W7_DDR_THIN:
-            raise ValueError("thinning requires the v33 or v34 image")
+            raise ValueError("thinning requires a v33 or later image")
     start = perf_counter()
     if adaptive:
-        plan = w7_envelope.compile_model(model,horizon,laws,steps=steps,selector=selector,history=history)
+        plan = w7_envelope.compile_model(model,horizon,laws,steps=steps,selector=selector,history=history,variant=variant)
         p = plan.program
     elif thin:
         plan = w7_thinning.compile_model(model,horizon,laws)
@@ -154,9 +154,13 @@ def measure(link, name, directory, windows, variant=VARIANT, *, steps=None, sele
     compiled = perf_counter()
     upload = ddr.upload(link,p)
     saved, values = [], []
-    for i in range(repetitions):
-        seed = SEEDS[i] if name in NETWORKS else 18001+i
-        if plan:
+    seeds = SEEDS if name in NETWORKS else range(18001,18001+repetitions)
+    grouped = (plan.run_groups(link,seeds,batch_size=batch_size)
+               if adaptive and variant==images.W7_DDR_GROUPS else None)
+    for i,seed in enumerate(seeds):
+        if grouped is not None:
+            row,final = grouped[i]
+        elif plan:
             row, final = plan.run(link, seed)
         else:
             row, final = ddr.run(link,p,seed,16,p.pins)
@@ -197,6 +201,9 @@ def measure(link, name, directory, windows, variant=VARIANT, *, steps=None, sele
             calls[-1].update(intervals=len(intervals), misses=r.get("misses"))
         if adaptive:
             calls[-1].update(selection=r["selection"], next_intervals=r["next_intervals"])
+            if grouped is not None:
+                calls[-1].update(submission=r["submission"],batch_index=r["batch_index"],
+                                 batch_groups=r["batch_groups"])
         if windows and variant != VARIANT:
             calls[-1].update({k: sum(w[k] for w in intervals) for k in
                               ("incremental","evaluated","restored","written_lines","setup_beats")})

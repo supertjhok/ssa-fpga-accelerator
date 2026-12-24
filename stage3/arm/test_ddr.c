@@ -96,6 +96,14 @@ int main(void) {
 #ifdef W7_CAPTURE
 #ifdef SSA_W7_VOLUME
 #ifdef SSA_W7_ENVELOPE
+#ifdef SSA_W7_GROUPS
+        if (buf[0]==GROUPS) {
+            fwrite(out,4,nout,stdout);
+#ifdef W7_CAPTURE_STREAMS
+            fwrite(buf+3,4,buf[2],stdout);
+#endif
+        }
+#endif
         if (buf[0]==ENVELOPE) fwrite(out,4,nout,stdout);
 #endif
         if (buf[0]==VOLUME) fwrite(out,4,nout,stdout);

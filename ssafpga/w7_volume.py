@@ -123,6 +123,9 @@ class Schedule:
             ddr.temperature(link, recalibrate=True, variant=self.program.variant)
             replay = True
             r = ddr.submit(link, cmd)
+        return self.decode(cmd,r,seed,slots,first,start,replay)
+
+    def decode(self,cmd,r,seed,slots,first,start,replay):
         width = 10 if self.program.variant == images.W7_DDR_VOLUME else 15
         offset = width*len(self.ends)
         if len(r.out) <= offset or r.records != slots:

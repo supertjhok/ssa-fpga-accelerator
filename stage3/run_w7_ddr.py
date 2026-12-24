@@ -21,6 +21,7 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--groups", images.W7_DDR_GROUPS, "v35 ARM-managed trajectory groups"),
         ("--envelope", images.W7_DDR_ENVELOPE, "v34 adaptive candidate-time envelopes"),
         ("--thin", images.W7_DDR_THIN, "v33 time-dependent acceptance"),
         ("--incremental", images.W7_DDR_INCREMENTAL, "v32 incremental volume repair"),

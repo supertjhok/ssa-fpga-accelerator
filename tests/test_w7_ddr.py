@@ -333,7 +333,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:22] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_VOLUME, images.W7_DDR_INCREMENTAL, images.W7_DDR_THIN, images.W7_DDR_ENVELOPE, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:23] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_VOLUME, images.W7_DDR_INCREMENTAL, images.W7_DDR_THIN, images.W7_DDR_ENVELOPE, images.W7_DDR_GROUPS, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())
@@ -884,3 +884,33 @@ def test_sparse_policy_switch(sparse_capture):
     bad = cmds[0].copy()
     bad[5] |= 256
     assert b"error 44" in sparse_capture(*p.chunks(), bad).stderr
+
+
+def test_group_firmware(tmp_path_factory):
+    from ssafpga import w7_envelope as E, w7_groups as G
+    from study.w7_volume_board import case
+    flags = ("PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 "
+             "WINDOW COMPACT GUARD EXT SPARSE OVERLAP PARALLEL VOLUME INCREMENTAL THIN ENVELOPE GROUPS")
+    capture = build(tmp_path_factory, "-DW7_CAPTURE", "-DW7_CAPTURE_STREAMS",
+                    *["-DSSA_W7_"+s for s in flags.split()])
+    model,T,laws,_ = case("Lu",None)
+    for n,slots in ((1,16),(8,3),(32,16)):
+        plan = E.compile_model(model,T,laws,variant=images.W7_DDR_GROUPS,steps=n).schedule
+        chunks = list(plan.program.chunks())
+        seeds = [14,19,2**64-1]
+        cmd,template,count = G.command(plan,seeds,slots,17)
+        assert count==3 and len(cmd)==len(template)+11
+        r = capture(*chunks,cmd)
+        r.check_returncode()
+        raw = [v for v, in struct.iter_unpack("<I",r.stdout)]
+        pos = 0
+        for i in range(3):
+            assert raw[pos] >= 44
+            pos += raw[pos]+5
+        assert raw[pos:] == plan.command(seeds[-1],slots,17)
+        for index,value in ((1,0),(1,257),(2,0),(2,2**32-1),(3,ddr.BATCH)):
+            bad = cmd.copy()
+            bad[index] = value
+            assert capture(*chunks,bad).returncode
+        assert capture(*chunks,cmd[:-4]+[0]*4).returncode
+        assert capture(*chunks,cmd[:-1]).returncode

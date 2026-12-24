@@ -63,6 +63,9 @@ class Thinning:
             ddr.temperature(link,recalibrate=True,variant=self.program.variant)
             replay = True
             r = ddr.submit(link,cmd)
+        return self.decode(cmd,r,seed,slots,first,start,replay)
+
+    def decode(self,cmd,r,seed,slots,first,start,replay):
         row, final = ddr.decode(self.program,cmd[len(self.header):],r.out)
         if r.records != slots or r.events > row["candidates"] or r.drain_s <= 0:
             raise net.NetError("invalid thinning response")

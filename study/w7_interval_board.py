@@ -16,11 +16,11 @@ ORDERS = ("forward","reverse")
 TRAIN = (36071,36073,36083)
 
 
-def prepare(link,name,folder,directory):
+def prepare(link,name,folder,directory,variant=IMAGE):
     """Three disjoint 16-slot jobs. Never reuse evaluation counters as training."""
     model,T,laws,_ = case(name,directory)
     t0 = perf_counter()
-    plan = w7_envelope.compile_model(model,T,laws,history=folder)
+    plan = w7_envelope.compile_model(model,T,laws,history=folder,variant=variant)
     ddr.upload(link,plan.program)
     rows = [plan.run(link,seed) for seed in TRAIN]
     elapsed = perf_counter()-t0

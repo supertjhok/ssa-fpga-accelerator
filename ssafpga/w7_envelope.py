@@ -50,8 +50,8 @@ def _limits(base, steps):
 
 def tighten(base, steps):
     """Compile local maxima and local inverse-rate tables, sharing one upload."""
-    if base.program.variant != images.W7_DDR_ENVELOPE or type(steps) is not int or not _limits(base,steps):
-        raise ValueError("expected a v34 plan and 1, 2, 4, 8, 16 or 32 representable intervals")
+    if base.program.variant not in (images.W7_DDR_ENVELOPE,images.W7_DDR_GROUPS) or type(steps) is not int or not _limits(base,steps):
+        raise ValueError("expected a v34 or v35 plan and 1, 2, 4, 8, 16 or 32 representable intervals")
     if steps == 1:
         return base
     shift = base.shift-(steps.bit_length()-1)
@@ -135,7 +135,7 @@ class Adaptive:
                 return 1
         return n
 
-    def run(self,link,seed,slots=16,first=0):
+    def _select(self,slots):
         if self._fixed is not None:
             n,source = self._fixed,"fixed"
         elif self.selector=="v34":
@@ -147,11 +147,23 @@ class Adaptive:
                 n = intervals.estimate(self.base,samples,_allowed(self.base)) if samples else 1
                 self._states[slots] = (path,samples,self._plan(n),"history" if samples else "initial")
             path,samples,n,source = self._states[slots]
-        row,final = self._plans[n].run(link,seed,slots,first)
+        return n,source
+
+    def _settled(self,slots,n,source):
+        """Will the interval choice stay fixed for subsequent groups?"""
+        if source=="fixed":
+            return True
+        if source=="v34":
+            return self.steps is not None
+        samples = self._states[slots][1]
+        return len(samples)>=3 or any(sample[0]==n for sample in samples)
+
+    def _observe(self,slots,n,source,row):
         row.update(intervals=n,selection=source)
         if source=="v34" and self.steps is None:
             self.steps = self._plan(_v34(self.base,row))
         elif source in ("initial","history","counters"):
+            path,samples,_,_ = self._states[slots]
             self.steps = n
             if not any(sample[0]==n for sample in samples) and len(samples)<3:
                 samples.append(intervals.observations(row))
@@ -159,7 +171,21 @@ class Adaptive:
                 intervals.save(path,samples)
             self._states[slots] = (path,samples,self.steps,"counters")
         row["next_intervals"] = self.steps
+
+    def run(self,link,seed,slots=16,first=0):
+        n,source = self._select(slots)
+        row,final = self._plans[n].run(link,seed,slots,first)
+        self._observe(slots,n,source,row)
         return row,final
+
+    def run_groups(self,link,seeds,slots=16,first=0,*,batch_size=256):
+        """Return ordered (row, populations) pairs, one per independent seed.
+
+        The v35 server expands each group's first state on the ARM. v34
+        and undecided interval probes use ordinary single-group launches.
+        """
+        from .w7_groups import run
+        return run(self,link,seeds,slots,first,batch_size)
 
     def verify(self,row,final):
         if row["intervals"] == 1:
@@ -171,13 +197,15 @@ class Adaptive:
 
 
 def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=None,
-                  selector="auto",history=None):
-    """Build an ensemble on v34 hardware. Use steps to fix the interval count.
+                  selector="auto",history=None,variant=images.W7_DDR_ENVELOPE):
+    """Build an ensemble on the v34 or v35 server. Use steps to fix the interval count.
 
     Auto selection reuses local work counters. Set history=False to start
     fresh, or pass a directory for isolated feedback. selector="v34" replays
     the original first-group rule without history.
     """
+    if variant not in (images.W7_DDR_ENVELOPE,images.W7_DDR_GROUPS):
+        raise ValueError("expected a v34 or v35 envelope server")
     if history is True:
         history = None
     if selector not in ("auto","v34"):
@@ -212,7 +240,7 @@ def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=No
     if bounds not in ("auto","legacy","sparse"):
         raise ValueError("expected auto, legacy or sparse bounds")
     profile = classify(nw,horizon) if bounds == "auto" else dict(sparse=bounds=="sparse")
-    program = ddr._compile(model,horizon,capacity,images.W7_DDR_ENVELOPE,lane,profile,planner=_layout)
+    program = ddr._compile(model,horizon,capacity,variant,lane,profile,planner=_layout)
     if program.upper_total > MAX_RATE:
         raise OverflowError("thinning bound sum overflow")
     classes = bytearray(len(program.order))
