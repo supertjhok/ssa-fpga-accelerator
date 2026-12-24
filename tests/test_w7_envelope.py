@@ -41,10 +41,10 @@ def test_interval_policy_and_protocol():
     assert images.identify(0x55CB0101,34) == p.program.variant == images.W7_DDR_ENVELOPE
     assert images.identify(0x55CB0101,33) == images.W7_DDR_THIN
     assert E.choose(p.base,dict(events=900,candidates=901)) == 1
-    assert E.choose(p.base,dict(events=100,candidates=10**8)) == 16
+    assert E.choose(p.base,dict(events=100,candidates=10**8)) == 32
     with pytest.raises(ValueError):
         E.choose(p.base,dict(events=500,candidates=400))
-    for count in (0,3,32,2.5):
+    for count in (0,3,64,2.5):
         with pytest.raises(ValueError):
             E.tighten(p.base,count)
     model,T,laws,_ = case("Lu",None)

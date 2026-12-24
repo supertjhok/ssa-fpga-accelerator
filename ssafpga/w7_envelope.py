@@ -1,7 +1,8 @@
 """v34. Tighten time-dependent W7 bounds between power-of-two intervals."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 
-from . import ddr, images, net
+from . import ddr, images, net, w7_intervals as intervals
 from .w7_activity import classify
 from .w7_thinning import Thinning, _assemble, inverse_table
 from .w7_volume import Schedule, Volume, _encode, _scaled, lower
@@ -43,14 +44,14 @@ def _limits(base, steps):
     groups = len(base.groups)
     # Fit even the largest 16-slot call. Shift is the least phase bit.
     words = 4+(len(base.classes)+3)//4 + steps*(79+513*groups)
-    return (steps in (1,2,4,8,16) and steps.bit_length()-1 <= base.shift
+    return (steps in intervals.COUNTS and steps.bit_length()-1 <= base.shift
             and words <= net.PROG_MAX_W)
 
 
 def tighten(base, steps):
     """Compile local maxima and local inverse-rate tables, sharing one upload."""
-    if base.program.variant != images.W7_DDR_ENVELOPE or not isinstance(steps,int) or not _limits(base,steps):
-        raise ValueError("expected a v34 plan and 1, 2, 4, 8 or 16 representable intervals")
+    if base.program.variant != images.W7_DDR_ENVELOPE or type(steps) is not int or not _limits(base,steps):
+        raise ValueError("expected a v34 plan and 1, 2, 4, 8, 16 or 32 representable intervals")
     if steps == 1:
         return base
     shift = base.shift-(steps.bit_length()-1)
@@ -72,7 +73,7 @@ def tighten(base, steps):
     return Schedule(base.program,base.classes,tuple(factors),(1 << (shift+28),)*steps,tuple(tables))
 
 
-def choose(base, row):
+def _v34(base, row):
     """Estimate saved proposals vs. boundary work from an independent group.
 
     Use counters, not noisy elapsed times, for reproducible stream selection.
@@ -92,30 +93,73 @@ def choose(base, row):
     return min((n for n in (1,2,4,8,16) if _limits(base,n)),key=cost)
 
 
+def _allowed(base):
+    return [n for n in intervals.COUNTS if _limits(base,n)]
+
+
+def choose(base,row):
+    """Recommend the first split for an already completed unsplit group."""
+    return intervals.estimate(base,[intervals.observations(row)],_allowed(base))
+
+
 @dataclass
 class Adaptive:
-    """One ensemble. Use a fresh seed or non-overlapping stream ranges per call."""
+    """One ensemble. Use independent seeds or non-overlapping stream ranges."""
     base: Thinning
     steps: int | None = None
-    schedule: Thinning | Schedule | None = None
+    selector: str = "auto"
+    history: str | Path | bool | None = None
+    _plans: dict = field(default_factory=dict,init=False)
+    _states: dict = field(default_factory=dict,init=False)
+
+    def __post_init__(self):
+        self._fixed = self.steps
+        self._plans[1] = self.base
+        if self.steps is not None:
+            self._plans[self.steps] = tighten(self.base,self.steps)
 
     @property
     def program(self):
         return self.base.program
 
-    def run(self,link,seed,slots=16,first=0):
-        plan = self.schedule or self.base
-        row, final = plan.run(link,seed,slots,first)
-        row["intervals"] = self.steps or 1
-        if self.steps is None:
-            steps = choose(self.base,row)
+    @property
+    def schedule(self):
+        return self._plans.get(self.steps)
+
+    def _plan(self,n):
+        if n not in self._plans:
             try:
-                self.schedule = tighten(self.base,steps)
+                self._plans[n] = tighten(self.base,n)
             except OverflowError:
-                self.schedule = self.base
-                steps = 1
-            self.steps = steps
-        return row, final
+                # A local maximum can fall below the W7 numeric range.
+                return 1
+        return n
+
+    def run(self,link,seed,slots=16,first=0):
+        if self._fixed is not None:
+            n,source = self._fixed,"fixed"
+        elif self.selector=="v34":
+            n,source = self.steps or 1,"v34"
+        else:
+            if slots not in self._states:
+                path = intervals.path_for(self.base,slots,self.history)
+                samples = intervals.read(path)
+                n = intervals.estimate(self.base,samples,_allowed(self.base)) if samples else 1
+                self._states[slots] = (path,samples,self._plan(n),"history" if samples else "initial")
+            path,samples,n,source = self._states[slots]
+        row,final = self._plans[n].run(link,seed,slots,first)
+        row.update(intervals=n,selection=source)
+        if source=="v34" and self.steps is None:
+            self.steps = self._plan(_v34(self.base,row))
+        elif source in ("initial","history","counters"):
+            self.steps = n
+            if not any(sample[0]==n for sample in samples) and len(samples)<3:
+                samples.append(intervals.observations(row))
+                self.steps = self._plan(intervals.estimate(self.base,samples,_allowed(self.base)))
+                intervals.save(path,samples)
+            self._states[slots] = (path,samples,self.steps,"counters")
+        row["next_intervals"] = self.steps
+        return row,final
 
     def verify(self,row,final):
         if row["intervals"] == 1:
@@ -123,11 +167,21 @@ class Adaptive:
             ref = self.base.reference(row["seed"],row["slots"],row["first"])
             validate(row,final,ref,self.program.sizes)
         else:
-            self.schedule.verify(row,final)
+            self._plans[row["intervals"]].verify(row,final)
 
 
-def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=None):
-    """Build a v34 ensemble. Omit steps for automatic tightening after group one."""
+def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=None,
+                  selector="auto",history=None):
+    """Build an ensemble on v34 hardware. Use steps to fix the interval count.
+
+    Auto selection reuses local work counters. Set history=False to start
+    fresh, or pass a directory for isolated feedback. selector="v34" replays
+    the original first-group rule without history.
+    """
+    if history is True:
+        history = None
+    if selector not in ("auto","v34"):
+        raise ValueError("expected auto or v34 interval selection")
     if laws is None:
         model,laws = lower(model,horizon)
     nw = model.network
@@ -165,4 +219,4 @@ def compile_model(model,horizon,laws=None,*,bounds="auto",capacity=4096,steps=No
     for j,law in laws.items():
         classes[program.positions[j]] = groups[law]
     base = _assemble(program,shift,classes,table,groups)
-    return Adaptive(base,steps,tighten(base,steps) if steps is not None else None)
+    return Adaptive(base,steps,selector,history)

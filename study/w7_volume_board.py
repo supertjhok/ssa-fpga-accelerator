@@ -131,7 +131,7 @@ def configurations(name):
     return (0, 1, 4, 16) if name in NETWORKS else (0, 1, 4, 16, 64)
 
 
-def measure(link, name, directory, windows, variant=VARIANT, *, steps=None):
+def measure(link, name, directory, windows, variant=VARIANT, *, steps=None, selector="v34", history=False):
     model, horizon, laws, weights = case(name, directory)
     repetitions = len(SEEDS) if name in NETWORKS else 256
     ddr.require_idle(link, variant)
@@ -143,7 +143,7 @@ def measure(link, name, directory, windows, variant=VARIANT, *, steps=None):
             raise ValueError("thinning requires the v33 or v34 image")
     start = perf_counter()
     if adaptive:
-        plan = w7_envelope.compile_model(model,horizon,laws,steps=steps)
+        plan = w7_envelope.compile_model(model,horizon,laws,steps=steps,selector=selector,history=history)
         p = plan.program
     elif thin:
         plan = w7_thinning.compile_model(model,horizon,laws)
@@ -195,6 +195,8 @@ def measure(link, name, directory, windows, variant=VARIANT, *, steps=None):
                           replay=r.get("thermal_replay",False), retries=r["udp"]["retries"]))
         if thin:
             calls[-1].update(intervals=len(intervals), misses=r.get("misses"))
+        if adaptive:
+            calls[-1].update(selection=r["selection"], next_intervals=r["next_intervals"])
         if windows and variant != VARIANT:
             calls[-1].update({k: sum(w[k] for w in intervals) for k in
                               ("incremental","evaluated","restored","written_lines","setup_beats")})
@@ -211,9 +213,10 @@ def measure(link, name, directory, windows, variant=VARIANT, *, steps=None):
                    device_s=device, events_s=events/elapsed, device_events_s=events/device,
                    load_s=sum(c["load_s"] for c in calls), calls=calls)
     if adaptive:
-        summary.update(chosen=plan.steps, layout=p.plan, requested=steps, checked_boundaries=steps or 1,
+        summary.update(chosen=plan.steps, layout=p.plan, requested=steps,
+                       checked_boundaries=calls[0]["intervals"],
                        interval_checks=sum(c["intervals"] for c in calls))
-        if plan.steps > 1:
+        if "windows" in saved[-1][0]:
             summary["audit_envelope"]=saved[-1][0]["windows"]
     if windows:
         summary["audit_windows"]=row["windows"]
@@ -235,7 +238,7 @@ def check(row):
     if ((windows is not None and windows not in configurations(name)) or [c["seed"] for c in row["calls"]] != list(seeds)
             or row["trajectories"] != 16*len(seeds)
             or row["checked_slots"] != (row["trajectories"] if windows is None else 16)
-            or row["checked_boundaries"] != (row.get("requested") or windows or 1)
+            or row["checked_boundaries"] != (row["calls"][0].get("intervals",1) if windows is None else windows or 1)
             or len(row.get("audit_windows",[])) != (windows or 0)
             or sum(c["events"] for c in row["calls"]) != row["events"]
             or sum(c["device_s"] for c in row["calls"]) != row["device_s"]

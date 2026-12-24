@@ -168,11 +168,12 @@ resident blocks. Warm throughput improved 34% for Lyn 745 and 27% for
 Fyn at T=10. Across all 15 published cases, the measured six-call gain
 was only 0.8%. The default keeps the original layout policy.
 
-[W7 v34](docs/w7_envelope.md) uses the first trajectory group to decide
-how often to tighten time-dependent bounds on later groups. It also
-compiles rate coefficients once and skips the layout search for networks
-that fit entirely in the resident pages. Use
-`ssafpga.w7_envelope.compile_model` for this experimental path.
+[Interval selection](docs/w7_intervals.md) on the [W7 v34 image](docs/w7_envelope.md)
+uses FPGA proposal counts and setup traffic to choose between 1 and 32
+intervals. Matching ensembles reuse local counter history. The compiler
+packs each rate once and skips layout search for networks that fit in
+the resident pages. Use `ssafpga.w7_envelope.compile_model` for this
+experimental path.
 
 [W7 v32 and v33](docs/w7_boundary.md) offer two ways to reduce the cost
 of time-varying volumes. v32 updates affected bounds between intervals.

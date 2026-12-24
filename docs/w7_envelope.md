@@ -5,6 +5,10 @@
 [Experiment](../study/w7_envelope_board.py) ·
 [Python API](../ssafpga/w7_envelope.py)
 
+This report describes the original v34 rule. The current
+[interval selector](w7_intervals.md) uses the same board image.
+Pass `selector="v34"` to reproduce the original choice.
+
 ## ZC706 results over 10G
 
 Across the three signalling experiments, v34 took **5.698 s** versus
@@ -158,7 +162,7 @@ channels remain fixed. Use a separate plan for each ensemble.
 ```python
 from ssafpga import ddr, net, w7_envelope
 
-plan = w7_envelope.compile_model(model, T)  # or steps=8 for fixed tightening
+plan = w7_envelope.compile_model(model, T, selector="v34")
 link = net.Link()
 try:
     ddr.upload(link, plan.program)
