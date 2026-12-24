@@ -465,9 +465,15 @@ def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | Non
     if not chunks:
         return None, []
     c = chunks[-1]
-    rate = c.n / max(c.wall_s - eng.fixed_s, 0.2 * c.wall_s)
+    rate, fixed = c.n / max(c.wall_s - eng.fixed_s, 0.2 * c.wall_s), eng.fixed_s
+    if eng.name == "board" and c.info.get("path") == "10G":
+        # as from the log: the lanes' own rate, and per call the PC's share and one more round of all slots
+        # (the class's fixed_s is the JTAG path's 48 s)
+        streams = c.info["streams"]
+        rate = (c.n + streams) / c.info["drain_s"]
+        fixed = eng.costs(p)[0] + streams / rate
     ev = c.work / c.n if (eng.exact or eng.name in ("ode_cpu", "ode_gpu")) and c.work > 0 else None
-    return Rate(eng.name, eng.device, rate, eng.fixed_s, ev, "pilot"), chunks
+    return Rate(eng.name, eng.device, rate, fixed, ev, "pilot"), chunks
 
 
 # ---- analysis ---------------------------------------------------------------------------------

@@ -205,3 +205,26 @@ def test_bias_check_per_time():
     assert not bc["pass"] and "mean" in bc["failed"]
     w = bc["worst_per_time"]["mean"]
     assert w[2] > 0.4 and max(w[:2]) < 0.1
+
+
+def test_board_pilot_is_priced_as_a_10g_job(monkeypatch):
+    """A serving board without a log: 50 ms per call, not the JTAG path's 48 s, and the lanes' own rate."""
+    from types import SimpleNamespace
+    L, ev, clock = 9, 2000.0, 200e6
+    p = SimpleNamespace(name="x")
+    b = E.Board()
+    monkeypatch.setattr(b, "prepare", lambda *a: None)
+    monkeypatch.setattr(b, "costs", lambda p: (E.Board.net_fixed_s, E.Board.net_program_s, 0.0))
+
+    def run(p, n, seed, first=0, threads=20, timeout=None):
+        drain = (n + 64 * L) * ev / (L * clock)
+        return E.Chunk("board", n, seed, first, [], n * ev, drain + 0.05, dict(path="10G", streams=64 * L, drain_s=drain))
+    monkeypatch.setattr(b, "run", run)
+    r, chunks = S._pilot(b, p, S.Preferences(), None, n0=1024, budget=12.0)
+    assert r.traj_per_s == pytest.approx(L * clock / ev) and r.events_per_traj == ev
+    for n in (585, 100_000):
+        assert S._schedule([r], n)[0] == pytest.approx(run(p, n, 1).wall_s, rel=1e-6)
+    # the plan now sees that the board is the faster engine
+    cpu = S.Rate("rssa_cpu", "cpu", 1e4, 0.05, ev, "test")
+    best = S.plan(dict(key="none"), dict(board=r, rssa_cpu=cpu), S.Preferences(weight=0.5), 100_000)[0]
+    assert "board" in best.engines

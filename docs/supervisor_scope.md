@@ -511,6 +511,10 @@ board (Pébay's update, 32 batches) and counts records per slot. Details and mea
 - **Supervisor:** the board engine uses the 10G path whenever an `_net` image exists for the lane
   size. A quick UDP probe tells a new session that the board is already serving, so it is not
   charged the bring-up again.
+- **Without a log** a serving board is timed by a short pilot and priced like a logged one: 50 ms per call plus the
+  lanes' time. (Until 2026-12-24 the pilot was charged the JTAG path's 48 s per call, so the plan avoided the
+  board for new models.) Predicted and measured: 0.57 and 0.55 s for telegraph, T = 50, n = 10⁶; 1.81 and 1.79 s
+  for Vilar, T = 5, n = 10⁵.
 
 | Vilar, T = 50 | Plan | Predicted | Measured |
 |---|---|---|---|
