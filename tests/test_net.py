@@ -4,6 +4,7 @@ job server (stage3/arm/ssajob.c) that answers jobs with known moments."""
 import socket
 import struct
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -86,6 +87,54 @@ def test_info_write_read_with_losses(board):
     assert link.retries > 0                                            # some requests were lost and repeated
     with pytest.raises(net.NetError):
         link.read(net.MBOX - 8, 16)                                    # out of range: refused, not retried
+
+
+def test_resend_waits_grow_and_total_time_is_kept(monkeypatch):
+    """No reply: short first wait, doubled up to the timeout, and given up after tries x timeout."""
+    quiet = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)          # receives, never answers
+    quiet.bind(("127.0.0.1", 0))
+    monkeypatch.setattr(net, "PORT", quiet.getsockname()[1])
+    monkeypatch.setattr(net.Link, "FIRST_WAIT", 0.02)
+    link = net.Link("127.0.0.1", timeout=0.08, tries=4)
+    t0 = time.perf_counter()
+    with pytest.raises(net.NetError, match="no reply"):
+        link.info()
+    took = time.perf_counter() - t0
+    assert 0.31 < took < 0.6                                          # 4 x 0.08 s
+    assert 5 <= link.requests <= 6                                    # 20, 40, 80, 80, 80, (20) ms
+    assert link.retries == link.requests - 1
+    quiet.close()
+
+
+def test_refused_requests_stop_after_tries(monkeypatch):
+    link = net.Link("127.0.0.1", timeout=5.0, tries=3)
+
+    class Refused:
+        sent = 0
+
+        def sendto(self, *a):
+            self.sent += 1
+
+        def settimeout(self, t):
+            pass
+
+        def recvfrom(self, n):
+            raise ConnectionResetError
+    link.sock.close()
+    link.sock = Refused()
+    with pytest.raises(net.NetError, match="3 tries"):
+        link.info()
+    assert link.sock.sent == 3
+
+
+def test_lost_reply_costs_the_first_wait_only(board):
+    link = net.Link("127.0.0.1")                                      # the default 0.25 s timeout
+    slow = 0.0
+    for _ in range(20):
+        t0 = time.perf_counter()
+        link.info()
+        slow = max(slow, time.perf_counter() - t0)
+    assert link.retries > 0 and slow < 0.15
 
 
 def test_job_round_trip(board):

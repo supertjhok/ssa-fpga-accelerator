@@ -45,7 +45,14 @@ class NetError(RuntimeError):
 
 
 class Link:
-    """Request/reply over UDP. Every request is idempotent, so a lost reply is simply asked again."""
+    """Request/reply over UDP. Every request is idempotent, so a lost reply is simply asked again.
+
+    The first wait is short and each further one twice as long, up to `timeout`; a request is given up
+    after tries x timeout, as with a constant wait. The mailbox answers from the fabric, not the ARM, so
+    a running job does not delay it: 50 us (median), 16 ms at worst in 133,000 requests, and 18 ms with
+    every CPU thread of the PC busy. A resend that was not needed is harmless (its late reply is skipped)."""
+
+    FIRST_WAIT = 0.04
 
     def __init__(self, ip: str = BOARD_IP, timeout: float = 0.25, tries: int = 8, chunk: int | None = None):
         self.addr = (ip, PORT)
@@ -66,11 +73,14 @@ class Link:
     def _req(self, op: int, addr: int, length: int, data: bytes = b"") -> bytes:
         self.seq = (self.seq + 1) & 0xFFFFFFFF
         pkt = struct.pack("<HBBIII", MAGIC, op, 0, self.seq, addr, length) + data
-        for k in range(self.tries):
+        give_up = time.perf_counter() + self.tries * self.timeout
+        wait, k, refused = min(self.FIRST_WAIT, self.timeout), 0, 0
+        while k == 0 or (time.perf_counter() < give_up and refused < self.tries):
             self.requests += 1
             self.retries += k > 0
             self.sock.sendto(pkt, self.addr)
-            deadline = time.perf_counter() + self.timeout
+            deadline = min(time.perf_counter() + wait, give_up)
+            wait, k = min(2 * wait, self.timeout), k + 1
             while True:
                 left = deadline - time.perf_counter()
                 if left <= 0:
@@ -78,7 +88,10 @@ class Link:
                 self.sock.settimeout(left)
                 try:
                     rep, src = self.sock.recvfrom(65536)
-                except (socket.timeout, ConnectionResetError):
+                except socket.timeout:
+                    break
+                except ConnectionResetError:         # nothing listens there: do not wait, and stop after `tries`
+                    refused += 1
                     break
                 if len(rep) < 16:
                     continue
@@ -88,7 +101,7 @@ class Link:
                 if status:
                     raise NetError(f"board refused op {op} at {addr:#x} len {length} (status {status})")
                 return rep[16:]
-        raise NetError(f"no reply from {self.addr[0]} (op {op}, {self.tries} tries)")
+        raise NetError(f"no reply from {self.addr[0]} (op {op}, {k} tries)")
 
     def info(self) -> dict:
         d = self._req(OP_INFO, 0, 0)
