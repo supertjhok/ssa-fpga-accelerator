@@ -244,6 +244,13 @@ The matching board switches are `--incremental` and `--thin`.
 The latter needs its own FPGA image. Run `python study/w7_boundary.py --run 33`
 with v33 active to compare thinning, static and 16-window operation.
 
+For [v38 addressed PL DDR descriptor writes](w7_offset.md), build FPGA
+selector 23 and the ARM server with `./stage3/arm/build_ssab.ps1 -Offset`.
+Load and check with
+`python stage3/run_w7_ddr.py --offset --load --check-capacity --slots 16 --repeats 1`.
+Use `variant=images.W7_DDR_OFFSET` with `w7_envelope.compile_model`.
+The same `with_rates` API selects the new writer automatically.
+
 For the [v37 PS DDR model pool and rate updates](w7_resident.md), build
 with `./stage3/arm/build_ssab.ps1 -Resident` and load with
 `python stage3/run_w7_ddr.py --resident --load --check-capacity --slots 16 --repeats 1`.

@@ -2,7 +2,7 @@
 // Stop before reissuing a dirty slot. A cold selection saves its residual
 // and third draw until HP0 or the PS supplies a descriptor and upper mass.
 `default_nettype none
-module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, PARALLEL=0, THIN=0) (
+module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit AUTO=0, HP=0, MIG=0, PIPE=0, FLOW=0, WIDE=0, PREFETCH=0, PAIR=0, QUAD=0, BURST=0, II2=0, WINDOW=0, COMPACT=0, GUARD=0, EXT=0, SPARSE=0, OVERLAP=0, PARALLEL=0, THIN=0, OFFSET=0) (
     output wire dram_req,dram_wr,
     output wire hold_reads,
     output wire [15:0] dram_line,
@@ -517,7 +517,7 @@ module lane_b_ddr #(parameter logic [31:0] IMAGE_ID=32'h55B80101, parameter bit 
         assign hp_replay = MIG ? (state==WAIT_HP && dram_ack && !dram_bad) : ps_replay;
         assign hp_record[127:0] = MIG ? (parity ? dram_result[255:128] : dram_result[127:0]) : ps_descriptor;
         assign hp_fault = ps_fault || mem_error;
-        lane_b_ddr_hp #(.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE)) reader (
+        lane_b_ddr_hp #(.MIG(MIG),.PIPE(PIPE),.WIDE(WIDE),.OFFSET(OFFSET)) reader (
             .copy(copying),.destination,.buffer_data(dram_payload),.copied(dram_ack),.copy_error(dram_bad),
             .clk,.rst,.wr(direct),.addr(bus_addr),.value(bus_wdata),
             .araddr(hp_araddr),.arlen(hp_arlen),.arvalid(hp_arvalid),.arready(hp_arready),

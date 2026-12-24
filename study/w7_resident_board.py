@@ -59,6 +59,9 @@ def measure(link,item,mode,force):
                           candidates=sum(w["candidates"] for w in windows),
                           updates=sum(w["updates"] for w in windows),
                           load_s=sum(w["load_s"] for w in windows),
+                          written_lines=sum(w["written_lines"] for w in windows),
+                          setup_bytes=sum(w["setup_bytes"] if "setup_bytes" in w else 8*w["setup_beats"]
+                                          for w in windows),
                           recalibrations=sum(int(w["recalibrated"]) for w in windows),
                           replay=r["thermal_replay"],retries=r["udp"]["retries"]))
     events = sum(c["events"] for c in calls)
@@ -74,7 +77,7 @@ def measure(link,item,mode,force):
 
 def run(args):
     v = args.run
-    variant = images.W7_DDR_RESIDENT if v==37 else images.W7_DDR_COMPILED
+    variant = {36:images.W7_DDR_COMPILED,37:images.W7_DDR_RESIDENT,38:images.W7_DDR_OFFSET}[v]
     out = args.root/str(v)/args.order
     out.mkdir(parents=True,exist_ok=False)
     link = net.Link()

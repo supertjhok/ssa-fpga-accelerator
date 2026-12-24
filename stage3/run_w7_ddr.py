@@ -21,6 +21,7 @@ def release_flags(parser, default):
     parser.set_defaults(variant=default)
     group = parser.add_mutually_exclusive_group()
     for option, variant, desc in (
+        ("--offset", images.W7_DDR_OFFSET, "v38 addressed PL DDR descriptor writes"),
         ("--resident", images.W7_DDR_RESIDENT, "v37 PS DDR model pool and rate patches"),
         ("--compiled", images.W7_DDR_COMPILED, "v36 compiled model and descriptor cache"),
         ("--groups", images.W7_DDR_GROUPS, "v35 ARM-managed trajectory groups"),

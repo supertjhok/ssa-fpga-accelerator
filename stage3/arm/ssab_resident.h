@@ -6,7 +6,7 @@ typedef struct { u32 ticket, words, tag[TAG]; u64 used_at; } ModelEntry;
 static ModelEntry bank[BANKS];
 static u64 generation;
 static u32 active;
-#ifdef W7_CAPTURE
+#if defined(W7_CAPTURE) || defined(W7_ACTIVITY)
 static u32 storage[BANKS][MODEL_WORDS];
 #else
 #define storage ((u32 (*)[MODEL_WORDS])0x03000000u)
@@ -94,7 +94,7 @@ static void resident_command(const u32 *a,u32 words) {
         active=dst; model=storage[dst];
         channels=model+3+blocks+COEFF+n;
         // The existing two-pass updater removes old masses first and
-        // marks edited blocks and the DDR descriptor prefix for repair.
+        // marks edited blocks and the affected DDR descriptors for repair.
         run_one(a,words);
     } else {
         cold_model(dst);

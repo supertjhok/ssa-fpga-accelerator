@@ -16,6 +16,7 @@ param(
     [switch]$Burst,
     [switch]$II2,
     [switch]$Window,
+    [switch]$Offset,
     [switch]$Resident,
     [switch]$Compiled,
     [switch]$Groups,
@@ -32,6 +33,7 @@ param(
     [string]$Workspace = "C:/temp/ssa_arm/ws",
     [string]$Gcc = "C:/AMDDesignTools/2026.1/gnu/aarch32/nt/gcc-arm-none-eabi/bin/arm-none-eabi-gcc.exe"
 )
+if ($Offset) { $Resident = [switch]$true }
 if ($Resident) { $Compiled = [switch]$true }
 if ($Compiled) { $Groups = [switch]$true }
 if ($Groups) { $Envelope = [switch]$true }
@@ -199,13 +201,18 @@ try {
                             $dest = "stage3/build/img_w7_ddr_resident_net"
                             $version = 37
                             $defs += "-DSSA_W7_RESIDENT"
+                            if ($Offset) {
+                                $dest = "stage3/build/img_w7_ddr_offset_net"
+                                $version = 38
+                                $defs += "-DSSA_W7_OFFSET"
+                            }
                         }
                     }
                 }
             }
         }
     }
-    if (($Volume -and !$Thin) -or $Envelope) {
+    if (($Volume -and !$Thin) -or ($Envelope -and !$Offset)) {
         $baseImage = if ($Envelope) { "W7_DDR_THIN" } else { "W7_DDR_PARALLEL" }
         python -c "from ssafpga import images; images.verify(images.store()/images.$baseImage)"
         if ($LASTEXITCODE -ne 0) { throw "Missing verified $baseImage archive" }

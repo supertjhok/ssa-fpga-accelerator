@@ -354,7 +354,7 @@ def upload(link, program, *, force=False):
     require_idle(link, program.variant)
     start = time.perf_counter()
     chunks = retries = 0
-    pool = program.variant==images.W7_DDR_RESIDENT
+    pool = program.variant in images.RESIDENT_IMAGES
     if not force and (pool or (program.variant==images.W7_DDR_COMPILED and program.cache_status=="hit")):
         # Never trust a host-side residency hint across jobs or resets.
         # A match skips staging only. Every launch still checks the full tag.

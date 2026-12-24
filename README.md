@@ -93,7 +93,7 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_parallel.md) | 61,440 reactions, 4,096 species on v27–v37 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_parallel.md) | 61,440 reactions, 4,096 species on v27–v38 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
@@ -167,6 +167,13 @@ uses FPGA proposal and repair counters to choose page boundaries and
 resident blocks. Warm throughput improved 34% for Lyn 745 and 27% for
 Fyn at T=10. Across all 15 published cases, the measured six-call gain
 was only 0.8%. The default keeps the original layout policy.
+
+[W7 v38](docs/w7_offset.md) updates descriptor pairs at arbitrary PL DDR
+addresses. Changing one late FcεRI rate on the ZC706 over 10G reduced
+writes from 45,852 lines to two and median 16-trajectory elapsed time
+from 215.03 to 186.52 ms. A two-rate edit shared across 96 trajectories
+improved throughput by 2.2% in matched repeat trials. The report includes
+the original runs with thermal recovery and all five published models.
 
 [W7 v37](docs/w7_resident.md) keeps up to 16 packed networks or parameter
 versions in PS DDR. Call `plan.with_rates({index: new_rate})` to create a

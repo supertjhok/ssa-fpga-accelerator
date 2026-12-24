@@ -489,6 +489,11 @@ static void run_program(const u32 *a,u32 words) {
             int s=(int8_t)(a[i+1]>>24);
             if (a[i]>=m || (i>12 && a[i]<=a[i-2]) || s< -120 || s>63) fail(32,i);
         }
+#ifdef SSA_W7_OFFSET
+        // Accumulate disjoint edits if several versions are derived
+        // before the next PL launch. A cold setup discards rate_end.
+        if (!rate_end) memset(edited,0,sizeof edited);
+#endif
         received=reusable=list_slots=0;
         // Remove old contributions first so simultaneous changes cannot
         // overflow a partially updated root when the new sum fits.
@@ -502,6 +507,9 @@ static void run_program(const u32 *a,u32 words) {
             packed[j][3]=rx[9*j]=a[i+1];
             update(j,0);
             changed[b/32]|=1u<<(b%32);
+#ifdef SSA_W7_OFFSET
+            edited[j/32]|=1u<<(j%32);
+#endif
             if (j>=rate_end) rate_end=j+1;
         }
         token=a[7];

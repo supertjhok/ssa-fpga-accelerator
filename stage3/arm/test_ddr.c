@@ -13,7 +13,11 @@ static uint64_t events, drain_ticks;
 #ifdef SSA_W7_DDR_HP
 typedef uintptr_t INTPTR;
 static unsigned flushed;
-static void Xil_DCacheFlushRange(INTPTR p,unsigned n) { (void)p; flushed=n; }
+static INTPTR flushed_start;
+static void Xil_DCacheFlushRange(INTPTR p,unsigned n) { flushed_start=p; flushed=n; }
+#ifdef W7_CAPTURE_OFFSET
+static void check_span(void);
+#endif
 static void hp_barrier(void) {}
 // Emulate only the setup doorbell and an empty run. Capture the actual
 // command stream below for inspection. XSim exercises the AXI reader.
@@ -24,6 +28,9 @@ static uint64_t ticks(void) {
         resets++;
         REG[133]=((uint32_t)resets<<24)|(2600<<12)|2600;
     }
+#endif
+#ifdef W7_CAPTURE_OFFSET
+    if (REG[176]) check_span();
 #endif
     if (REG[130]) {
         REG[128]=REG[130]=0;
@@ -36,6 +43,25 @@ static uint64_t ticks(void) { return 0; }
 #endif
 static void fail(uint32_t code,uint32_t pos) { fprintf(stderr, "error %u at %u\n",code,pos); exit(1); }
 #include "ssab_ddr.h"
+#ifdef W7_CAPTURE_OFFSET
+// Check each doorbell against the actual flush, table offsets and immutable
+// neighbor. An unpaired final descriptor has no meaningful second half.
+static void check_span(void) {
+    u32 start=REG[176]>>16, length=REG[176]&65535;
+    u32 overflow=start>=SPILL_LINE;
+    u32 first=overflow ? LOCAL_META+2*(start-SPILL_LINE) : 2*start;
+    if (!length || first+2*length>m+(m&1)) fail(60,start);
+    INTPTR src=overflow ? (INTPTR)spill[first-LOCAL_META] : (INTPTR)packed[first];
+    if (REG[131]!=(u32)src || flushed_start!=src || flushed!=32*length) fail(61,start);
+    for (u32 i=first;i<first+2*length && i<m;i++) {
+        u32 *r=overflow ? spill[i-LOCAL_META] : packed[i];
+        u32 coefficient=overflow ? (r[1]>>24)|(r[2]<<8) : r[3];
+        if (coefficient!=channels[9*i]) fail(62,i);
+    }
+    fprintf(stderr,"%u %u\n",start,length);
+    REG[176]=0;
+}
+#endif
 int main(void) {
 #ifdef _WIN32
     _setmode(_fileno(stdin),_O_BINARY);
@@ -43,7 +69,9 @@ int main(void) {
 #endif
     u32 buf[49152], size;
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_THIN)
+#if defined(SSA_W7_OFFSET)
+    REG[0]=0x55cc0101u;
+#elif defined(SSA_W7_THIN)
     REG[0]=0x55cb0101u;
 #elif defined(SSA_W7_PARALLEL)
     REG[0]=0x55ca0101u;

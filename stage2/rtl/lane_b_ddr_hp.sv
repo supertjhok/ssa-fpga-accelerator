@@ -2,7 +2,7 @@
 // setup writes or one 16-byte descriptor. Both are naturally aligned
 // and cannot straddle a 4 KiB AXI boundary. No PS writes during ownership.
 `default_nettype none
-module lane_b_ddr_hp #(parameter bit MIG=0,PIPE=0,WIDE=0) (
+module lane_b_ddr_hp #(parameter bit MIG=0,PIPE=0,WIDE=0,OFFSET=0) (
     output wire copy,
     output logic [15:0] destination,
     output logic [255:0] buffer_data,
@@ -34,6 +34,11 @@ module lane_b_ddr_hp #(parameter bit MIG=0,PIPE=0,WIDE=0) (
     phase_t phase;
     logic [31:0] base,commands;
     logic [15:0] left;
+    // Exclusive end in tagged PL lines. Widen before adding so a bad
+    // range cannot wrap around into the descriptor or dependency tables.
+    wire [16:0] limit_line = {1'b0,value[31:16]} + {1'b0,value[15:0]};
+    wire range_ok = (limit_line <= 17'd30720) ||
+                    (value[31:16] >= 16'd46080 && limit_line <= 17'd64512);
     logic [3:0] beat;
     logic setup,transfer;
     assign copy = MIG && phase==WRITE_LINE;
@@ -77,6 +82,19 @@ module lane_b_ddr_hp #(parameter bit MIG=0,PIPE=0,WIDE=0) (
                          value[15:0]>(value[16] ? (PIPE ? 10240 : 8192) : (PIPE ? 20480 : 16384)))) error <= 1;
                     else begin
                         destination <= WIDE ? (value[17] ? 46080 : value[16] ? 30720 : 0) : value[16] ? (PIPE ? 20480 : 16384) : 0;
+                        transfer <= 1;
+                        setup <= 1;
+                        araddr <= commands;
+                        left <= value[15:0];
+                        phase <= ADDRESS;
+                    end
+                end
+                // v38. Absolute destination and count in 32-byte payload
+                // lines. Dependency edges are immutable during a rate edit.
+                176: if (OFFSET && MIG && WIDE && !error) begin
+                    if (|commands[4:0] || !value[15:0] || !range_ok) error <= 1;
+                    else begin
+                        destination <= value[31:16];
                         transfer <= 1;
                         setup <= 1;
                         araddr <= commands;

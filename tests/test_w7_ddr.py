@@ -333,7 +333,7 @@ def test_mig_replay_after_discard(monkeypatch, model):
 def test_direct_ddr_protocol(model):
     hp = replace(model, variant=images.W7_DDR_HP)
     auto = replace(model, variant=images.W7_DDR_AUTO)
-    assert w7.DDR_IMAGES[:25] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_VOLUME, images.W7_DDR_INCREMENTAL, images.W7_DDR_THIN, images.W7_DDR_ENVELOPE, images.W7_DDR_GROUPS, images.W7_DDR_COMPILED, images.W7_DDR_RESIDENT, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
+    assert w7.DDR_IMAGES[:26] == (images.W7_DDR_WINDOW, images.W7_DDR_EXT, images.W7_DDR_SPARSE, images.W7_DDR_OVERLAP, images.W7_DDR_PARALLEL, images.W7_DDR_VOLUME, images.W7_DDR_INCREMENTAL, images.W7_DDR_THIN, images.W7_DDR_ENVELOPE, images.W7_DDR_GROUPS, images.W7_DDR_COMPILED, images.W7_DDR_RESIDENT, images.W7_DDR_OFFSET, images.W7_DDR_GUARD, images.W7_DDR_COMPACT, images.W7_DDR_II2, images.W7_DDR_BURST, images.W7_DDR_QUAD, images.W7_DDR_PAIR, images.W7_DDR_PREFETCH, images.W7_DDR_WIDE, images.W7_DDR_FLOW, images.W7_DDR_PIPE, images.W7_DDR_MIG, hp.variant, auto.variant)
     assert images.W7_SERVERS[hp.variant] == 14
     assert images.RELEASES[hp.variant] in w7.SUPPORTED_IDS
     assert list(hp.chunks()) == list(auto.chunks())
@@ -884,6 +884,42 @@ def test_sparse_policy_switch(sparse_capture):
     bad = cmds[0].copy()
     bad[5] |= 256
     assert b"error 44" in sparse_capture(*p.chunks(), bad).stderr
+
+
+def test_offset_firmware(tmp_path_factory):
+    flags = ("PROPOSALS DDR_AUTO DDR_HP MIG PIPE FLOW WIDE PREFETCH PAIR QUAD BURST II2 "
+             "WINDOW COMPACT GUARD EXT SPARSE OVERLAP PARALLEL VOLUME INCREMENTAL THIN "
+             "ENVELOPE GROUPS COMPILED RESIDENT OFFSET")
+    capture = build(tmp_path_factory,"-DW7_CAPTURE","-DW7_CAPTURE_OFFSET",
+                    *["-DSSA_W7_"+s for s in flags.split()])
+    lhs = {0:1}
+    r = Reaction(lhs,lhs,.125,.125,"k")
+    nw = Network("capacity",["a"],[5],[r]*61440,{})
+    p = ddr.compile_model(SimpleNamespace(network=nw),1.,4096,images.W7_DDR_OFFSET,
+                          cache=False,bounds="legacy")
+    def change(program,positions,c):
+        return program.reprice({p.order[j]:replace(r,c=c) for j in positions},
+                               profile=dict(sparse=False))
+    def run(program):
+        return program.command(73,16,p.pins)
+    # Two patches, no intervening launch. Both halves of one pair, a gap,
+    # a bitmap-word boundary, the spill boundary and the final record.
+    q = change(p,[0,1,3,30,24574,24576,61439],.25)
+    t = change(q,[4,32,24579],.375)
+    result = capture(*p.chunks(),run(p),q.rate_request,t.rate_request,run(t))
+    result.check_returncode()
+    spans = [tuple(map(int,line.split())) for line in result.stderr.splitlines()]
+    assert spans==[(0,3),(15,2),(12287,3),(46080,2),(30719,1),(64511,1)]
+    assert sum(n for _,n in spans)==12
+    # A transfer on the very last pair must not write its predecessors.
+    last = change(p,[61439],.5)
+    result = capture(*p.chunks(),run(p),last.rate_request,run(last))
+    result.check_returncode()
+    assert result.stderr.splitlines()==[b"30719 1",b"64511 1"]
+    # A parked source requires a full rebuild instead of a partial transfer.
+    cold = capture(*p.chunks(),*q.chunks(),last.rate_request,run(last))
+    cold.check_returncode()
+    assert not cold.stderr
 
 
 def test_resident_firmware(tmp_path_factory):

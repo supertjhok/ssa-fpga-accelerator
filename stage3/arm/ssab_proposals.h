@@ -109,11 +109,15 @@ static void load_repair_tables(void) {
             u32 j=p.first+k;
             int reload=!warm;
 #ifdef SSA_W7_BURST
+#ifdef SSA_W7_OFFSET
+            if (rate_end) reload |= (edited[j/32]>>(j%32))&1u;
+#else
 #ifdef SSA_W7_INCREMENTAL
             if (continuing) reload |= (edited[j/32]>>(j%32))&1u;
             else
 #endif
             reload |= j<rate_end;
+#endif
 #endif
             if (reload) {
                 // Four 14-bit factors, 32 coefficient bits and 19 tree address bits.
@@ -179,7 +183,7 @@ static u32 list_slots,list_mask[4],list_size,reused_list;
 static void publish_setup(u32 words) {
     // HP0 is noncoherent. Publish whole cache lines before the doorbell.
     if (!warm) Xil_DCacheFlushRange((INTPTR)packed,m*sizeof packed[0]);
-#ifdef SSA_W7_BURST
+#if defined(SSA_W7_BURST) && !defined(SSA_W7_OFFSET)
     else if (rate_end) Xil_DCacheFlushRange((INTPTR)packed,32*((rate_end+1)/2));
 #endif
     Xil_DCacheFlushRange((INTPTR)commands,words*sizeof commands[0]);
@@ -229,11 +233,16 @@ static void transfer_lines(const void *source,u32 block,u32 count) {
     written_lines+=count;
 }
 #endif
+#ifdef SSA_W7_OFFSET
+#include "ssab_offset.h"
+#endif
 static void load_pl(void) {
 #ifdef SSA_W7_DDR_AUTO
 #ifdef SSA_W7_DDR_HP
 #ifdef SSA_W7_MIG
-#if defined(SSA_W7_THIN)
+#if defined(SSA_W7_OFFSET)
+    if (REG[0]!=0x55cc0101u || (REG[1]&1)) fail(39,0);
+#elif defined(SSA_W7_THIN)
     if (REG[0]!=0x55cb0101u || (REG[1]&1)) fail(39,0);
 #elif defined(SSA_W7_PARALLEL)
     if (REG[0]!=0x55ca0101u || (REG[1]&1)) fail(39,0);
@@ -369,15 +378,18 @@ static void load_pl(void) {
     wait_pl(ticks());
 #ifdef SSA_W7_MIG
 #ifdef SSA_W7_BURST
-    // The MIG writer starts at line zero in each region. Republish only
-    // through the last edited pair. The dependency edge array is unchanged.
     if (warm && rate_end) {
+#ifdef SSA_W7_OFFSET
+        publish_edits();
+#else
+        // v37 and earlier must start at line zero in each region.
         transfer_lines(packed,0,(rate_end+1)/2);
         if (rate_end>LOCAL_META) {
             u32 lines=(rate_end-LOCAL_META+1)/2;
             Xil_DCacheFlushRange((INTPTR)spill,32*lines);
             transfer_lines(spill,2,lines);
         }
+#endif
         rate_end=0;
     }
 #endif
