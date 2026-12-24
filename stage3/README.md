@@ -428,7 +428,7 @@ Both causes were Vivado 2026.1 mis-synthesizing correct RTL; see the traps below
 
 ## Next
 
-- Whole-board power: a 12 V meter (the PS rails are not on the UCD).
+- Whole-board power: done, see [board_energy.md](../docs/board_energy.md).
 - Short trajectories are still drain-bound on the ARM (2.8 M records/s copying, 1–2.3 M records/s
   folding into moments): a second consumer on
   core 1, or an L2-prefetchable ring, or reducing records on the PL (per-lane histograms or sums

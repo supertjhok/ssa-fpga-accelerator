@@ -138,6 +138,9 @@ through the supervisor).
 
 ## 5. Log
 
+- 2026-12-24. [Energy at the board's 12 V input](board_energy.md) for the direct lanes, the five-lane array
+  and the voxel lanes, next to CPU and GPU on the same jobs. The board used 3 to 31× less energy than the
+  best CPU engine, and 1.1 to 26× less than the GPU.
 - 2026-12-22. [W7 hardware v26](w7_ddr_guard.md) added first-fault
   telemetry, read enables and early cold selection. Both images passed
   24,576 trajectories in a fresh comparison. Idle VCCINT dropped 28%

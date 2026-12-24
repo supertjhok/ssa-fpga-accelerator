@@ -358,8 +358,9 @@ the kept RNG (the rerun below), the board matches the GPU's speed.
   energy gross.
 - **Against the GPU:** level in speed (0.40 against 0.41 ms at 10³, 0.78 against 0.76 at 10⁵). The board uses
   8.5× and 8.1× less energy gross, about 20× net. The PL draws 8.3 W running and 5.4 W idle.
-- **Caveat on the board's energy:** the PS rails (ARM cores, PS DDR) have no meter. A whole-board figure needs
-  the 12 V meter (paper E1).
+- **Caveat on the board's energy:** the PS rails (ARM cores, PS DDR) have no meter, so these figures leave them out.
+  At the board's 12 V input (2026-12-24) the board uses 3.1 to 3.3× less energy than the GPU's energy above idle:
+  6.5 and 12.8 mJ per trajectory. See [board_energy.md](board_energy.md).
 - **Where the board's time goes.** In the first version: 2.04 / 3.57 ms per trajectory per lane, against the
   PL's own 1.46 / 3.11 ms (XSIM, §4). The rest, about 0.5 ms per trajectory round, was the ARM reloading
   4 lanes × 64 slots (counts and four RNG words each, about 2,000 bus writes) while every lane waited.
