@@ -110,7 +110,8 @@ def _estimate(name, p, prefs, batches, events, warm, persistent, lanes, history)
         return 0. if warm else setup, calls
     else:  # Design A refill and ARM moment drain, measured in engines.Board
         fixed = .05
-        rate = min(200e6 * lanes / events, 1e6 / ((.27 + .086 * p.N) * len(p.times)))
+        from .engines import Board
+        rate = min(200e6 * lanes / events, 1. / (Board.record_s(p.N, len(p.times) > 1) * len(p.times)))
     if history:
         rate = history["traj_per_s"]
         if name == "rssa_cpu" and _positive(history.get("fixed_s")):

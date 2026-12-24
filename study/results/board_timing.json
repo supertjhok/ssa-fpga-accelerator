@@ -1,0 +1,128 @@
+{
+ "drain": {
+  "rows": [
+   {
+    "values": 1,
+    "grid": 1,
+    "us_per_record": 0.4111596527777778,
+    "model_us": 0.408
+   },
+   {
+    "values": 2,
+    "grid": 1,
+    "us_per_record": 0.5153862037037038,
+    "model_us": 0.514
+   },
+   {
+    "values": 3,
+    "grid": 1,
+    "us_per_record": 0.6201367592592593,
+    "model_us": 0.62
+   },
+   {
+    "values": 4,
+    "grid": 1,
+    "us_per_record": 0.7239796527777778,
+    "model_us": 0.7259999999999999
+   },
+   {
+    "values": 6,
+    "grid": 1,
+    "us_per_record": 0.9316363425925926,
+    "model_us": 0.938
+   },
+   {
+    "values": 9,
+    "grid": 1,
+    "us_per_record": 1.2538972685185186,
+    "model_us": 1.256
+   },
+   {
+    "values": 12,
+    "grid": 1,
+    "us_per_record": 1.5683855092592593,
+    "model_us": 1.5739999999999998
+   },
+   {
+    "values": 16,
+    "grid": 1,
+    "us_per_record": 1.997706412037037,
+    "model_us": 1.9979999999999998
+   },
+   {
+    "values": 1,
+    "grid": 4,
+    "us_per_record": 0.4339643344907408,
+    "model_us": 0.42100000000000004
+   },
+   {
+    "values": 2,
+    "grid": 4,
+    "us_per_record": 0.5419096527777778,
+    "model_us": 0.5379999999999999
+   },
+   {
+    "values": 3,
+    "grid": 4,
+    "us_per_record": 0.653978125,
+    "model_us": 0.655
+   },
+   {
+    "values": 4,
+    "grid": 4,
+    "us_per_record": 0.76934421875,
+    "model_us": 0.772
+   },
+   {
+    "values": 6,
+    "grid": 4,
+    "us_per_record": 0.9963511805555556,
+    "model_us": 1.006
+   },
+   {
+    "values": 9,
+    "grid": 4,
+    "us_per_record": 1.356367517361111,
+    "model_us": 1.357
+   },
+   {
+    "values": 12,
+    "grid": 4,
+    "us_per_record": 1.7143636053240743,
+    "model_us": 1.708
+   },
+   {
+    "values": 16,
+    "grid": 4,
+    "us_per_record": 2.1872103993055556,
+    "model_us": 2.176
+   }
+  ],
+  "worst_rel": 0.030794143683469777,
+  "measured": "2026-12-24"
+ },
+ "replies": {
+  "idle": {
+   "requests": 100000,
+   "resent": 0,
+   "median_us": 52.499992307275534,
+   "p99_us": 97.90101757971517,
+   "max_us": 5606.499995337799
+  },
+  "during a long job": {
+   "requests": 29300,
+   "resent": 0,
+   "median_us": 50.799979362636805,
+   "p99_us": 102.39999421173707,
+   "max_us": 5599.00002554059
+  },
+  "PC threads all busy": {
+   "requests": 4924,
+   "resent": 1,
+   "median_us": 51.99998850002885,
+   "p99_us": 6048.863994365091,
+   "max_us": 16302.599979098886
+  },
+  "measured": "2026-12-24"
+ }
+}

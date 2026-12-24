@@ -962,8 +962,7 @@ class Board(Engine):
     readback_s = 1.06e-4
     # 10G path, measured 2026-12-16: a whole job call from the PC (program build and upload, polling,
     # results) costs net_fixed_s beyond the lanes' own time; system reset + image load + job-server
-    # start over JTAG 100 s; the ARM folds records into moments at 0.27 us + 0.086 us per species
-    # (2.3 M records/s with 2 species, 0.96 M/s with 9). The lanes' own time for a job of n
+    # start over JTAG 100 s; the ARM's time to fold a record into moments is record_s below. The lanes' own time for a job of n
     # trajectories is about (n + 64 L) / rate: every slot starts one trajectory, and the last of
     # them finish with few slots busy (fitted on Vilar: 0.047 s + n / 13,950 per s on 10x16x16).
     net_fixed_s = 0.05
@@ -1083,10 +1082,17 @@ class Board(Engine):
             link.close()
         return ok
 
+    @staticmethod
+    def record_s(values: int, timeline: bool = False) -> float:
+        """The ARM's time per record on the 10G path. Measured on networks limited by the drain, 1 to 16
+        species, 108,000 trajectories per job (study/board_timing_check.py drain): within 3.1 % of
+        0.302 + 0.106 us per value, in timeline mode with an output grid 0.304 + 0.117 us per value."""
+        return 0.304e-6 + 0.117e-6 * values if timeline else 0.302e-6 + 0.106e-6 * values
+
     def drain_rate(self, p) -> float:
         """Records per second the ARM can take from the record DMA."""
         if self.size(p) is not None and self.net_image(p):
-            return 1.0 / (0.27e-6 + 0.086e-6 * len(p.values))
+            return 1.0 / self.record_s(len(p.values), not self._old(p))
         return 2.8e6
 
     def costs(self, p) -> tuple[float, float, float]:
