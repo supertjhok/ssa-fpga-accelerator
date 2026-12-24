@@ -1,5 +1,9 @@
 # W7 · Design B shared-bound lanes
 
+For current limits, release IDs and selection rules, see the
+[FPGA image guide](fpga_images.md). This report covers the original
+resident arrays and early DDR designs.
+
 ## Status on 2026-12-22
 
 The [autonomous five-lane ZC706 array](#autonomous-five-lane-service)

@@ -83,6 +83,9 @@ ssafpga supervise stage1/tests/models/decay.net 1 --times .3 1 -n 8192 --stop-at
 
 ## ZC706 execution over 10G
 
+**[Compare FPGA images and ARM servers](docs/fpga_images.md)** by workload,
+capacity, image ID, server version and build or launch switch.
+
 The supervisor can reuse a running image or load a compatible
 [saved bundle](stage3/README.md#saved-10g-images). JTAG bootstraps a new image.
 Jobs, polling and results travel over the SFP+ Ethernet link. The release store
@@ -93,7 +96,7 @@ sits outside the checkout and pairs each bitstream with its ARM server and start
 | [Direct](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 W5 lanes respectively, each interleaving 64 trajectories. W5b adds affine sources and thresholds. |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species per local network | Four lanes with voxel slots and optional first-step refinement |
 | [Resident RSSA](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | Five autonomous lanes, up to 320 concurrent trajectories |
-| [DDR-backed RSSA](docs/w7_ddr_parallel.md) | 61,440 reactions, 4,096 species on v27–v39 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
+| [DDR-backed RSSA](docs/w7_ddr_parallel.md) | 61,440 reactions, 4,096 species on v27–v40 | One hierarchical selector, 16 trajectories, up to 128 blocks and five resident subtrees |
 
 These are geometry limits. The supervisor also checks reaction features, arithmetic,
 memory layout and firmware. For large coupled networks, a mass fluctuation kinetics (MFK)
@@ -167,6 +170,13 @@ uses FPGA proposal and repair counters to choose page boundaries and
 resident blocks. Warm throughput improved 34% for Lyn 745 and 27% for
 Fyn at T=10. Across all 15 published cases, the measured six-call gain
 was only 0.8%. The default keeps the original layout policy.
+
+[W7 v40](docs/w7_rapid.md) shortens proposal rounds from 50 to 42 clocks
+and fetches dependency lines during population scans. On the ZC706 over
+10G, throughput across five prepared models rose 12.0% over v39 including
+switches, repeats and rate edits. On the 58,276-reaction FcεRI model,
+repeat throughput rose 9.6%. Rate edits on Lu and Jia took longer on
+average. Select `images.W7_DDR_RAPID` to use the new image.
 
 [W7 v39](docs/w7_restore.md) tracks changed selector groups and restores
 only population slots that need initialization or differ from their next

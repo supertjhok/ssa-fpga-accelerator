@@ -160,14 +160,12 @@ keeps counts in items. The deterministic style uses concentrations in moles.
 
 The direct lanes take up to 32 reactions and 16 species. For plain mass-action
 models through order four, the supervisor can route larger networks to W7.
-The five-lane array fits 4,096 reactions and 512 species per model. Beyond that,
-the [v18](w7_ddr_wide.md), [v19](w7_ddr_prefetch.md), [v20](w7_ddr_pair.md) and [v21](w7_ddr_quad.md) DDR images fit up to
-61,440 reactions and 2,048 species across 128 blocks. v19 can fetch several
-repair records concurrently for networks larger than 24,576 reactions.
-On a miss, v20 searches two group totals or reaction masses per clock.
-The v21 release searches four in the same order.
-The v16 and v17 images fit up to 40,960 reactions.
-Older DDR releases support up to 32,768 reactions.
+The five-lane array fits 4,096 reactions and 512 species per model.
+Larger coupled models can use a DDR image.
+The [image guide](fpga_images.md) compares releases by capacity,
+hardware ID, ARM server and workload. W7 v27–v40 fit up to 61,440
+reactions and 4,096 species. The supervisor normally chooses between
+v27 and v28 using the [activity classifier](w7_activity.md).
 These limits describe storage. Rate ranges, dependencies, requested outputs and
 other features still affect eligibility. Use `ssafpga info MODEL` for a geometry
 hint and `ssafpga supervise MODEL T --plan-only` for actual choices.
@@ -240,7 +238,7 @@ ssafpga partition third_party/catalyst_models/BCR.net 0.1
 ssafpga supervise third_party/catalyst_models/BCR.net 0.1 --devices board -n 16 --seed 73 --json bcr.json
 ```
 
-On v12 through v21 the FPGA generates proposals, consumes per-stream random numbers and
+On v12 through v40 the FPGA generates proposals, consumes per-stream random numbers and
 decides acceptance. Check `chunks[].w7` in the JSON for the image ID, resident
 blocks, hits, misses and timing. On v12 and v13 the ARM services cold lookups.
 The [v14 controller](w7_ddr_hp.md) reads the selected descriptor directly
@@ -250,7 +248,7 @@ descriptors and dependency lists with automatic thermal recalibration.
 descriptor reads with subsequent searches. It supports five resident
 blocks. [Version 17](w7_ddr_flow.md) overlaps proposal rounds and reports
 cycles spent issuing, draining, waiting for cold reads and servicing
-repairs. Versions 13 through 17 handle deferred bound repairs in
+repairs. Versions 13 through 40 handle deferred bound repairs in
 the FPGA. Repeating a job reuses the compiled model and adapts block
 residency from prior selections. Compare `upload_s`, `warm_tables` and
 `pin_history` to see which work was reused.

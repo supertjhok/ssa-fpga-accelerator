@@ -3,8 +3,8 @@
 **Experimental.** v25 speeds up large networks with long dependency
 rows. Its higher idle power and extra selection stage cost energy on
 other networks. One supervisor call also returned an unresolved FPGA
-fault. The supervisor prefers [v24](w7_ddr_window.md) when both bundles
-are installed. The v25 bundle is archived separately and can be
+fault. The [DDR fallback order](fpga_images.md#ddr-capacity-and-selection)
+places [v24](w7_ddr_window.md) ahead of v25. The v25 bundle is archived separately and can be
 selected with `--compact` in the W7 board tools.
 
 ## ZC706 measurements over 10G

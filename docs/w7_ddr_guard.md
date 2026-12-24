@@ -167,8 +167,8 @@ ARM servers passed integrity checks.
   measured staged jobs. Both rail traces had zero failed sweeps.
 * The [earlier v25 fault](w7_ddr_compact.md#verification-and-open-issue)
   did not recur. Its cause remains unknown. v26 is available explicitly
-  with `--guard`. Automatic image selection still prefers v24 when
-  installed. Keep the diagnostic release available to investigate
+  with `--guard`. The [current fallback order](fpga_images.md#ddr-capacity-and-selection)
+  places v24 ahead of v26. Keep the diagnostic release available to investigate
   recurrence across longer runs and thermal transitions.
 
 The first route missed setup by 0.097 ns after physical optimization.

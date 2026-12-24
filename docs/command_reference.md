@@ -42,6 +42,7 @@ lists longer than 40 to the first 20.
 
 ### `ssafpga images`
 
+See the [FPGA image guide](fpga_images.md) for differences and launch flags.
 Check all known bundles in `SSA_IMAGE_STORE` offline. `--json` writes the inventory
 to standard output. Missing optional releases are allowed. Invalid manifests,
 file hashes, image IDs or firmware versions yield exit status 1.
@@ -53,7 +54,7 @@ Compile the [DDR block plan](w7_design_b.md#ddr-proposal-engine) offline.
 `--slots N` selects the stream count (1–16, default 16) for adaptive residency.
 `--no-cache` bypasses both the cached layout and prior selection histogram.
 The text report shows the layout, cache status, pilot mode, decision source
-and up to five resident block IDs on v16 through v21.
+and up to five resident block IDs on the selected DDR release.
 The predicted firing share estimates activity. The board measures the actual cache hit rate.
 `--json` writes the full plan including the packed reaction order to standard output.
 
@@ -244,6 +245,15 @@ The matching board switches are `--incremental` and `--thin`.
 The latter needs its own FPGA image. Run `python study/w7_boundary.py --run 33`
 with v33 active to compare thinning, static and 16-window operation.
 
+For [v40 proposal forwarding and autonomous repair](w7_rapid.md), build FPGA
+selector 25 and the ARM server with `./stage3/arm/build_ssab.ps1 -Rapid`.
+Load and check with
+`python stage3/run_w7_ddr.py --rapid --load --check-capacity --slots 16 --repeats 1`.
+Use `variant=images.W7_DDR_RAPID` with `w7_envelope.compile_model`.
+Run `python study/w7_restore_board.py --rapid --run 39` with v39 active,
+then `--rapid --run 40` with v40 active and `--rapid` alone to audit both.
+These benchmarks replace resident models on the board.
+
 For [v39 incremental selector and population restoration](w7_restore.md),
 build FPGA selector 24 and the ARM server with
 `./stage3/arm/build_ssab.ps1 -Restore`. Use
@@ -297,7 +307,7 @@ Use `--quad` for [v21 four-way cold search](w7_ddr_quad.md),
 `--flow` for [v17 continuous scheduling](w7_ddr_flow.md),
 `--pipe` for [v16 pipelined PL DRAM](w7_ddr_pipe.md) or `--mig` for
 [v15 PL DRAM](w7_ddr_mig.md) with both W7 DDR scripts. The benchmark
-accepts `--pin-count 5` on v16 through v21. `--session` times repeated
+accepts `--pin-count 5` on v16 and later. `--session` times repeated
 supervisor calls with a private snapshot. Use `python stage3/w7_memory_cases.py`
 to generate the repair, five-block, mixed, strided and full-width decay inputs.
 Run `python study/w7_pair.py --series quad` to audit the v20 and v21 timings

@@ -30,7 +30,7 @@ times depend on tool startup.
 - `array` selects a resident W7 array with four or five lanes. Up to
   4,096 reactions, 512 species and order four can fit. Each active lane
   runs 64 fresh paths. The ARM returns one page per group.
-- `ddr` selects W7 DDR versions 13–28, with capacity determined by
+- `ddr` selects [W7 DDR versions 13–40](fpga_images.md), with capacity determined by
   the release. One group accepts 1–16 fresh streams including partial
   tails. This family covers unaligned schedules. Prefer
   [v28](w7_ddr_sparse.md#selection-and-compatibility) when the median
@@ -38,8 +38,8 @@ times depend on tool startup.
   Otherwise prefer [v27](w7_ddr_ext.md) unless the [activity check](w7_activity.md)
   predicts a sparse advantage on networks of 512 reactions or more.
   Use the other compatible version
-  if the preferred bundle is unavailable, then consider older releases.
-  Only v28 supports sparse bounds. A switch can dominate a short run.
+  if the preferred bundle is unavailable, then consider the remaining candidates.
+  Versions 28 and later support sparse bounds. A switch can dominate a short run.
   Use `loaded` to keep the current compatible image.
 
 Every incremental look and possible fallback size must fit the chosen

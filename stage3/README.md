@@ -267,66 +267,28 @@ Each contains the bitstream, PS7 startup Tcl, image ID, matching job server
 and version, and a SHA-256 manifest. Copy the store separately when moving
 to a new computer. A Git clone contains the source and build instructions.
 
-| Workload | IDs | Server |
-|---|---|---|
-| Direct lanes, including timeline observables | 55A10910, 55A10718, 55A10520 | v5 |
-| Affine source or count threshold | 55A30810, 55A30618, 55A30520 | v5 |
-| Original voxel ensemble | 55A10410 | v4 |
-| Refined voxel ensemble | 55A20410 | v4 |
-| W7 live-slot scan | 55B20100 | v6 |
-| [W7 scan and tree repair](../docs/w7_design_b.md) | 55B30101 | v7 |
-| [W7 four-lane array](../docs/w7_design_b.md#four-lane-integration) | 55B40401 | v8 |
-| [W7 five lanes, private tables](../docs/w7_design_b.md#five-lane-integration) | 55B50501 | v9 |
-| [W7 five lanes, paired tables](../docs/w7_design_b.md#five-lane-integration) | 55B50502 | v9 |
-| [W7 five lanes, autonomous service](../docs/w7_design_b.md#autonomous-five-lane-service) | 55B60501 | v10 |
-| [W7 PS DDR and resident subtree](../docs/w7_design_b.md#ddr-backed-selection) | 55B70101 | v11 |
-| [W7 PS DDR and FPGA proposals](../docs/w7_design_b.md#ddr-proposal-engine) | 55B80101 | v12 |
-| [W7 autonomous DDR repair](../docs/w7_ddr_auto.md) | 55B90101 | v13 |
-| [W7 direct DDR reads via HP0](../docs/w7_ddr_hp.md) | 55BA0101 | v14 |
-| [W7 PL DDR3 with temperature monitoring](../docs/w7_ddr_mig.md) | 55BB0101 | v15 |
-| [W7 pipelined PL DDR3, five resident blocks](../docs/w7_ddr_pipe.md) | 55BC0101 | v16 |
-| [W7 overlapping proposal rounds](../docs/w7_ddr_flow.md) | 55BD0101 | v17 |
-| [W7 concurrent cold search and extended DDR](../docs/w7_ddr_wide.md) | 55BE0101 | v18 |
-| [W7 concurrent repair reads](../docs/w7_ddr_prefetch.md) | 55BF0101 | v19 |
-| [W7 paired cold lookup](../docs/w7_ddr_pair.md) | 55C00101 | v20 |
-| [W7 four-way cold lookup](../docs/w7_ddr_quad.md) | 55C10101 | v21 |
+The [FPGA image guide](../docs/fpga_images.md) lists all registered
+10G bundles, their hardware IDs, ARM versions, capacity and selection
+rules. Use the [DDR directory](../docs/fpga_images.md#ddr-release-directory)
+for each release's Vivado selector, ARM build switch and board flag.
+Several versions share one FPGA ID. Use `ssafpga images --json` to see
+the saved server versions as well.
 
-W7 uses the same 10G mailbox and separate handlers. For v10 use
-`stage3/arm/build_ssab.ps1 -Five auto` and
+For example, after [building the v40 FPGA design](../docs/w7_rapid.md#reproduction)
+in its own directory, build the server and validate on an idle ZC706.
+
+```powershell
+./stage3/arm/build_ssab.ps1 -Rapid
+python stage3/run_w7_ddr.py --rapid --load --check-capacity --slots 16 --repeats 1 --archive
+```
+
+The tool archives a newly loaded build after successful checks. A saved
+release takes precedence over a same-named build. To test a replacement,
+use a separate store containing the rollback bundle and any required base
+release. Retain the original store.
+
+For v10 use `stage3/arm/build_ssab.ps1 -Five auto` and
 `python stage3/run_w7_array.py --five auto --load --archive`.
-For v11 use `stage3/arm/build_ssab.ps1 -Paged` and
-`python stage3/run_w7_ddr.py --check-capacity --load --archive`.
-For v12 use `stage3/arm/build_ssab.ps1 -Proposals` and
-`python stage3/run_w7_ddr.py --proposals --slots 16 --check-capacity --load --archive`.
-For v13 use `stage3/arm/build_ssab.ps1 -Autonomous` and
-`python stage3/run_w7_ddr.py --auto --slots 16 --check-capacity --load --archive`.
-For v14 use `stage3/arm/build_ssab.ps1 -Direct` and
-`python stage3/run_w7_ddr.py --hp --slots 16 --check-capacity --load --archive`.
-For v15 use `stage3/arm/build_ssab.ps1 -Mig` and
-`python stage3/run_w7_ddr.py --mig --slots 16 --check-capacity --load --archive`.
-For v16 use `stage3/arm/build_ssab.ps1 -Pipe` and
-`python stage3/run_w7_ddr.py --pipe --slots 16 --check-capacity --load --archive`.
-For v17 use `stage3/arm/build_ssab.ps1 -Flow` and
-`python stage3/run_w7_ddr.py --flow --slots 16 --check-capacity --load --archive`.
-For v18 use `stage3/arm/build_ssab.ps1 -Wide` and
-`python stage3/run_w7_ddr.py --wide --slots 16 --check-capacity --load --archive`.
-For v19 use `stage3/arm/build_ssab.ps1 -Prefetch` and
-`python stage3/run_w7_ddr.py --prefetch --slots 16 --check-capacity --load --archive`.
-For v20 use `stage3/arm/build_ssab.ps1 -Pair` and
-`python stage3/run_w7_ddr.py --pair --slots 16 --check-capacity --load --archive`.
-For v21 use `stage3/arm/build_ssab.ps1 -Quad` and
-`python stage3/run_w7_ddr.py --quad --slots 16 --check-capacity --load --archive`.
-The supervisor checks each saved bundle's hashes, image ID, geometry
-and server version. The five-lane image runs groups of 64 streams.
-The DDR images take groups of 16 for a larger coupled model. The supervisor
-prefers a verified v21 bundle, with v20, v19 and v18 supporting the same capacity.
-Models up to 40,960 reactions can use v17
-or v16. For models up to 32,768 reactions v15, v14 and v13 also qualify.
-All nine support autonomous repair,
-cached models and adaptive residency.
-Version 12 uses FPGA proposals with
-ARM repairs. Version 11 pins one block and uses ARM proposals.
-Run `ssafpga images` to verify saved releases offline.
 
 The v9 builds use
 `stage3/arm/build_ssab.ps1 -Five shared` and
@@ -343,9 +305,10 @@ outside the direct-lane geometry. All W7 transfers and polling use UDP.
 The runtime checks the model features, geometry and live image ID. If a
 compatible image is already serving it can reuse the board. Otherwise it
 loads the selected bundle over JTAG and confirms the live ID before use.
-The release list excludes failed builds and experimental images. The
-supervisor skips a corrupted bundle. A missing bundle permits discovery
-in `stage3/build` using the configured ARM workspace.
+The inventory covers only registered releases. A damaged archive
+cannot be silently replaced with a scratch build. Direct-lane and
+diagnostic tools can use local builds when an archive is absent.
+The ordinary supervisor requires a verified archive for DDR selection.
 
 To create a store from known-good local builds, supply the board-tested
 v5 and v4 executables explicitly. Add `--w7-server` with the tested v7 ELF

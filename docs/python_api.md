@@ -137,13 +137,13 @@ layout = partition(model, T=0.1)
 print(layout["chosen"], layout["sizes"], layout["pins"])
 ```
 
-- `image_inventory()` checks the release store without contacting the board. Each
+- `image_inventory()` checks the [FPGA image store](fpga_images.md) without contacting the board. Each
   row gives the path, release name, hexadecimal image ID and status. Verified rows
   include the server version. Invalid rows include an error. Set `SSA_IMAGE_STORE`
   to change the default sibling directory `SSA_ZC706_images`.
 - `partition(model, T, capacity=4096, *, slots=16, cache=True)` plans adaptive DDR residency for static
   mass action. Fetch BCR with `python stage0/fetch_third_party.py`. The planner
-  compares predicted repair traffic and chooses up to five blocks for v16 through v28.
+  compares predicted repair traffic and chooses up to five blocks for the selected DDR release.
   The [automatic DDR policy](w7_activity.md) prefers v27 or v28. Inspect
   `copy_profile` here or in the DDR entry of `result.profile["board_images"]`.
   For networks with at least 512 reactions, `reason` explains the choice and
