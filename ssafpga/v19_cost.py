@@ -122,7 +122,7 @@ def _estimate(name, p, prefs, batches, events, warm, persistent, lanes, history)
 
 
 def rank(p, prefs, names, batches, *, learned=None, persistent=False, warm=(), events=None,
-         extra_s=0., extra_j=0., board_image_id=None, lanes=1, board_choice=None):
+         extra_s=0., extra_j=0., board_image_id=None, lanes=1, board_choice=None, late=None):
     """Rank the caller's compatible engines for an exact schedule.
 
     Supply incremental batch counts or a mapping of names to such counts.
@@ -133,6 +133,8 @@ def rank(p, prefs, names, batches, *, learned=None, persistent=False, warm=(), e
     before ranking. No engine is contacted here. Costs returned are for
     the exact work alone. The common costs extra_s/extra_j enter scoring
     and feasibility so that shared hybrid production is counted once.
+    late: engine -> why it cannot promise the deadline (Preferences.deadline_p), or an empty string; it
+    replaces the comparison of the deadline with the estimated time.
     """
     from .supervise import POWER
     names = tuple(dict.fromkeys(names))
@@ -173,7 +175,10 @@ def rank(p, prefs, names, batches, *, learned=None, persistent=False, warm=(), e
             busy = entry["busy_W"]
         energy = float(elapsed * (busy + (idle if prefs.energy_basis == "gross" else 0.)))
         reasons = []
-        if prefs.deadline_s is not None and elapsed + extra_s > prefs.deadline_s:
+        if late is not None:
+            if late.get(name):
+                reasons.append(late[name])
+        elif prefs.deadline_s is not None and elapsed + extra_s > prefs.deadline_s:
             reasons.append("misses the deadline")
         if prefs.energy_j is not None and energy + extra_j > prefs.energy_j:
             reasons.append("over the energy budget")

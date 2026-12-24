@@ -10,7 +10,8 @@ Preferences (decided 2026-12-16):
   (1 - w) ln(T / T_best) + w ln(E / E_best).
 - order: moments 1..order (mean, variance, skewness, excess kurtosis); default 4.
 - n trajectories, or precision: the target standard error in the same units as accuracy.
-- optional deadline (s) and energy budget (J): hard limits.
+- optional deadline (s) and energy budget (J): hard limits. With deadline_p, the probability of meeting the
+  deadline, only plans that can promise it are accepted (ssafpga/promise.py); a late job is never cut short.
 One ensemble may be split across several engines at once (allowed, 2026-12-16).
 
 Supervisor v2 (docs/work_plan.md W2, 2026-12-18): the problem carries the model IR v2 and an output
@@ -42,6 +43,7 @@ import numpy as np
 
 from . import config, gpp
 from . import engines as E
+from . import promise as Pr
 from .moments import STATS, Moments, jackknife_se, regroup, scale
 from .stopping import StopRule
 
@@ -104,6 +106,14 @@ class Preferences:
     mfk_device: str = "cpu"              # cpu, gpu or gpu-auto (checked vs exact CUDA)
     board_image: str = "auto"             # v19 10G image policy
     board_runs: int = 1                   # planned reuse for image choice and Session DDR refinement
+    deadline_p: float | None = None       # probability of meeting deadline_s that a plan must promise
+
+    def __post_init__(self):
+        if self.deadline_p is not None:
+            if isinstance(self.deadline_p, bool) or not 0 < self.deadline_p < 1:
+                raise ValueError("deadline_p must lie strictly between 0 and 1")
+            if not self.deadline_s:
+                raise ValueError("deadline_p needs a deadline (deadline_s)")
 
     @property
     def stats(self) -> list[str]:
@@ -140,6 +150,7 @@ class Plan:
     why: str = ""
     check_time_s: float = 0.0              # sequential reference work included in time_s
     check_energy_j: float = 0.0
+    promise: Pr.Promise | None = None      # only with Preferences.deadline_p
 
     def label(self) -> str:
         s = " + ".join(self.engines)
@@ -167,6 +178,7 @@ class Result:
     notes: list[str] = field(default_factory=list)
     times: list[float] = field(default_factory=list)      # the output grid; stats are grid-time major
     provenance: dict = field(default_factory=dict)
+    promise: dict | None = None            # the plan's promise and what happened (promise.Book.outcome)
 
     @property
     def values(self) -> list[str]:
@@ -185,6 +197,14 @@ class Result:
     def report(self, top: int = 12) -> str:
         L = [f"{self.problem}, T = {self.T:g}: {self.n} trajectories in {self.wall_s:.1f} s",
              f"plan: {self.plan.label()}  (predicted {self.plan.time_s:.1f} s, {self.plan.energy_j:.0f} J)"]
+        if self.plan.promise:
+            L.append(f"promise: {self.plan.promise.describe()} (deadline {self.prefs['deadline_s']:g} s)")
+        if self.promise:
+            o = self.promise
+            word = {None: "no promise to keep", True: "promise kept", False: "LATE for its promise"}
+            L.append(f"took {o['actual_s']:.6g} s: {word[o['kept']]}, deadline {'met' if o['met_deadline'] else 'MISSED'}"
+                     + (f"; the board's own time {o['engine_actual_s']:.6g} s: {word[o['engine_kept']]}"
+                        if "engine_actual_s" in o else ""))
         if self.profile.get("gpu_policy"):
             policy = self.profile["gpu_policy"]
             L.append(f"GPU policy chose {policy['choice']} ({policy['reason']})")
@@ -290,6 +310,8 @@ class Result:
                  se={k: np.asarray(v).tolist() for k, v in self.se.items()}, chunks=self.chunks,
                  energy=self.energy, bias_check=self.bias_check, profile=self.profile, notes=self.notes,
                  times=self.times, provenance=self.provenance)
+        if self.promise:
+            d["promise"] = self.promise
         return d
 
 
@@ -1019,7 +1041,7 @@ def cpu_threads(names: list[str], rates: dict, prefs: Preferences) -> int:
     return max(1, prefs.threads - _others([rates[x] for x in names]))
 
 
-def _exact_plans(jobs, prof, rates, prefs, n, check):
+def _exact_plans(jobs, prof, rates, prefs, n, check, promises=None):
     production_s = production_j = 0.
     if prefs.mfk_ssa:
         if "mfk_ssa" not in rates:
@@ -1027,7 +1049,14 @@ def _exact_plans(jobs, prof, rates, prefs, n, check):
         hybrid = [rates["mfk_ssa"]]
         production_s, share = _schedule(hybrid, n)
         production_j = _energy(hybrid, share, n, production_s, prefs)
-    rows = jobs.rank(jobs.batches, extra_s=production_s, extra_j=production_j)
+    made = {}
+    if promises:
+        for name in jobs.names:
+            primary = "mfk_ssa" if prefs.mfk_ssa else name
+            made[name] = promises(Plan([primary], "mfk_ssa" if prefs.mfk_ssa else None, name if check else None,
+                                       n, check, 0., 0., {}, {primary: 1.}))
+    late = {name: _late(pr, prefs) for name, pr in made.items()} if promises else None
+    rows = jobs.rank(jobs.batches, extra_s=production_s, extra_j=production_j, late=late)
     prof["exact_costs"] = dict(batches=jobs.batches, candidates=rows, persistent_cuda=jobs.persistent)
     plans = []
     for row in rows:
@@ -1037,11 +1066,19 @@ def _exact_plans(jobs, prof, rates, prefs, n, check):
                           n, check, production_s + row["time_s"], production_j + row["energy_j"],
                           {}, {primary: 1.}, score=row["score"], feasible=row["feasible"], why=row["why"],
                           check_time_s=row["time_s"] if check else 0.,
-                          check_energy_j=row["energy_j"] if check else 0.))
+                          check_energy_j=row["energy_j"] if check else 0., promise=made.get(name)))
     return plans
 
 
-def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
+def _late(pr: Pr.Promise, prefs: Preferences) -> str:
+    """Why a plan with this promise cannot be accepted, or an empty string."""
+    if pr.time_s is None:
+        return f"no {100 * pr.p:g} % promise: {pr.reason}"
+    return f"promises the deadline at less than {100 * pr.p:g} %" if pr.time_s > prefs.deadline_s else ""
+
+
+def plan(prof: dict, rates: dict, prefs: Preferences, n: int, promises=None) -> list[Plan]:
+    """promises: plan -> promise.Promise, used with prefs.deadline_p in place of the predicted time."""
     learned = _learned(prof["key"])
     st = prefs.stats
     windowed = prof.get("windowed", ())
@@ -1114,7 +1151,11 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int) -> list[Plan]:
         return []
     for p in plans:
         why = []
-        if prefs.deadline_s and p.time_s > prefs.deadline_s:
+        if promises:
+            p.promise = promises(p)
+            if late := _late(p.promise, prefs):
+                why.append(late)
+        elif prefs.deadline_s and p.time_s > prefs.deadline_s:
             why.append("misses the deadline")
         if prefs.energy_j and p.energy_j > prefs.energy_j:
             why.append("over the energy budget")
@@ -1573,9 +1614,11 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
         targets = [n] if fixed_cuda else (_check_targets(check, prefs.check_stages)
                                           if check else prof["stopping"]["targets"])
         jobs = ExactJobs(devices, engines, p, prefs, prof, _learned(prof["key"]), allow_board, n, targets)
-        plans = _exact_plans(jobs, prof, rates, prefs, n, check)
+        book = Pr.Book(p, prof, prefs, n, seed, engines, rates, LOG)
+        plans = _exact_plans(jobs, prof, rates, prefs, n, check, book if prefs.deadline_p else None)
     else:
-        plans = plan(prof, rates, prefs, n)
+        book = Pr.Book(p, prof, prefs, n, seed, engines, rates, LOG)
+        plans = plan(prof, rates, prefs, n, book if prefs.deadline_p else None)
     prof["analysis_s"] = time.perf_counter() - t_an
     say(f"analysis {prof['analysis_s']:.1f} s: {p.M} reactions, {p.N} species, features "
         + ",".join(prof["features"]) + (f", {len(p.times)} grid times" if len(p.times) > 1 else "") + "; eligible "
@@ -1594,6 +1637,8 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
     description = f"sequential plan with cap {n}" if prefs.stopping else f"plan for n = {n}"
     say(f"{description}: {best.label()} -> {best.time_s:.3g} s, {best.energy_j:.3g} J"
         + ("" if best.feasible else f" (no plan meets the limits: {best.why})"))
+    if best.promise and best.feasible:
+        say(f"promise: {best.promise.describe()}")
     for q in plans[1:6]:
         say(f"   alt: {q.label():45s} {q.time_s:9.1f} s {q.energy_j:9.0f} J  score {q.score:.3f}")
     if plan_only:
@@ -1605,6 +1650,7 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
             say(f"GPU policy chose {auto['choice']} ({auto['reason']})")
         return Result(p.name, T, asdict(original), best, plans[1:], outputs, {}, {}, 0, [], 0.0, {}, None, prof,
                       times=list(p.times))
+    timed = book.signature(best)[0]
     t_set = time.perf_counter()
     selected_engines = set(best.engines) | ({best.check} if best.check else set())
     for x in selected_engines:
@@ -1770,13 +1816,21 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
                **({"drain_s": round(c.info["drain_s"], 3)} if "drain_s" in c.info else {}),
                **({"direct": c.info.copy()} if jobs and c.engine == "board" else {}),
                **({"w7": c.info.copy()} if c.engine == "board_b" else {})) for c in chunks]
+    timing = book.record(timed, best, executed, wall)
+    single = executed[0].info.get("drain_s") if len(executed) == 1 else None
+    kept = book.outcome(best.promise, wall, single)
+    if timing and kept:
+        timing["promise"] = kept
+    if kept and kept["kept"] is False:
+        notes.append("The job took longer than promised. It was not cut short: unfinished trajectories tend to be "
+                     "those with the most events, and leaving them out would bias the result.")
     prov = _provenance(p, chunks, engines)
     positions = range(len(outputs)) if idx is None else idx[:len(outputs)]
     prov.update(seed=int(seed), time_unit="model time",
                 units=["count" if i < p.N else "unspecified" for i in positions])
     res = Result(p.name, T, asdict(original), best, plans[1:], outputs, st, se, int(allm.n), cl, wall, energy, bc, prof,
-                 notes, list(p.times), prov)
-    _log(prof, executed, bc, best, wall, energy, res.n if prefs.stopping else n, prov)
+                 notes, list(p.times), prov, kept)
+    _log(prof, executed, bc, best, wall, energy, res.n if prefs.stopping else n, prov, timing)
     return res
 
 
@@ -1809,7 +1863,7 @@ def _provenance(p: E.Problem, chunks: list, engines: dict) -> dict:
     return out
 
 
-def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
+def _log(prof, chunks, bc, best, wall, energy, n, prov=None, timing=None):
     devices = {c.name: c.device for c in E.ALL}
     for chunk in chunks:
         if chunk.engine == "mfk_ssa":
@@ -1899,6 +1953,8 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None):
     if "stopping" in prof:
         rec.update(stopping={k: prof["stopping"][k] for k in
                    ("cap", "status", "confidence", "max_error", "looks")})
+    if timing:
+        rec["timing"] = timing             # the run's times and what identifies the job (promise.Book)
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a") as f:
         f.write(json.dumps(rec, default=float) + "\n")

@@ -208,7 +208,7 @@ def cmd_supervise(a) -> int:
                           stopping=stopping, mfk_ssa=a.mfk_ssa, mfk_device=a.mfk_device,
                           board_image=a.board_image, board_runs=a.board_runs,
                           persistent_cuda=not a.no_persistent_cuda,
-                          deadline_s=a.deadline, energy_j=a.energy, energy_basis=a.energy_basis, metering=a.metering,
+                          deadline_s=a.deadline, deadline_p=a.deadline_p, energy_j=a.energy, energy_basis=a.energy_basis, metering=a.metering,
                           board_meter=a.board_meter,
                           devices=devices, threads=a.threads or 20, fallback_exact=not a.no_fallback,
                           pilot_s=a.pilot_s, outputs=tuple(a.outputs) if a.outputs else None,
@@ -364,6 +364,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--confidence", type=float, default=.95, help="joint mean coverage for --stop-atol")
     p.add_argument("--stop-bounds", type=float, nargs=2, metavar=("LOW", "HIGH"), help="known trajectory support")
     p.add_argument("--deadline", type=float, metavar="S", help="hard limit on the run time")
+    p.add_argument("--deadline-p", type=float, metavar="P",
+                   help="accept only plans that can promise --deadline with this probability, e.g. 0.99")
     p.add_argument("--energy", type=float, metavar="J", help="hard limit on the energy")
     p.add_argument("--board-meter", metavar="PORT", help="measure board DC input on GPP-3323 CH1 (auto or USB port)")
     p.add_argument("--metering", choices=("cached", "fresh", "off"), default="cached",

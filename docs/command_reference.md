@@ -165,6 +165,7 @@ predicted and measured time and energy. Design: [supervisor_scope.md](supervisor
 | `--stop-bounds LOW HIGH` | inferred for non-increasing total populations | Known support for every requested count, including rare outcomes |
 | `--csv FILE.csv`, `--hdf5 FILE.h5` | unset | Write a completed [portable result](exchange.md#portable-results). HDF5 requires the `hdf5` extra. |
 | `--deadline S`, `--energy J` | | hard limits |
+| `--deadline-p P` | unset | Accept only plans that can promise `--deadline` with probability P, e.g. 0.99. See [finishing-time promises](supervisor_scope.md#86-finishing-time-promises). |
 | `--energy-basis` | marginal | `gross` also charges the idle power of every device used |
 | `--board-meter PORT` | disabled | Measure gross board DC energy on GPP-3323 CH1 via `auto` or e.g. `COM4`. Requires the `meter` extra. Independent of host `--metering`. |
 | `--metering` | cached | Reuse the host idle power sample for 60 s in one process, request `fresh` for each run, or use `off` to skip host metering. A standalone CLI call starts a new process. |
@@ -293,6 +294,8 @@ server versions and the serial control.
 For [v34 adaptive envelopes](w7_envelope.md), build the ARM server with
 `./stage3/arm/build_ssab.ps1 -Envelope` using the verified v33 archive.
 Load with `python stage3/run_w7_ddr.py --envelope --load --check-capacity --slots 16 --repeats 1`.
+Run `python study/board_timing_check.py replies`, `drain`, `formula` or `promise` to measure the 10G path's
+timing on a running `img_9x16x16_net`. The script never loads an image.
 Run `python study/w7_envelope_board.py --run 34` for the single-interval
 control and the original v34 comparison. For the new
 [interval selection benchmark](w7_intervals.md), use

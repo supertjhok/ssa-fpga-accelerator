@@ -359,6 +359,7 @@ rates); `model` is then the expanded network (`study/spatial.py`).
 | `board_runs` | 1 | Expected calls sharing a board load. In a reusable Session, values ≥ 2 also enable [online W7 DDR partition refinement](w7_refine.md) on v27 and v28. |
 | `persistent_cuda` | True | Reuse a [double CUDA IR worker](cuda_worker.md) for v19 exact calls. Use `with Session(...) as session:` or `session.close()` to release resources. |
 | `deadline_s`, `energy_j` | None | hard limits |
+| `deadline_p` | None | Probability, between 0 and 1, of meeting `deadline_s` that a plan must promise. See [finishing-time promises](supervisor_scope.md#86-finishing-time-promises). |
 | `energy_basis` | "marginal" | or "gross" |
 | `board_meter` | None | GPP-3323 CH1, `"auto"` or a USB serial port |
 | `devices` | ("cpu", "gpu", "board") | |

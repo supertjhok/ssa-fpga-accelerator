@@ -48,7 +48,7 @@ class Trajectory:
 
 
 def _run(model: Model, T: float, n: int, seed: int, first: int, threads: int | None, mode: str,
-         count_bits: int) -> tuple[str, int]:
+         count_bits: int, timeout: float | None = None) -> tuple[str, int]:
     exe = config.lane_exe()
     if not exe.exists():
         raise FileNotFoundError(f"{exe} not found: build it with `ssafpga build-c`")
@@ -63,7 +63,7 @@ def _run(model: Model, T: float, n: int, seed: int, first: int, threads: int | N
         cmd = [str(exe), path, str(seed), str(first), str(n), mode]
         if threads:
             cmd.append(str(threads))
-        r = subprocess.run(cmd, capture_output=True, text=True, env=config.tool_env())
+        r = subprocess.run(cmd, capture_output=True, text=True, env=config.tool_env(), timeout=timeout)
         if r.returncode != 0:
             raise RuntimeError(f"lane_a.exe failed ({r.returncode}): {r.stderr.strip()[-2000:]}")
         return r.stdout, Ft

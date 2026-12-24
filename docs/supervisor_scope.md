@@ -621,3 +621,56 @@ reproduce with 10,000 trajectories on each side of hybrid, RSSA and JumpProcesse
 
 The JumpProcesses worker now runs Julia's binary rather than juliaup's launcher (a Windows app
 alias): behind the launcher it hung once for 900 s and once exited silently.
+
+### 8.6 Finishing-time promises
+
+With `deadline_p` (`--deadline-p`) next to a deadline, the supervisor accepts only plans that can promise to
+finish in time with that probability ([ssafpga/promise.py](../ssafpga/promise.py)). Among those the usual
+time/energy score decides, so a loose deadline does not favour the board. Without `deadline_p` plans, scores and
+order are as before. If no plan can promise the deadline, the best one still runs and the report says so.
+
+The clock is `Result.wall_s`: the job as the PC sees it, without analysis and set-up. For the board the
+engine's own time (`drain_s`) gets a promise too. A late job is never cut short: unfinished trajectories tend
+to have the most events, so dropping them would bias the statistics. `Result.promise`, the report and the log
+give the promise, the actual time, and whether it was kept.
+
+**Observed, any plan.** From m earlier runs of the same job, the k-th smallest time, k = ⌈(m + 1) p⌉, is met by the
+next run with probability p or more if conditions have not changed. 99 % needs 99 runs, 99.9 % needs 999.
+- The same job means the same model, times, n, plan, threads, board image and job server.
+- A plan's first run in a process or Session is compared only with first runs. Runs that loaded an image never count.
+- If the latest runs would have missed such promises too often, the promise is withdrawn until the history
+  has caught up.
+
+**Calculated, one refill job on the board's direct lanes.** No earlier run of the job is needed.
+- A slot starts one event every 64 clocks, and the ARM folds the records in the order they arrive. So the
+  engine's time follows from the events of every trajectory.
+- A pilot of at least 4,000 single trajectories, and more than n, gives their distribution. The top 5 % is replaced by a
+  fitted tail. Simulated jobs, 20,000 at ordinary sizes, then give the time at p, plus 25 µs.
+- The PC's and network's share is observed on earlier board jobs, of any network. It gets 90 % of the allowed misses,
+  so 99 % needs 111 logged board jobs.
+
+| Requirement | Observed | Calculated |
+|---|---|---|
+| Plain mass action, one output time | yes | yes, on image 55A10910 |
+| Growth, division and time-varying volumes (R2) | yes | no: timeline mode changes when a slot stops |
+| Nonlinear rate laws (R3) | yes, on the engines that run them | no |
+| Spatial models (R6) | yes | no |
+| Accuracy check, stopping rule, several devices or calls | yes | no |
+| Records above 0.75 of the ARM's drain rate | yes | no |
+
+Measured on the board (2026-12-24, [study/board_timing_check.py](../study/board_timing_check.py), results in
+study/results/board_timing.json):
+
+- **Timing model:** within 17 µs up to a load of 0.75, on birth networks of 1 to 16 species, the oscillator and
+  dsmts-001. The record queue matters: when trajectories are all about equally long the slots finish together, and
+  folding the last burst took up to 0.43 ms at loads as low as 0.3 to 0.6.
+- **Promises:** the oscillator to T = 5, 585 trajectories, 1,000 new seeds through a supervisor Session.
+
+| | Median | Promised | Missed |
+|---|---|---|---|
+| Board's own time, 99 % | 19.93 ms | 20.51 ms | 5 of 1,000 |
+| Board's own time, 99.9 % | 19.93 ms | 20.67 ms | 2 of 1,000 |
+| Whole job on the PC, 99 % | 51.8 ms | 60.7 to 103 ms | 6 of 986 |
+
+  The last 14 jobs got no whole-job promise: the PC's share had become slower and the check withdrew it.
+- **Lost packets:** a lost UDP request now costs about 40 ms instead of 250 ms.
