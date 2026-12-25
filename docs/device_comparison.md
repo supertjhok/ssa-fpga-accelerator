@@ -10,7 +10,9 @@ All engines ran the same model, end time and number of trajectories, in random o
 after every window. Values are medians of five windows (two for the GPU on EGFR). Requests are timed in Python, with
 the image loaded and the model compiled.
 
-- **Board energy** is its whole 12 V input, idle power included.
+- **Board energy** is its whole 12 V input, idle power included, in the speed measurements. The planner sections leave
+  out the idle power of every device, the board's too (the supervisor's default, `energy_basis="marginal"`): BCR with
+  256 trajectories takes 0.65 J there and 22.5 J at the 12 V input.
 - **CPU and GPU energy** is the reading above idle. The PC's share of a board or GPU job is recorded, not included.
 
 ## Speed and energy
@@ -155,7 +157,10 @@ that no correction used, fixed before any of them ran; their networks were part 
 | B, FceRI, T = 10, 256 | CPU + board, 1.8 s (**best: CPU**, 0.37 s) | board, 4.1 s | board, 4.0 J |
 | B, FceRI, T = 5, 512 | CPU + board, 0.92 s (**best: CPU**, 0.44 s) | board, 2.1 s | board, 1.4 J |
 
-- **Choices:** 36 of 39 were the best measured plan (A: 14 of 15, B: 22 of 24).
+- **Choices:** 36 of 39 were the best measured plan (A: 14 of 15, B: 22 of 24), with energy above idle as in the table.
+- **With the board's whole 12 V input counted instead,** 30 of the same choices are the best measured plan (A: 12, B: 18).
+  If the choices are made again from the stored predictions with the board's idle power added, 33 of 39 are (A: 14 of
+  15, B: 19 of 24). All five misses in group B are FceRI, and BCR at "balanced" goes to the CPU.
 - **Time:** measured over predicted 0.85 to 1.22 in group A and 0.84 to 1.16 in group B, apart from two cases.
   EGFR to T = 3 on the GPU took 74 s, not 160 s, as expected from the limit above. Plans with the board on **FceRI took
   3 to 16 times the predicted time**.
@@ -176,7 +181,7 @@ the price is the same whichever image it holds. FceRI gamma 2, the network of th
 - **Fit:** with each network left out in turn, 0.82 to 1.24 of the measured board time. Four longer runs that were not
   used: 0.89 to 1.32.
 - **The five DRAM-backed requests planned again** (planning only, compared with the times measured above): all 15
-  choices are the best measured plan. The board alone, measured over predicted: 1.00 to 1.01 on BCR, 0.74 and 0.76 on
+  choices are the best measured plan, with the board's idle power left out or counted. The board alone, measured over predicted: 1.00 to 1.01 on BCR, 0.74 and 0.76 on
   FceRI (was 16 and 5). CPU + board on FceRI to T = 5 is still predicted 1.7 times too short.
 - This is a check on known requests, not a new test: the table above stands as measured, and the two FceRI requests can
   no longer count as requests that no correction used.
