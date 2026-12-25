@@ -146,7 +146,8 @@ through the supervisor).
   plan in 36 of 39 cases, 22 of 24 on requests that no correction used (energy above idle; 33 of 39 with the board's
   whole input). The board's time on FceRI was 3 to 16 times
   too short, priced at BCR's speed; DRAM-backed networks are now priced from their own counted work
-  (ssafpga/ddr_cost.py). Open: CPU + board on FceRI is still predicted 1.7 times too short, and why Julia's compiler crashed three times while the server compiled a model (it is
+  (ssafpga/ddr_cost.py), and all six choices on two new FceRI requests were the best measured plan. Open: CPU + board
+  on FceRI to T = 5 is still predicted 1.7 times too short, and why Julia's compiler crashed three times while the server compiled a model (it is
   restarted once now).
 - 2026-12-24. [Energy at the board's 12 V input](board_energy.md) for the direct lanes, the five-lane array
   and the voxel lanes, next to CPU and GPU on the same jobs. The board used 3 to 31× less energy than the

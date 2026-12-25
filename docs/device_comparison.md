@@ -186,3 +186,30 @@ the price is the same whichever image it holds. FceRI gamma 2, the network of th
 - This is a check on known requests, not a new test: the table above stands as measured, and the two FceRI requests can
   no longer count as requests that no correction used.
 - **Cost:** planning takes 0.2 to 1 s longer here, up to about 6 s when one launch takes the C reference more than 3 s.
+
+### Two new requests for the corrected price (2026-12-25)
+
+Group C (`ddr --parts plans --group C`, supervisor of 036458d, rows `plans_groupC*.jsonl`): FceRI at two end times at
+which it had never been run, fixed before any plan or run. Same procedure as above. Plans that are best with the board's
+idle power (14.5 W) counted were measured as well. Medians of three rounds; J above idle, in brackets with the board's
+whole 12 V input:
+
+| Request | Plan | Predicted | Measured | Energy |
+|---|---|---:|---:|---:|
+| T = 3, 1,024 | CPU (JumpProcesses) + board | 0.77 s | 0.64 s | 61 J (71 J) |
+| | CPU (JumpProcesses) | 0.83 s | 0.74 s | 71 J |
+| | board | 2.5 s | 2.4 s | 0.82 J (35 J) |
+| | CPU (RSSA) | 2.2 s | 2.3 s | 253 J |
+| T = 30, 256 | CPU (JumpProcesses) | 1.34 s | 1.34 s | 182 J |
+| | CPU (RSSA) | 6.3 s | 6.2 s | 710 J |
+| | board | 27 s | 24 s | 18 J (362 J) |
+
+- **Choices:** 6 of 6 are the best measured plan with energy above idle, and 6 of 6 with the board's whole input counted.
+  T = 3: CPU + board, board, board for speed only, balanced, energy only; with the whole input CPU + board, CPU + board,
+  board. T = 30: CPU, CPU, board; with the whole input the CPU each time.
+- **Time:** measured over predicted 0.82 to 1.04 for all seven plans, 0.94 and 0.89 for the board alone.
+- **Energy:** measured over predicted 0.65 to 1.28 above idle, 0.69 to 1.09 with the board's whole input.
+- **Scatter:** the first round of CPU + board at T = 3 took 0.91 s, longer than the CPU alone (0.74 s); the other two took
+  0.63 and 0.64 s. After the first window at T = 30 the PC's idle power read 29 W once (about 7 W otherwise), which lowers
+  that round's RSSA energy (654 J against 710 and 721 J). Nothing was repeated or left out, and Julia did not crash.
+- One network at two more end times: this tests the price on new work, not on a new network.

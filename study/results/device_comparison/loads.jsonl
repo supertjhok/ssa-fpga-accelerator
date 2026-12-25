@@ -10,3 +10,4 @@
 {"at": "2026-12-25T01:32:08", "revision": "6815462-dirty", "image": "img_w7_ddr_ext_net", "programmed": true, "seconds": 73.59521339996718, "start_s": 70.05055220000213}
 {"at": "2026-12-25T01:38:28", "revision": "6815462-dirty", "image": "img_w7_ddr_sparse_net", "programmed": true, "seconds": 60.83349480002653, "start_s": 57.483986800012644}
 {"at": "2026-12-25T01:43:37", "revision": "6815462-dirty", "image": "img_w7_5x4096_auto_net", "programmed": true, "seconds": 68.59347309998702, "start_s": 68.53685929998755}
+{"at": "2026-12-25T06:18:04", "revision": "a231923", "image": "img_w7_ddr_sparse_net", "programmed": true, "seconds": 80.60190820001299, "start_s": 76.80615310004214}
