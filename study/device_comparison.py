@@ -97,6 +97,9 @@ CORRECTED = {
           "array": {"Multisite, T = 3": (cat("multisite2"), 3.0, 4096), "EGFR, T = 3": (cat("egfr_net"), 3.0, 640)},
           "ddr": {"BCR, T = 0.3": (cat("BCR"), 0.3, 512), "FceRI, 256": (cat("fceri_gamma2"), 10.0, 256),
                   "FceRI, T = 5": (cat("fceri_gamma2"), 5.0, 512)}},
+    # C: for the price of DRAM-backed networks corrected in 036458d. End times at which FceRI was never run, fixed
+    # before any run or plan. Files plans_groupC*.jsonl.
+    "C": {"ddr": {"FceRI, T = 3": (cat("fceri_gamma2"), 3.0, 1024), "FceRI, T = 30": (cat("fceri_gamma2"), 30.0, 256)}},
 }
 # family -> name -> (model, T, n, {engine: jobs})
 REPEAT = {
@@ -315,9 +318,17 @@ def frozen(p):
     return real, kept
 
 
+def with_board_idle(every, w):
+    """The plan of these predictions that is best at weight w when the DRAM-backed image's idle power counts too."""
+    def score(q):
+        J = q["energy_J"] + (S.BOARD_POWER["ddr"][1] * q["time_s"] if "board_b" in q["engines"] else 0.0)
+        return (1 - w) * np.log(q["time_s"]) + w * np.log(J)
+    return min(every, key=lambda x: score(every[x]))
+
+
 def plans(family, only, waves, group=None):
-    file, mark = ("plans_corrected", dict(group=group)) if group else ("plans", {})
-    todo = {k: v for k, v in (CORRECTED[group] if group else PLANS)[family].items() if not only or k in only}
+    file, mark = ("plans_groupC" if group == "C" else "plans_corrected", dict(group=group)) if group else ("plans", {})
+    todo = {k: v for k, v in (CORRECTED[group] if group else PLANS).get(family, {}).items() if not only or k in only}
     done = {(r["name"], r["plan"], r["round"]) for r in rows(file)}
     with tempfile.TemporaryDirectory() as d, Bench() as bench:
         S.LOG = Path(d) / "log.jsonl"
@@ -350,10 +361,11 @@ def plans(family, only, waves, group=None):
                     for q in [r.plan, *r.alternatives]:
                         singles[q.label()] = dict(time_s=q.time_s, energy_J=q.energy_j, engines=q.engines, shares=q.shares)
                 prof, rates, _ = kept[0]
-                labels = list(dict.fromkeys([*chosen.values(), *(k for k, q in singles.items() if len(q["engines"]) == 1)]))
-                put(file + "_setup", **mark, name=name, T=T, n=n, board=live(), chosen=chosen, every_plan=singles, eligible=prof["eligible"],
+                gross = {} if group != "C" else dict(chosen_gross={str(w): with_board_idle(singles, w) for w in (0.0, 0.5, 1.0)})
+                labels = list(dict.fromkeys([*chosen.values(), *gross.get("chosen_gross", {}).values(), *(k for k, q in singles.items() if len(q["engines"]) == 1)]))
+                put(file + "_setup", **mark, name=name, T=T, n=n, board=live(), chosen=chosen, **gross, every_plan=singles, eligible=prof["eligible"],
                     excluded=prof["excluded"], rates={k: vars(r) for k, r in rates.items()})
-                print("  chosen:", chosen, "\n  runs:", labels, "\n  excluded:", prof["excluded"], flush=True)
+                print("  chosen:", chosen, gross, "\n  runs:", labels, "\n  excluded:", prof["excluded"], flush=True)
                 devices = {e.name: e.device for e in E.ALL}
                 rng, last, before = random.Random(name), {}, bench.rest()
                 for k in range(3):
