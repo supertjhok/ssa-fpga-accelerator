@@ -142,8 +142,9 @@ through the supervisor).
   EGFR at T = 10: one mean 0.11 instead of 0.84). Now exact 64-bit integer sums (602ba0f). Earlier dm_gpu results on
   EGFR are invalid. All engines measured again on six networks: [device_comparison.md](device_comparison.md).
   The supervisor's default powers and the predicted time of CPU + board plans were wrong by up to 3 and 1.8 times and
-  are corrected, and since 2026-12-25 the time of a partly filled GPU. Open: the corrected planner on requests that no
-  correction used (`--group B`), and why Julia's compiler crashed twice while the server compiled a model (it is
+  are corrected, and since 2026-12-25 the time of a partly filled GPU. The corrected planner picked the best measured
+  plan in 36 of 39 cases, 22 of 24 on requests that no correction used. Open: the board's time on FceRI (3 to 16 times
+  too short, priced at BCR's speed), and why Julia's compiler crashed twice while the server compiled a model (it is
   restarted once now).
 - 2026-12-24. [Energy at the board's 12 V input](board_energy.md) for the direct lanes, the five-lane array
   and the voxel lanes, next to CPU and GPU on the same jobs. The board used 3 to 31× less energy than the

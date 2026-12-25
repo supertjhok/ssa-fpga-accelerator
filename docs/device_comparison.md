@@ -131,3 +131,37 @@ at once ran at 0.45 of the full rate. Measured without the board, on the models 
 
 Known to be too long: EGFR on the GPU for a short time span (31 s predicted, 4 s measured to T = 0.5). Its events cost
 more as the simulation goes on, and the planner's estimate is that of T = 10. The GPU is not a candidate there.
+
+### The corrected planner, tested (2026-12-25)
+
+`python study/device_comparison.py direct|ddr|array --parts plans --group A|B`, empty log, automatic image choice,
+supervisor of commit 5b4fe21. Group A repeats the requests that the corrections came from. Group B has eight requests
+that no correction used, fixed before any of them ran; their networks were part of the speed measurements above. Rows:
+`plans_corrected*.jsonl`. "Best" is the best measured plan among those run (every single engine and the chosen plans).
+
+| Group, request | Speed only | Balanced | Energy only |
+|---|---|---|---|
+| A, dividing cell, T = 8, 100,000 | CPU, 0.19 s | CPU, 0.19 s, 34 J (**best: GPU**, 0.39 s, 10 J) | GPU, 10 J |
+| A, Multisite, T = 1, 1,280 | CPU + board, 0.20 s | board, 0.25 s | board, 0.46 J |
+| A, EGFR, T = 10, 1,280 | board, 5.7 s | board | board, 20 J |
+| A, BCR, T = 0.1, 256 | CPU, 0.27 s | board, 1.5 s | board, 0.65 J |
+| A, BCR, T = 0.1, 1,024 | CPU, 1.0 s | board, 6.0 s | board, 2.6 J |
+| B, Multistate, T = 20, 60,000 | CPU + board + GPU, 0.70 s | board, 1.4 s | board, 9.7 J |
+| B, Multistate, T = 50, 10,000 | CPU + board, 0.48 s | board, 0.55 s | board, 3.6 J |
+| B, oscillator, T = 20, 50,000 | CPU + board + GPU, 1.03 s | board, 1.9 s | board, 12 J |
+| B, Multisite, T = 3, 4,096 | CPU + board, 1.2 s | board, 1.6 s | board, 3.6 J |
+| B, EGFR, T = 3, 640 | board, 0.84 s | board | board, 2.4 J |
+| B, BCR, T = 0.3, 512 | CPU, 1.4 s | board, 9.3 s | board, 4.3 J |
+| B, FceRI, T = 10, 256 | CPU + board, 1.8 s (**best: CPU**, 0.37 s) | board, 4.1 s | board, 4.0 J |
+| B, FceRI, T = 5, 512 | CPU + board, 0.92 s (**best: CPU**, 0.44 s) | board, 2.1 s | board, 1.4 J |
+
+- **Choices:** 36 of 39 were the best measured plan (A: 14 of 15, B: 22 of 24).
+- **Time:** measured over predicted 0.85 to 1.22 in group A and 0.84 to 1.16 in group B, apart from two cases.
+  EGFR to T = 3 on the GPU took 74 s, not 160 s, as expected from the limit above. Plans with the board on **FceRI took
+  3 to 16 times the predicted time**.
+- **Why FceRI fails:** the planner prices every DRAM-backed network at the speed measured on BCR, 50.7 million events/s.
+  FceRI runs at 0.6 to 0.8 million there. The speed measurements above already show it (60 trajectories/s). A logged run
+  replaces the estimate for its model. Not corrected yet.
+- **Energy:** measured over predicted 0.70 to 1.43 for CPU and board plans except FceRI, 0.41 to 1.01 on the GPU alone.
+- The oscillator to T = 20 was run twice. During the first run another program raised the CPU's idle power to 16 to
+  40 W (about 8 W otherwise). The table has the second run (`plans_corrected_repeat.jsonl`); the choices are the same.

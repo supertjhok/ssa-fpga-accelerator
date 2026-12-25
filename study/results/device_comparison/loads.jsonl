@@ -4,3 +4,9 @@
 {"at": "2026-12-24T20:42:42", "revision": "d8cc4f6", "image": "img_w7_ddr_ext_net", "programmed": true, "seconds": 70.31603700004052, "start_s": 66.77943300001789}
 {"at": "2026-12-24T21:01:23", "revision": "d8cc4f6", "image": "img_w7_ddr_sparse_net", "programmed": true, "seconds": 60.70271609997144, "start_s": 56.904410299961455}
 {"at": "2026-12-24T21:36:17", "revision": "602ba0f", "image": "img_w7_5x4096_auto_net", "programmed": true, "seconds": 68.53501829999732, "start_s": 68.48330139997415}
+{"at": "2026-12-25T01:16:37", "revision": "6815462", "image": "img_9x16x16_net", "programmed": true, "seconds": 59.57294699997874, "start_s": 59.32226469996385}
+{"at": "2026-12-25T01:19:09", "revision": "6815462-dirty", "image": "img_7x24x16_net", "programmed": true, "seconds": 70.12531650002347, "start_s": 70.07089819997782}
+{"at": "2026-12-25T01:26:14", "revision": "6815462-dirty", "image": "img_9x16x16_net", "programmed": true, "seconds": 72.64642509998521, "start_s": 72.39814319997095}
+{"at": "2026-12-25T01:32:08", "revision": "6815462-dirty", "image": "img_w7_ddr_ext_net", "programmed": true, "seconds": 73.59521339996718, "start_s": 70.05055220000213}
+{"at": "2026-12-25T01:38:28", "revision": "6815462-dirty", "image": "img_w7_ddr_sparse_net", "programmed": true, "seconds": 60.83349480002653, "start_s": 57.483986800012644}
+{"at": "2026-12-25T01:43:37", "revision": "6815462-dirty", "image": "img_w7_5x4096_auto_net", "programmed": true, "seconds": 68.59347309998702, "start_s": 68.53685929998755}
