@@ -92,11 +92,11 @@ PLANS = {
 # B: requests that no correction used, fixed before any of them ran. Files plans_corrected*.jsonl.
 CORRECTED = {
     "A": PLANS,
-    "B": {"direct": {"Multistate, 100000": (cat("multistate"), 50.0, 100_000), "Multistate, 10000": (cat("multistate"), 50.0, 10_000),
+    "B": {"direct": {"Multistate, T = 20": (cat("multistate"), 20.0, 60_000), "Multistate, 10000": (cat("multistate"), 50.0, 10_000),
                      "oscillator, T = 20": (oscillator, 20.0, 50_000)},
           "array": {"Multisite, T = 3": (cat("multisite2"), 3.0, 4096), "EGFR, T = 3": (cat("egfr_net"), 3.0, 640)},
           "ddr": {"BCR, T = 0.3": (cat("BCR"), 0.3, 512), "FceRI, 256": (cat("fceri_gamma2"), 10.0, 256),
-                  "FceRI, 1024": (cat("fceri_gamma2"), 10.0, 1024)}},
+                  "FceRI, T = 5": (cat("fceri_gamma2"), 5.0, 512)}},
 }
 # family -> name -> (model, T, n, {engine: jobs})
 REPEAT = {
