@@ -70,8 +70,9 @@ def board_power(eng) -> tuple[float, float]:
     return BOARD_POWER["direct"]
 
 
-# GPU direct method, integer sums, full occupancy: reactions -> events/s (RTX 4060 Ti, 2026-12-24)
-GPU_RATE = [(16, 1.96e9), (18, 2.30e9), (288, 1.72e8), (3749, 5.74e6)]
+# GPU direct method, integer sums, full occupancy: reactions -> events/s (RTX 4060 Ti, 2026-12-24). EGFR (3,749):
+# 4.2e8 to T = 0.5, and about 5.5e7 to T = 10, where an event costs nine times as much (from its smallest job's time)
+GPU_RATE = [(16, 1.96e9), (18, 2.30e9), (288, 1.72e8), (3749, 5.5e7)]
 # Board, Design A: lane size -> events/s with every lane busy (stage 3); records drain at 2.8e6/s
 BOARD_RATE = {size: lanes * 200e6 for size, lanes in E.BOARD_IMAGES.items()}
 BOARD_DRAIN = 2.8e6
@@ -431,6 +432,25 @@ def _mfk_isolated(model, T: float, mode: str, timeout: float = 600.0) -> dict:
 GPU_PROBE_N = 64          # trajectories in the GPU's latency probe: about the smallest job it is given
 
 
+GPU_FLOOR_UP = 1.15       # a job of thousands waits for a slower slowest trajectory than the probe's 64
+GPU_CACHE = 45e6          # bytes of trajectory state up to which the full rate holds (RTX 4060 Ti, 32 MB L2)
+
+
+def _gpu_ir_rate(eng: E.Engine, p: E.Problem, prefs: Preferences) -> float | None:
+    """Trajectories/s of the general GPU engine, from one large job. GPU_RATE describes the plain one only:
+    it priced 100,000 dividing cells at 2 ms, and they take 150."""
+    n = min(131072, _gpu_most(p))
+    try:
+        return n / max(eng.run(p, n, 7_000_124, timeout=prefs.pilot_s).wall_s - eng.fixed_s, 1e-3)
+    except Exception:                          # too slow or too large: the table
+        return None
+
+
+def _gpu_most(p: E.Problem) -> int:
+    """The largest GPU job at the full rate: 20,000 trajectories of 288 reactions ran at 0.8 of it, 32,768 at 0.45."""
+    return max(E.DmGpu.full_occupancy, int(GPU_CACHE / (9 * p.M + 4 * p.N + 60)))
+
+
 def _gpu_min_s(eng: E.Engine, p: E.Problem, prefs: Preferences, ev: float | None, learned: float | None) -> float:
     """The GPU's smallest job time: below full occupancy a chunk lasts as long as its slowest
     trajectory, each on one GPU thread (multisite2: 13 s for 64 trajectories, 17 s for 438, against
@@ -446,7 +466,7 @@ def _gpu_min_s(eng: E.Engine, p: E.Problem, prefs: Preferences, ev: float | None
         return est
     try:
         c = eng.run(p, GPU_PROBE_N, 7_000_123, timeout=limit)
-        return max(c.wall_s - eng.fixed_s, 0.0)
+        return GPU_FLOOR_UP * max(c.wall_s - eng.fixed_s, 0.0)
     except subprocess.TimeoutExpired:
         return limit
     except Exception:
@@ -873,6 +893,10 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
     if "dm_gpu" in rates:
         rates["dm_gpu"] = replace(rates["dm_gpu"], min_s=_gpu_min_s(elig["dm_gpu"], p, prefs, ev,
                                                                     learned.get("dm_gpu", {}).get("min_s")))
+        if rates["dm_gpu"].source == "table" and rates["dm_gpu"].min_s < 0.25 and not E.DmGpu._old(p):
+            tps = _gpu_ir_rate(elig["dm_gpu"], p, prefs)
+            if tps:
+                rates["dm_gpu"] = replace(rates["dm_gpu"], traj_per_s=tps, source="pilot")
         prof["gpu_min_s"] = rates["dm_gpu"].min_s
     if "board" in elig and "board" not in rates:
         if ev:
@@ -983,6 +1007,31 @@ def _min_s(r: Rate) -> float:
     return 0.0 if "min_s" in ABLATE else r.min_s
 
 
+def _run_s(r: Rate, n: float) -> float:
+    """Run time of n trajectories, without the per-call cost. A GPU job runs them all at once: it lasts as long
+    as its slowest trajectory until the GPU fills up, then n over the rate, and in between somewhat longer than
+    either (measured 2026-12-24 on four models, 64 to 200,000 trajectories: within 20 %)."""
+    if r.device == "gpu":
+        return (_min_s(r) ** 3 + (n / r.traj_per_s) ** 3) ** (1 / 3)
+    return max(n / r.traj_per_s, _min_s(r))
+
+
+def _count(r: Rate, s: float) -> float:
+    """Trajectories an engine finishes in s seconds of run time (0 if a GPU job cannot end in time)."""
+    if r.device == "gpu":
+        return r.traj_per_s * max(0.0, max(s, 0.0) ** 3 - _min_s(r) ** 3) ** (1 / 3)
+    return r.traj_per_s * max(s, 0.0)
+
+
+def _finish(rates: list[Rate], start: list[float], n: float) -> float:
+    """The time T at which engines that start computing at start[i] have done n trajectories together."""
+    lo, hi = 0.0, min(s + _run_s(r, n) for r, s in zip(rates, start))
+    for _ in range(50):
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if sum(_count(r, mid - s) for r, s in zip(rates, start)) >= n else (mid, hi)
+    return hi
+
+
 def _schedule(rates: list[Rate], n: float) -> tuple[float, dict]:
     """Finish time T with sum_i r_i (T - f_i)+ = n, and each engine's share."""
     # A concurrent CPU can take the remainder. Evaluate the two whole-wave
@@ -1008,6 +1057,10 @@ def _schedule(rates: list[Rate], n: float) -> tuple[float, dict]:
             return _schedule([board], n)
         elapsed, b = min(choices)
         return elapsed, {board.engine: b/n, cpu.engine: (n-b)/n}
+    if len(rates) > 1 and any(r.device == "gpu" for r in rates):
+        T = _finish(rates, [r.fixed_s for r in rates], n)
+        sh = {r.engine: _count(r, T - r.fixed_s) / n for r in rates}
+        return max([T] + [r.fixed_s + _min_s(r) for r in rates if sh[r.engine] > 0]), sh
     rs = sorted(rates, key=lambda r: r.fixed_s)
     for k in range(len(rs), 0, -1):
         act = rs[:k]
@@ -1018,7 +1071,7 @@ def _schedule(rates: list[Rate], n: float) -> tuple[float, dict]:
             # an engine whose share is shorter than its smallest job ends later than T
             return max([T] + [r.fixed_s + _min_s(r) for r in act]), sh
     r = rs[0]
-    return r.fixed_s + max(n / r.traj_per_s, _min_s(r)), {r.engine: 1.0}
+    return r.fixed_s + _run_s(r, n), {r.engine: 1.0}
 
 
 def _energy(rates: list[Rate], shares: dict, n: float, T: float, prefs: Preferences) -> float:
@@ -1030,7 +1083,7 @@ def _energy(rates: list[Rate], shares: dict, n: float, T: float, prefs: Preferen
         if r.idle_w is not None:
             idle_w = r.idle_w
         s = shares.get(r.engine, 0.0)
-        busy = max(s * n / r.traj_per_s, _min_s(r)) if s > 0 else 0.0
+        busy = _run_s(r, s * n) if s > 0 else 0.0
         start_w = busy_w
         if r.device == "gpu" and r.power_w is None:
             # measured 2026-12-24: 34 to 40 W above idle with 1,280 trajectories, 67 to 95 W with 16,384 or more
@@ -1342,7 +1395,9 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                     return
                 want = r.traj_per_s * chunk_s(r)
                 if name == "dm_gpu":
+                    most = _gpu_most(p)
                     want = max(want, E.DmGpu.full_occupancy)
+                    want = min(want, state["left"] if state["left"] <= 1.25 * most else most)
                 unit = eng.streams(p) if name in ("board", "board_b", "board_vx") else 1   # the board: whole slot rounds, lanes
                 streams_unit, unit = unit, max(unit, r.wave)
                 want = max(want, unit)
@@ -1353,17 +1408,24 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                 start = {x: max(state["free_at"][x] - now, 0.0) + rates[x].fixed_s for x in act}
                 start[name] = r.fixed_s
                 xs = sorted(act, key=start.get)
-                for i in range(len(xs)):
+                gpu = any(rates[x].device == "gpu" for x in xs)
+                for i in range(0 if gpu else len(xs)):
                     Rx = sum(rates[x].traj_per_s for x in xs[:i + 1])
                     T = (left + sum(rates[x].traj_per_s * start[x] for x in xs[:i + 1])) / Rx
                     if i + 1 == len(xs) or T <= start[xs[i + 1]]:
                         break
+                if gpu:
+                    T = _finish([rates[x] for x in xs], [start[x] for x in xs], left)
+                    xs = [x for x in xs if _count(rates[x], T - start[x]) > 0]
                 # as the plan did: an engine's first job lasts at least its smallest job, so it is not
                 # dropped at the start of a plan that counted on it (later the tail rule decides)
-                T = max([T] + [start[x] + _min_s(rates[x]) for x in xs[:i + 1] if state["free_at"][x] == 0.0])
+                T = max([T] + [start[x] + _min_s(rates[x]) for x in (xs if gpu else xs[:i + 1]) if state["free_at"][x] == 0.0])
                 # Avoid truncating a single engine's 127.999... share to 127
                 # and assigning the last trajectory a different chunk seed.
-                share = left if len(act) == 1 else r.traj_per_s * (T - start[name])
+                share = left if len(act) == 1 else _count(r, T - start[name]) if gpu else r.traj_per_s * (T - start[name])
+                if gpu and share < 1:
+                    act.discard(name)
+                    return
                 job_s = max(unit / r.traj_per_s, _min_s(r))        # the smallest job's run time
                 if quota is None and share < want and "tail" not in ABLATE:
                     # tail: take this engine's share; the smallest job (the board's whole slot round, a GPU
@@ -1373,6 +1435,8 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                         act.discard(name)
                         return
                     want = max(share, min(unit, left))
+                    if gpu and left - want < 1:
+                        want = left                  # rounding must not leave one trajectory for another job
                 if r.wave:
                     want = math.ceil(want / unit) * unit          # a part of a round takes as long as a whole one
                 k = int(max(1, min(want, state["left"])))
@@ -1382,7 +1446,7 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                         return
                     quota[name] -= k
                 state["left"] -= k
-                state["free_at"][name] = now + r.fixed_s + max(max(k, unit) / r.traj_per_s, _min_s(r))
+                state["free_at"][name] = now + r.fixed_s + _run_s(r, max(k, unit))
                 first = None
                 if eng.uses_streams:
                     first = streams["next"]

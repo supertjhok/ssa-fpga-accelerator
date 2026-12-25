@@ -88,6 +88,16 @@ PLANS = {
     "array": {"Multisite": (cat("multisite2"), 1.0, 1280), "EGFR": (cat("egfr_net"), 10.0, 1280)},
     "ddr": {"BCR, 256": (cat("BCR"), 0.1, 256), "BCR, 1024": (cat("BCR"), 0.1, 1024)},
 }
+# The planner again after its corrections (--group). A: the requests above, which the corrections came from.
+# B: requests that no correction used, fixed before any of them ran. Files plans_corrected*.jsonl.
+CORRECTED = {
+    "A": PLANS,
+    "B": {"direct": {"Multistate, 100000": (cat("multistate"), 50.0, 100_000), "Multistate, 10000": (cat("multistate"), 50.0, 10_000),
+                     "oscillator, T = 20": (oscillator, 20.0, 50_000)},
+          "array": {"Multisite, T = 3": (cat("multisite2"), 3.0, 4096), "EGFR, T = 3": (cat("egfr_net"), 3.0, 640)},
+          "ddr": {"BCR, T = 0.3": (cat("BCR"), 0.3, 512), "FceRI, 256": (cat("fceri_gamma2"), 10.0, 256),
+                  "FceRI, 1024": (cat("fceri_gamma2"), 10.0, 1024)}},
+}
 # family -> name -> (model, T, n, {engine: jobs})
 REPEAT = {
     "array": {"EGFR": (cat("egfr_net"), 1.0, 320, dict(board_b=1000, jump_cpu=1000)),
@@ -305,13 +315,14 @@ def frozen(p):
     return real, kept
 
 
-def plans(family, only, waves):
-    todo = {k: v for k, v in PLANS[family].items() if not only or k in only}
-    done = {(r["name"], r["plan"], r["round"]) for r in rows("plans")}
+def plans(family, only, waves, group=None):
+    file, mark = ("plans_corrected", dict(group=group)) if group else ("plans", {})
+    todo = {k: v for k, v in (CORRECTED[group] if group else PLANS)[family].items() if not only or k in only}
+    done = {(r["name"], r["plan"], r["round"]) for r in rows(file)}
     with tempfile.TemporaryDirectory() as d, Bench() as bench:
         S.LOG = Path(d) / "log.jsonl"
         for name, (make, T, n) in todo.items():
-            if any(r["name"] == name and r.get("complete") for r in rows("plans_setup")):
+            if any(r["name"] == name and r.get("complete") for r in rows(file + "_setup")):
                 continue
             p = E.Problem(make(), T)
             print(f"== plans: {name}, T = {T:g}, {n} trajectories", flush=True)
@@ -340,7 +351,7 @@ def plans(family, only, waves):
                         singles[q.label()] = dict(time_s=q.time_s, energy_J=q.energy_j, engines=q.engines, shares=q.shares)
                 prof, rates, _ = kept[0]
                 labels = list(dict.fromkeys([*chosen.values(), *(k for k, q in singles.items() if len(q["engines"]) == 1)]))
-                put("plans_setup", name=name, T=T, n=n, board=live(), chosen=chosen, every_plan=singles, eligible=prof["eligible"],
+                put(file + "_setup", **mark, name=name, T=T, n=n, board=live(), chosen=chosen, every_plan=singles, eligible=prof["eligible"],
                     excluded=prof["excluded"], rates={k: vars(r) for k, r in rates.items()})
                 print("  chosen:", chosen, "\n  runs:", labels, "\n  excluded:", prof["excluded"], flush=True)
                 devices = {e.name: e.device for e in E.ALL}
@@ -363,16 +374,16 @@ def plans(family, only, waves):
                         after = bench.rest(2.0)
                         q = singles[lab]
                         used = sorted({devices[x] for x in q["engines"]})
-                        row = dict(name=name, plan=lab, round=k, T=T, requested=n, devices=used, predicted_s=q["time_s"],
+                        row = dict(**mark, name=name, plan=lab, round=k, T=T, requested=n, devices=used, predicted_s=q["time_s"],
                                    predicted_J=q["energy_J"], before=before, after=after, jobs=jobs, waves=waves.take(), **w)
                         row["measured_s"] = median(j["wall_s"] for j in jobs)
                         row["measured_J"] = sum(net_J(row, x) for x in used) / len(jobs)
                         last[lab] = row["measured_s"]
-                        put("plans", **row)
+                        put(file, **row)
                         print(f"  round {k} {lab:34s} time {q['time_s']:8.3g} -> {row['measured_s']:8.3g} s   energy {q['energy_J']:8.4g} -> "
                               f"{row['measured_J']:8.4g} J  ({len(jobs)} requests in {row['seconds']:.1f} s)", flush=True)
                         before = after
-                put("plans_setup", name=name, complete=True)
+                put(file + "_setup", **mark, name=name, complete=True)
             finally:
                 S.analyze = real
 
@@ -622,17 +633,8 @@ def show():
             if ok.any():
                 z = (np.abs(m1 - m0) / np.sqrt(v0 / a["n"] + v1 / b["n"]))[ok]
                 print(f"  {name}: {x} against {eng[0]}, worst z {z.max():.1f} of {ok.sum()} species")
-    q = rows("plans")
-    for name in dict.fromkeys(r["name"] for r in q):
-        s = [r for r in rows("plans_setup") if r["name"] == name and "chosen" in r][-1]
-        print(f"== plans, {name}: chosen {s['chosen']}")
-        for lab in dict.fromkeys(r["plan"] for r in q if r["name"] == name):
-            w = [r for r in q if r["name"] == name and r["plan"] == lab]
-            peers = [r for r in q if r["name"] == name]
-            t = median(r["measured_s"] for r in w)
-            j = median(sum(net_J(r, x, peers) for x in r["devices"]) / len(r["jobs"]) for r in w)
-            print(f"  {lab:34s} time {w[0]['predicted_s']:8.3g} -> {t:8.3g} s ({t / w[0]['predicted_s']:.2f})   energy "
-                  f"{w[0]['predicted_J']:8.4g} -> {j:8.4g} J ({j / w[0]['predicted_J']:.2f})")
+    show_plans("plans")
+    show_plans("plans_corrected")
     for r in rows("first"):
         print(f"first request, {r['name']}: {r['first']['total_s']:.2f} s, second {r['second']['total_s']:.2f} s")
     for r in rows("loads"):
@@ -640,12 +642,29 @@ def show():
     show_check()
 
 
+def show_plans(file):
+    q = rows(file)
+    for name in dict.fromkeys(r["name"] for r in q):
+        s = [r for r in rows(file + "_setup") if r["name"] == name and "chosen" in r][-1]
+        print(f"== {file}{', group ' + s['group'] if 'group' in s else ''}, {name}: chosen {s['chosen']}")
+        for lab in dict.fromkeys(r["plan"] for r in q if r["name"] == name):
+            w = [r for r in q if r["name"] == name and r["plan"] == lab]
+            peers = [r for r in q if r["name"] == name]
+            t = median(r["measured_s"] for r in w)
+            j = median(sum(net_J(r, x, peers) for x in r["devices"]) / len(r["jobs"]) for r in w)
+            print(f"  {lab:34s} time {w[0]['predicted_s']:8.3g} -> {t:8.3g} s ({t / w[0]['predicted_s']:.2f})   energy "
+                  f"{w[0]['predicted_J']:8.4g} -> {j:8.4g} J ({j / w[0]['predicted_J']:.2f})")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=["direct", "array", "ddr", "show", "list"])
     ap.add_argument("--parts", nargs="+", choices=["speed", "plans", "repeat", "first", "promise", "check"])
+    ap.add_argument("--group", choices=list(CORRECTED), help="with --parts plans: the corrected planner's requests")
     ap.add_argument("--only", nargs="+", help="names of requests")
     a = ap.parse_args()
+    if a.group and a.parts != ["plans"]:
+        ap.error("--group goes with --parts plans")
     if a.what == "show":
         return show()
     if a.what == "list":
@@ -658,7 +677,7 @@ def main():
         if do("speed"):
             speed(a.what, a.only)
         if do("plans"):
-            plans(a.what, a.only, waves)
+            plans(a.what, a.only, waves, a.group)
         if do("first"):
             first(a.what, a.only)
         if do("repeat"):

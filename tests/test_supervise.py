@@ -141,13 +141,14 @@ def test_execute_tail_remainder_is_taken():
 
 
 def test_schedule_charges_the_smallest_job():
-    # a GPU share shorter than its smallest job (one slow trajectory per thread) ends at fixed + min_s
+    # a GPU job lasts at least as long as its slowest trajectory, one per thread
     cpu = S.Rate("rssa_cpu", "cpu", 700.0, 0.05, None, "pilot")
     gpu = S.Rate("dm_gpu", "gpu", 800.0, 0.6, None, "table", min_s=13.0)
     T_cpu, _ = S._schedule([cpu], 1000)
-    T_both, _ = S._schedule([cpu, gpu], 1000)
+    _, both = S._schedule([cpu, gpu], 1000)
     assert abs(T_cpu - (0.05 + 1000 / 700)) < 1e-9
-    assert T_both >= 13.6 - 1e-9                  # so the planner keeps the GPU out at this n
+    assert both["dm_gpu"] == 0                    # the CPU ends long before 13.6 s: no plan with the GPU at this n
+    assert S._schedule([gpu], 1000)[0] >= 13.6
     T_big, _ = S._schedule([cpu, gpu], 1_000_000)
     assert T_big < 1_000_000 / 800               # at large n the floor does not bind
 
@@ -189,8 +190,8 @@ def test_execute_keeps_an_engine_the_plan_counted_on():
 
 def test_energy_uses_learned_power_and_the_smallest_job():
     gpu = S.Rate("dm_gpu", "gpu", 800.0, 0.6, None, "table", min_s=13.0, power_w=45.0)
-    J = S._energy([gpu], {"dm_gpu": 1.0}, 1000, 13.6, S.Preferences())
-    assert abs(J - 45.0 * (13.0 + 0.6)) < 1e-6                 # busy for its smallest job, at 45 W
+    J = S._energy([gpu], {"dm_gpu": 1.0}, 10, 13.6, S.Preferences())
+    assert abs(J - 45.0 * (13.0 + 0.6)) < 1e-3                 # busy for its smallest job, at 45 W
     cpu = S.Rate("jump_cpu", "cpu", 1000.0, 0.02, None, "pilot", power_w=90.0)
     shared = {r.engine: r for r in S._shared([cpu, gpu], S.Preferences())}
     assert shared["jump_cpu"].power_w < 90.0                    # fewer threads beside the GPU: less power
@@ -346,3 +347,36 @@ def test_default_gpu_power_follows_its_load():
     def watts(n):
         return S._energy([gpu], {"dm_gpu": 1.}, n, n / 1000, S.Preferences()) / (n / 1000)
     assert watts(1280) < 45 and watts(100_000) == pytest.approx(S.POWER["gpu"][0])
+
+
+def test_gpu_time_from_its_floor_to_its_rate():
+    """Measured 2026-12-24: seconds of run time, oscillator to T = 50 and multisite2 to T = 1."""
+    osc = S.Rate("dm_gpu", "gpu", 2.3e9 / 1.447e5, .25, None, "table", min_s=1.15 * .668)
+    multi = S.Rate("dm_gpu", "gpu", 1.72e8 / 5.216e4, .25, None, "table", min_s=1.15 * 2.117)
+    for r, n, s in ((osc, 1024, .76), (osc, 8192, .89), (osc, 16384, 1.43), (osc, 65536, 5.07),
+                    (multi, 1280, 2.41), (multi, 8192, 2.76), (multi, 16384, 5.0)):
+        assert S._run_s(r, n) == pytest.approx(s, rel=.2)
+        assert S._count(r, S._run_s(r, n)) == pytest.approx(n)
+    # a set: every engine with a share ends together, and the shares add up
+    board = S.Rate("board", "board", 12551., .1, None, "test")
+    T, sh = S._schedule([board, osc], 20000)
+    assert sum(sh.values()) == pytest.approx(1)
+    assert osc.fixed_s + S._run_s(osc, 20000 * sh["dm_gpu"]) == pytest.approx(T, rel=1e-6)
+    assert board.fixed_s + 20000 * sh["board"] / board.traj_per_s == pytest.approx(T, rel=1e-6)
+
+
+def test_gpu_job_stays_within_its_cache():
+    from types import SimpleNamespace as N
+    from ssafpga import engines as E
+    assert S._gpu_most(N(M=288, N=66)) == E.DmGpu.full_occupancy and S._gpu_most(N(M=18, N=9)) > 100_000
+    sizes = []
+
+    class Fake(E.Engine):
+        name, device, uses_streams = "dm_gpu", "gpu", False
+
+        def run(self, p, n, seed, first=None, threads=20, timeout=None):
+            sizes.append(n)
+            return E.Chunk(self.name, n, seed, first, [], float(n), .01, {})
+    rate = S.Rate("dm_gpu", "gpu", 10_000., .25, None, "table", min_s=.7)
+    S._execute(N(M=288, N=66), None, {"dm_gpu": rate}, {"dm_gpu": Fake()}, S.Preferences(), 1, {"next": 0}, 52_000, ["dm_gpu"])
+    assert sum(sizes) == 52_000 and max(sizes) <= 1.25 * E.DmGpu.full_occupancy

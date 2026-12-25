@@ -109,6 +109,25 @@ below.
 | Dividing cell | GPU | 45 J | 8.9 J | 13 J |
 
 The dividing cell now goes to the GPU for "balanced" and "energy only". On EGFR at T = 10 the board alone is now the
-choice for speed too. Single-engine CPU energies are predicted within 35 %. Still too short: plans that add the GPU for
-fewer than about 16,384 trajectories (0.97 s predicted, 1.34 s measured on the oscillator), because a partly filled
-GPU is slower than the model assumes, and the GPU's time on the dividing cell (0.25 against 0.39 s).
+choice for speed too. Single-engine CPU energies are predicted within 35 %.
+
+**The GPU's time, corrected on 2026-12-25.** Plans with a partly filled GPU were predicted too short (0.97 s against
+1.34 s for three devices on the oscillator). A GPU job runs all its trajectories at once: it lasts as long as its
+slowest trajectory until the GPU fills up, and only then grows with the count. The planner now uses one curve for this
+in the prediction, the split and the execution. The general GPU engine (growth, division) gets a measured rate
+instead of the plain engine's table, and a job stays within what the GPU's cache holds: 32,768 Multisite trajectories
+at once ran at 0.45 of the full rate. Measured without the board, on the models the correction came from:
+
+| Request | Plan | Predicted | Measured |
+|---|---|---:|---:|
+| Oscillator, T = 50, 20,000 | GPU | 1.72 s | 1.99 s |
+| Oscillator, T = 50, 20,000 | CPU + GPU | 1.63 s | 1.59 s |
+| Oscillator, T = 50, 60,000 | CPU + GPU | 4.19 s | 4.01 s |
+| Oscillator, T = 5, 20,000 | CPU + GPU | 0.53 s | 0.51 s |
+| Dividing cell, 100,000 | GPU | 0.41 s | 0.38 s |
+| Dividing cell, 1,000,000 | CPU + GPU | 1.23 s | 1.11 s |
+| Multisite, T = 1, 1,280 | GPU | 2.73 s | 2.65 s |
+| Multisite, T = 1, 40,000 | CPU + GPU | 7.82 s | 7.93 s |
+
+Known to be too long: EGFR on the GPU for a short time span (31 s predicted, 4 s measured to T = 0.5). Its events cost
+more as the simulation goes on, and the planner's estimate is that of T = 10. The GPU is not a candidate there.
