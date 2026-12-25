@@ -14,6 +14,10 @@ in Python. Image loads, model set-up and compilation are not included.
   trajectory. EGFR added about 2 to 3 mJ at T = 1 and 31 mJ at T = 10, next to the board's 65 mJ. The JSON holds
   it for every window.
 
+**Correction, same day.** The GPU figures for the oscillator, Multisite and EGFR below come from a float32 engine that
+gave wrong results on EGFR and a 1 % error on Multisite. The engine is fixed. Corrected GPU figures, and larger jobs
+on more networks: [device_comparison.md](device_comparison.md).
+
 ## Results
 
 mJ per trajectory. Two values are two job sizes. "GPU" is its best size.
@@ -71,7 +75,7 @@ supervisor plans with these figures per image: 12.3 W idle and 6.0 W more when r
 - **Agreement of results:** the means of all engines agree. The largest deviations, on EGFR, disappeared with
   fresh samples: the board against 99,000 new CPU trajectories gave 3.0 standard errors at worst over 77
   species, 0.95 on average (root mean square).
-- **EGFR at T = 10 has no GPU figure.** At the older measured rate one job would take about 12 minutes.
+- **EGFR at T = 10** was measured on the GPU later: 17,670 mJ and 572 s per job of 1,280 trajectories.
 
 ## What the supervisor picks
 

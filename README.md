@@ -310,6 +310,8 @@ To meter production on a GW Instek GPP-3323, install
 samples CH1 over USB and leaves the output settings unchanged.
 [Energy at the board input](docs/board_energy.md) compares the direct, array
 and voxel images with the CPU and GPU on the same jobs.
+[Board, GPU and CPU on the same requests](docs/device_comparison.md) covers larger
+networks, repeatability and the supervisor's choices.
 
 In the [matched v18 and v19 tests](docs/w7_ddr_prefetch.md#zc706-results-over-10g),
 the 61,440-reaction decay model spent **27.00 ms on repairs with v18 and

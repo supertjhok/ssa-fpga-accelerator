@@ -1,0 +1,6 @@
+{"at": "2026-12-24T18:24:16", "revision": "d8cc4f6", "image": "img_7x24x16_net", "programmed": true, "seconds": 61.44504510000115, "start_s": 61.38766589999432}
+{"at": "2026-12-24T18:32:51", "revision": "d8cc4f6", "image": "img_9x16x16_net", "programmed": true, "seconds": 57.02694869998959, "start_s": 56.96874700000626}
+{"at": "2026-12-24T18:44:06", "revision": "d8cc4f6", "image": "img_w7_5x4096_auto_net", "programmed": true, "seconds": 75.60518300000695, "start_s": 75.5501621000003}
+{"at": "2026-12-24T20:42:42", "revision": "d8cc4f6", "image": "img_w7_ddr_ext_net", "programmed": true, "seconds": 70.31603700004052, "start_s": 66.77943300001789}
+{"at": "2026-12-24T21:01:23", "revision": "d8cc4f6", "image": "img_w7_ddr_sparse_net", "programmed": true, "seconds": 60.70271609997144, "start_s": 56.904410299961455}
+{"at": "2026-12-24T21:36:17", "revision": "602ba0f", "image": "img_w7_5x4096_auto_net", "programmed": true, "seconds": 68.53501829999732, "start_s": 68.48330139997415}

@@ -1,0 +1,85 @@
+# Board, GPU and CPU on the same requests
+
+Measured on 2026-12-24 on a quiet PC (Intel Core Ultra 7 265K, 20 threads; RTX 4060 Ti) and one ZC706. Script:
+[study/device_comparison.py](../study/device_comparison.py); every window and job is in
+[study/results/device_comparison/](../study/results/device_comparison). `python study/device_comparison.py show`
+prints the tables. The GPU rows of the first four networks and the planner rows of Multisite and EGFR come from
+revision 602ba0f, all others from d8cc4f6.
+
+All engines ran the same model, end time and number of trajectories, in random order, with idle readings before and
+after every window. Values are medians of five windows (two for the GPU on EGFR). Requests are timed in Python, with
+the image loaded and the model compiled.
+
+- **Board energy** is its whole 12 V input, idle power included.
+- **CPU and GPU energy** is the reading above idle. The PC's share of a board or GPU job is recorded, not included.
+
+## Speed and energy
+
+Trajectories per second, and mJ per trajectory:
+
+| Network | Reactions | T | Trajectories | Board | GPU | JumpProcesses (CPU) | RSSA (CPU) |
+|---|---:|---:|---:|---|---|---|---|
+| Oscillator | 16 | 50 | 100,000 | 12,240; 1.54 | 13,520; 5.66 | 2,380; 40.9 | 1,130; 72.5 |
+| Multistate | 18 | 50 | 100,000 | 19,610; 0.97 | 30,210; 2.98 | 4,510; 21.9 | 2,900; 33.7 |
+| Multisite | 288 | 1 | 16,384 | 5,060; 2.54 | 3,110; 31.9 | 4,150; 36.9 | 3,500; 43.6 |
+| EGFR | 3,749 | 10 | 1,280 | 224; 64.2 | 2.24; 17,670 | 82; 1,470 | 77; 1,660 |
+| BCR | 24,388 | 0.1 | 1,024 | 163; 92.3 | not run | 1,016; 147 | 681; 195 |
+| FceRI | 58,276 | 10 | 1,024 | 60; 247 | not run | 717; 168 | 190; 731 |
+
+The first two networks ran on the direct lanes, the next two on the five-lane array and the last two on the
+DRAM-backed image. EGFR on the DRAM-backed image: 19.4 trajectories/s, 776 mJ.
+
+- **Small networks:** the GPU is faster (10 % and 54 %); the board uses 3 to 4 times less energy.
+- **Mid-size networks that fit the array:** the board is fastest and uses least energy.
+- **Networks that need the DRAM:** JumpProcesses is 6 to 12 times faster than the board. The board uses 1.6 times
+  less energy on BCR and 1.5 times more on FceRI.
+
+These are plain mass-action networks (R1). Growth, rational rate laws and lattices (R2, R3, R6) are in
+[board_energy.md](board_energy.md). For exact requests on the dividing cell (R2) the supervisor offers the CPU and
+the GPU only, because the board averages the volume over windows. Rational laws (R3) run on the CPU and the GPU.
+
+## Do the engines agree?
+
+Yes, with the corrected GPU engine. Largest difference of the means, in standard errors, over species with a mean
+above 1: 3.0 on the first three networks, 3.5 over 289 species on EGFR, 1.9 on BCR and 1.6 on FceRI. A separate check
+of EGFR at T = 1, 99,840 board trajectories against 99,000 of RSSA: 2.98 over 77 species, 1.06 root mean square.
+
+**The GPU engine was wrong before 602ba0f.** It summed propensities in float32, which lost the small ones in large
+networks. On EGFR at T = 10 one mean was 0.11 instead of 0.84, and on Multisite the last species was 1 % high. No
+error was found on the oscillator or Multistate. It now sums 64-bit integers, which is exact. The old rows are in the
+files ending in `_float32_gpu.jsonl`.
+
+## Repeatability
+
+1,000 jobs with one seed (100 for the GPU and for BCR). "Engine" is the simulation alone, "request" the call in Python.
+
+| Job | Engine | Median engine time | Range | Request range |
+|---|---|---:|---:|---:|
+| EGFR, T = 1, 320 trajectories | Board | 109.654 ms | 0.0002 % | 24 % |
+| | JumpProcesses | 243.9 ms | 28 % | 49 % |
+| Multisite, T = 1, 1,280 trajectories | Board | 156.437 ms | 0.0002 % | 36 % |
+| | JumpProcesses | 336.5 ms | 28 % | 28 % |
+| | GPU, double-precision worker | 2,817 ms | 1.4 % | 1.4 % |
+| BCR, T = 0.1, 256 trajectories | Board | 1,385.180 ms | 0.0003 % | 0.8 % |
+
+The board's own time repeats almost exactly; the request adds the PC and the network.
+
+**Promised finishing times.** The board kept 992 of 1,000 promises made at 99 % for a birth network (calculated
+times). For the dividing cell the supervisor promised a time for the GPU but not for the CPU engines, whose run times
+had drifted, so there is no comparison.
+
+## What the supervisor picks with an empty log
+
+| Request | Speed only | Balanced | Energy only |
+|---|---|---|---|
+| Dividing cell, 100,000 trajectories | CPU | CPU | CPU |
+| Multisite, 1,280 | CPU + board | board | board |
+| EGFR, T = 10, 1,280 | CPU + board | board | board |
+| BCR, 256 and 1,024 | CPU | board | board |
+
+- **Times** of single engines were predicted within 25 %, except the GPU on the dividing cell (0.60 s predicted, 0.38 s
+  measured).
+- **CPU + board** took 1.5 to 1.8 times the predicted time. On Multisite it was slower than the board alone (0.268
+  against 0.250 s); on EGFR it was 9 % faster.
+- **CPU energy** was 2 to 3 times the prediction and GPU energy 0.3 to 0.5 times. For the dividing cell this led to a
+  wrong choice: with energy only, the CPU was picked (32 J) although the GPU used 13 J.
