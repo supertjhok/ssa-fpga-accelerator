@@ -32,6 +32,7 @@ from copy import deepcopy
 import hashlib
 import json
 import math
+import os
 import subprocess
 import threading
 import time
@@ -51,12 +52,12 @@ LOG = config.ROOT / "logs" / "supervisor_runs.jsonl"
 EXACT = ("lane_c", "rssa_cpu", "jump_cpu", "dm_gpu", "board", "board_b", "ir_ref")      # exact engines (jump_cpu counts no events)
 
 # ---- cost and bias tables (seeds; measured values replace them, see _learned) ----------------
-# Power, W: (marginal while busy, idle of the device). CPU and GPU: estimates from stage 0 (RAPL, NVML:
-# net nJ/event x events/s). Board: its whole 12 V input per image family, without the host's share.
-# direct, array and voxel: docs/board_energy.md; ddr: study/results/w7_guard_26_energy.json (0.3 to 2.9 W
-# above 14.2 W idle; later DDR releases were not metered).
-BOARD_POWER = {"direct": (6.0, 12.3), "array": (2.5, 10.9), "voxel": (3.9, 12.4), "ddr": (1.0, 14.2)}
-POWER = {"cpu": (60.0, 40.0), "gpu": (75.0, 12.0), "board": BOARD_POWER["direct"]}
+# Power, W: (marginal while busy, idle of the device), before a metered run of the model replaces it. CPU (RAPL)
+# and GPU (NVML): docs/device_comparison.md; every CPU thread busy drew 85 to 154 W above idle. Board: its whole
+# 12 V input per image family, without the host's share. direct, array and voxel: docs/board_energy.md.
+BOARD_POWER = {"direct": (6.0, 12.3), "array": (2.5, 10.9), "voxel": (3.9, 12.4), "ddr": (0.5, 14.5)}
+POWER = {"cpu": (125.0, 8.0), "gpu": (85.0, 4.0), "board": BOARD_POWER["direct"]}
+GPU_LOW_W = 35.0           # the GPU's marginal power while a program starts, and with few trajectories
 
 
 def board_power(eng) -> tuple[float, float]:
@@ -147,6 +148,12 @@ class Rate:
     power_w: float | None = None           # marginal power while busy, learned per model (else POWER)
     ddr_wave: int = 0                    # slots per launch for paged W7 only
     idle_w: float | None = None            # idle power of the board's image (else POWER)
+    wave: int = 0                          # trajectories per round of the W7 array: a part takes as long as a whole
+    host: float = 0.0                      # the PC's share of a board job's time (transfers); a busy CPU stretches it
+
+    @property
+    def round(self) -> int:
+        return self.ddr_wave or self.wave
 
 
 @dataclass
@@ -369,11 +376,13 @@ def _learned(key: str) -> dict:
             continue
         for eng, r in d.get("rates", {}).items():
             if eng == "board_b":
-                from . import w7
+                from . import images, w7
                 if r.get("image_id") not in w7.SUPPORTED_IDS:
                     continue  # rates from ARM repair do not price FPGA repair
                 if r.get("concurrent_cpu"):
                     continue  # do not discount a concurrent rate twice
+                if r["image_id"] not in {images.RELEASES[x] for x in w7.DDR_IMAGES} and "host" not in r:
+                    continue  # logged before 2026-12-24: may be a concurrent rate, not marked as one
             if "traj_per_s" in r:
                 # a short run measures latency, not rate (100 Vilar trajectories on 20 threads: 726/s
                 # against 2,600/s from long runs); it never replaces a rate from a run of >= 1 s
@@ -722,9 +731,11 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
                     copy_profile=deepcopy(p.ddr_profile))]
             slots = eng.streams(p)
             width = min(eng.width, max(1, -(-(prefs.n or eng.width*slots)//slots)))
+            host = 0.
             if lr and lr["image_id"] == eng.image_id and lr.get("width", 1) == width:
                 tps = lr["traj_per_s"]
                 events = lr.get("events_per_traj")
+                host = lr.get("host", 0.)
                 source = "log"
             elif ready and not eng.paged:
                 try:
@@ -736,6 +747,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
                     continue
                 pilot_moms[name] = c.parts
                 tps, events, source = c.n / c.wall_s, c.work / c.n, "10G pilot"
+                host = _host_share([c])
             else:
                 events = next((rates[k].events_per_traj for k in event_sources
                                if k in rates and rates[k].events_per_traj), ev_hint)
@@ -781,6 +793,7 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
                     else:
                         speed, overhead = (21.225, .0457) if eng.variant == images.W7_DDR_PL else (.645, .018)
                 tps = slots*width / (overhead + slots*width*events/(speed*1e6))
+                host = 0. if eng.paged else overhead * tps / (slots*width)
                 source = "W7 estimate"
             fixed = 0. if ready else E.Board.net_program_s
             if eng.paged and eng.program is None:
@@ -788,7 +801,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
             elif eng.paged and not ready:
                 fixed += .070  # Image switching always invalidates the staged payload.
             rates[name] = Rate(name, "board", tps, fixed,
-                               events, source, min_s=slots*width/tps, ddr_wave=slots if eng.paged else 0)
+                               events, source, min_s=slots*width/tps, ddr_wave=slots if eng.paged else 0,
+                               wave=0 if eng.paged else slots*width, host=host)
             continue
         if lr and name == "board":
             # the board's per-call costs depend on the path (10G or JTAG) and on whether the image is loaded
@@ -878,7 +892,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
     for name, r in rates.items():
         if r.device == "board":
             busy_w, idle_w = board_power(elig[name])
-            rates[name] = replace(r, idle_w=idle_w, power_w=busy_w if r.power_w is None else r.power_w)
+            rates[name] = replace(r, idle_w=idle_w, power_w=busy_w if r.power_w is None else r.power_w,
+                                  host=DIRECT_HOST_S / chunk_s(r) if name == "board" else r.host)
     # kurtosis, for sizing n from a precision target
     if any(pilot_moms.values()):
         allm = Moments.merge_all([q for v in pilot_moms.values() for q in v])
@@ -972,13 +987,13 @@ def _schedule(rates: list[Rate], n: float) -> tuple[float, dict]:
     """Finish time T with sum_i r_i (T - f_i)+ = n, and each engine's share."""
     # A concurrent CPU can take the remainder. Evaluate the two whole-wave
     # allocations bracketing the continuous optimum, including startup costs.
-    board = next((r for r in rates if r.ddr_wave), None)
+    board = next((r for r in rates if r.round), None)
     cpu = next((r for r in rates if r.device == "cpu"), None)
     if board and len(rates) == 1:
-        rounded = math.ceil(n/board.ddr_wave)*board.ddr_wave
+        rounded = math.ceil(n/board.round)*board.round
         return board.fixed_s + max(_min_s(board), rounded/board.traj_per_s), {board.engine: 1.}
     if board and cpu and len(rates) == 2:
-        wave = board.ddr_wave
+        wave = board.round
         split = (n + cpu.traj_per_s*(cpu.fixed_s-board.fixed_s)) / (1+cpu.traj_per_s/board.traj_per_s)
         lo = max(0, math.floor(split/wave))
         choices = []
@@ -1016,7 +1031,12 @@ def _energy(rates: list[Rate], shares: dict, n: float, T: float, prefs: Preferen
             idle_w = r.idle_w
         s = shares.get(r.engine, 0.0)
         busy = max(s * n / r.traj_per_s, _min_s(r)) if s > 0 else 0.0
-        J += busy_w * (busy + (r.fixed_s if s > 0 else 0))
+        start_w = busy_w
+        if r.device == "gpu" and r.power_w is None:
+            # measured 2026-12-24: 34 to 40 W above idle with 1,280 trajectories, 67 to 95 W with 16,384 or more
+            start_w = GPU_LOW_W
+            busy_w = GPU_LOW_W + (busy_w - GPU_LOW_W) * min(1.0, s * n / E.DmGpu.full_occupancy)
+        J += busy_w * busy + start_w * (r.fixed_s if s > 0 else 0)
         if prefs.energy_basis == "gross" and s > 0:
             J += idle_w * T
     return J
@@ -1029,9 +1049,10 @@ def chunk_s(r: Rate) -> float:
 
 def _shared(S: list[Rate], prefs: Preferences) -> list[Rate]:
     """The rates of a set of engines as they run together: a CPU engine leaves cores to the other
-    devices' host processes and one more to the PC itself (HOST_CORES); and with more than one
-    engine, every chunk pays the engine's per-call cost (the plan's schedule pays it once)."""
-    k = _others(S)
+    devices' host processes and one more to the PC itself (HOST_CORES), or more when that lets the board run
+    better (_others); the CPU's threads stretch the PC's share of a board job (_host_slowdown); and with more
+    than one engine, every chunk pays the engine's per-call cost (the plan's schedule pays it once)."""
+    k = _others(S, prefs)
     t = prefs.threads
     out = []
     for r in S:
@@ -1045,8 +1066,13 @@ def _shared(S: list[Rate], prefs: Preferences) -> list[Rate]:
             tps *= .65
             r = replace(r, min_s=max(r.min_s, r.ddr_wave/tps),
                         fixed_s=r.fixed_s + r.ddr_wave/tps)
-        pw = r.power_w if r.power_w is not None else POWER[r.device][0]
-        out.append(replace(r, traj_per_s=tps, power_w=pw * f))
+        if r.host and any(peer.device == "cpu" for peer in S) and "host_cores" not in ABLATE:
+            slow = 1.0 + (_host_slowdown(k, prefs.threads) - 1.0) * r.host
+            tps /= slow
+            r = replace(r, min_s=r.min_s * slow)
+        if r.device == "cpu":
+            r = replace(r, power_w=(POWER["cpu"][0] if r.power_w is None else r.power_w) * f)
+        out.append(replace(r, traj_per_s=tps))
     return out
 
 
@@ -1055,17 +1081,39 @@ def _shared(S: list[Rate], prefs: Preferences) -> list[Rate]:
 # the board's calls alone; at 16-17 threads each of the board's ~110 UDP round trips per call waited
 # for a core, adding 0.1-0.4 s per call. The GPU's process keeps about 3 cores busy.
 HOST_CORES = {"gpu": 3, "board": 1}
+# Measured 2026-12-24 on the same PC, direct lanes and W7 array beside JumpProcesses and RSSA: free cores ->
+# how much longer the PC's part of a board job takes. The lanes' own time does not change. A reply that finds
+# every core busy waits up to 10 ms, and a job has hundreds; thread priority and busy waiting did not help.
+HOST_FREE, HOST_SLOWDOWN = (2, 4, 6), (6.0, 3.5, 2.0)
+DIRECT_HOST_S = 0.04          # the PC's part of one job on the direct lanes
 
 
-def _others(S: list[Rate]) -> int:
+def _host_slowdown(k: int, threads: int) -> float:
+    spare = max(0, (os.cpu_count() or threads) - threads)
+    return float(np.interp(k + spare, HOST_FREE, HOST_SLOWDOWN))
+
+
+def _others(S: list[Rate], prefs: Preferences) -> int:
+    """Cores a CPU engine leaves free: the least the other devices need, or HOST_FREE[-1] beside the board
+    when that makes the set faster (short board rounds with many transfers)."""
     if "host_cores" in ABLATE:
         return 0
     k = sum(HOST_CORES.get(r.device, 1) for r in S if r.device != "cpu")
-    return k + 1 if k else 0
+    if not k:
+        return 0
+    k, t = k + 1, prefs.threads
+    if not any(r.device == "cpu" for r in S) or not any(r.host for r in S):
+        return k
+
+    def total(free):
+        return sum(r.traj_per_s * max(1, t - free) / t if r.device == "cpu" else
+                   r.traj_per_s / (1.0 + (_host_slowdown(free, t) - 1.0) * r.host) for r in S)
+    return max((k, max(k, HOST_FREE[-1])), key=total)
 
 
 def cpu_threads(names: list[str], rates: dict, prefs: Preferences) -> int:
-    return max(1, prefs.threads - _others([rates[x] for x in names]))
+    """rates: of the engines alone, not adjusted by _shared."""
+    return max(1, prefs.threads - _others([rates[x] for x in names], prefs))
 
 
 def _exact_plans(jobs, prof, rates, prefs, n, check, promises=None):
@@ -1270,15 +1318,15 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
     state = dict(left=n, chunk_id=streams.get("chunk", 0), t0=streams.setdefault("t0", time.perf_counter()),
                  active=set(names), free_at={x: 0.0 for x in names})
     out, errors = [], []
+    thr = cpu_threads(names, rates, prefs)
     rates = {**rates, **{r.engine: r for r in _shared([rates[x] for x in names], prefs)}}
     # Reserve the planned integral split regardless of worker start order.
     # A failed worker's residual work is retried by the survivor below.
     sharing = [rates[x] for x in names]
     quota = None
-    if len(names) == 2 and any(r.ddr_wave for r in sharing) and any(r.device == "cpu" for r in sharing):
+    if len(names) == 2 and any(r.round for r in sharing) and any(r.device == "cpu" for r in sharing):
         _, split = _schedule(sharing, n)
         quota = {x: round(split.get(x, 0)*n) for x in names}
-    thr = cpu_threads(names, rates, prefs)
     pending = set(names)
     started = threading.Event()
 
@@ -1296,6 +1344,7 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                 if name == "dm_gpu":
                     want = max(want, E.DmGpu.full_occupancy)
                 unit = eng.streams(p) if name in ("board", "board_b", "board_vx") else 1   # the board: whole slot rounds, lanes
+                streams_unit, unit = unit, max(unit, r.wave)
                 want = max(want, unit)
                 now = time.perf_counter()
                 act, left = state["active"], state["left"]
@@ -1324,6 +1373,8 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                         act.discard(name)
                         return
                     want = max(share, min(unit, left))
+                if r.wave:
+                    want = math.ceil(want / unit) * unit          # a part of a round takes as long as a whole one
                 k = int(max(1, min(want, state["left"])))
                 if quota is not None:
                     k = min(quota[name], max(unit, int(r.traj_per_s*chunk_s(r))//unit*unit))
@@ -1336,7 +1387,7 @@ def _execute(p: E.Problem, pl: Plan, rates: dict, engines: dict, prefs: Preferen
                 if eng.uses_streams:
                     first = streams["next"]
                     if name == "board_b":
-                        streams["next"] += -(-k // unit) * unit
+                        streams["next"] += -(-k // streams_unit) * streams_unit
                     else:
                         streams["next"] += eng.streams(p) if name == "board" else k
                 cid = state["chunk_id"]
@@ -1890,6 +1941,12 @@ def _provenance(p: E.Problem, chunks: list, engines: dict) -> dict:
     return out
 
 
+def _host_share(cs) -> float:
+    """The PC's share of the time of W7 array chunks: everything but the lanes' own run."""
+    wall = sum(c.wall_s for c in cs)
+    return min(1.0, max(0.0, 1.0 - sum(c.info.get("run_s", 0.0) for c in cs) / wall)) if wall > 0 else 0.0
+
+
 def _log(prof, chunks, bc, best, wall, energy, n, prov=None, timing=None):
     devices = {c.name: c.device for c in E.ALL}
     for chunk in chunks:
@@ -1932,15 +1989,18 @@ def _log(prof, chunks, bc, best, wall, energy, n, prov=None, timing=None):
             extra["path"] = "10G" if ten else "jtag"
         elif name == "board_b":
             extra["image_id"] = cs[0].info["image_id"]
-            if cs[0].info.get("selector") == "DDR" and any(devices.get(c.engine) == "cpu" for c in chunks):
+            if any(devices.get(c.engine) == "cpu" for c in chunks):
                 extra["concurrent_cpu"] = True
             extra["width"] = max(max(c.info["active_lanes"]) for c in cs)
+            if cs[0].info.get("selector") != "DDR":
+                extra["host"] = _host_share(cs)
+                tot_n = sum(len(c.info["active_lanes"]) for c in cs) * 64 * extra["width"]     # whole rounds
             if "service_s" in cs[0].info:
                 extra["service_s"] = sum(c.info["service_s"] for c in cs)
         ev = sum(c.work for c in cs) / sum(c.n for c in cs) if name in ("lane_c", "rssa_cpu", "ode_cpu", "ode_gpu", "dm_gpu", "board", "board_b", "ir_ref") \
             else None
         tps = tot_n / busy
-        if name != "board" and len({c.n for c in cs}) > 1:
+        if name != "board" and "host" not in extra and len({c.n for c in cs}) > 1:
             # chunks of different sizes: fit wall = fixed + n / rate (kept only if both are sane)
             A = np.array([[1.0, c.n] for c in cs])
             (f, s), *_ = np.linalg.lstsq(A, np.array([c.wall_s for c in cs]), rcond=None)

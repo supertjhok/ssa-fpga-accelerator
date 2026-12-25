@@ -797,7 +797,7 @@ class DmGpu(Engine):
     draws, observables, an output grid): stage0/cuda/ssa_ir.cu on the model IR v2, the direct method with exact
     thinning for propensities that read t or a varying volume (double precision; W4)."""
     name, device, method, exact = "dm_gpu", "gpu", "direct method, CUDA (integer sums plain / float64 IR)", True
-    fixed_s = 0.6                  # process start + CUDA context
+    fixed_s = 0.25                 # process start + CUDA context: 0.23 s measured 2026-12-24 (0.41 s on EGFR)
     full_occupancy = 16384         # trajectories for the full rate (small models)
     supports = HYBRID_SUPPORTS
     grid = True

@@ -152,10 +152,13 @@ def test_learned_rate_depends_on_image(tmp_path, monkeypatch):
     monkeypatch.setattr(supervise, "LOG", log)
     records = [dict(traj_per_s=90, wall_s=10),
                dict(traj_per_s=100, wall_s=10, image_id=images.RELEASES[images.W7_SCAN]),
-               dict(traj_per_s=120, wall_s=.5, image_id=w7.IMAGE_ID)]
+               dict(traj_per_s=120, wall_s=.5, image_id=w7.IMAGE_ID, host=.1),
+               # may be measured beside a busy CPU: known, or from before the PC's share was logged
+               dict(traj_per_s=60, wall_s=10, image_id=w7.IMAGE_ID, host=.4, concurrent_cpu=True),
+               dict(traj_per_s=70, wall_s=10, image_id=w7.IMAGE_ID)]
     log.write_text("".join(json.dumps(dict(key="test", rates=dict(board_b=r))) + "\n"
                            for r in records))
-    assert supervise._learned("test")["board_b"]["rate"] == records[-1]
+    assert supervise._learned("test")["board_b"]["rate"] == records[2]
 
 
 class ArrayLink(Link):

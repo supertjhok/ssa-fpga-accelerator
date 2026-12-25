@@ -70,6 +70,9 @@ had drifted, so there is no comparison.
 
 ## What the supervisor picks with an empty log
 
+This table and the notes under it describe the supervisor as it was during the measurements. The corrections are
+below.
+
 | Request | Speed only | Balanced | Energy only |
 |---|---|---|---|
 | Dividing cell, 100,000 trajectories | CPU | CPU | CPU |
@@ -83,3 +86,29 @@ had drifted, so there is no comparison.
   against 0.250 s); on EGFR it was 9 % faster.
 - **CPU energy** was 2 to 3 times the prediction and GPU energy 0.3 to 0.5 times. For the dividing cell this led to a
   wrong choice: with energy only, the CPU was picked (32 J) although the GPU used 13 J.
+
+**Corrected the same day.** Three causes, and what changed:
+
+- **A busy CPU starves the board.** The lanes' own time does not change, but the PC's part of a job (hundreds of
+  network round trips) took 2 to 19 times longer beside 18 CPU threads, and 1.3 to 2.7 times beside 14. The
+  supervisor now includes this in the prediction and leaves six cores free when that makes the pair faster.
+- **The array works in rounds of 320 trajectories**, but got chunks of 512. It now gets whole rounds: EGFR at T = 10
+  takes 5.7 s instead of 7.0 s on the board alone.
+- **Default powers** were 60 W for the CPU and 75 W for the GPU. They are now 125 W, and 35 to 85 W by the GPU's load.
+  The GPU's start-up is 0.25 s, not 0.6 s. A metered run still replaces the defaults for its model.
+
+| Request | Plan | Predicted before | Predicted now | Measured now |
+|---|---|---:|---:|---:|
+| Multisite, 1,280 | CPU + board | 0.149 s | 0.238 s | 0.20 to 0.24 s |
+| EGFR, T = 1, 2,560 | CPU + board | | 1.35 s | 1.20 s |
+| Oscillator, T = 50, 20,000 | CPU + board | | 1.54 s | 1.46 s |
+| Oscillator, T = 5, 20,000 | CPU + board | | 0.38 s | 0.43 s |
+| BCR, 1,024 | CPU + board | | 1.00 s | 0.98 s |
+| EGFR, T = 10, 1,280 | board | 5.7 s | 5.7 s | 5.7 s |
+| Dividing cell | CPU | 14 J | 26 J | 34 J |
+| Dividing cell | GPU | 45 J | 8.9 J | 13 J |
+
+The dividing cell now goes to the GPU for "balanced" and "energy only". On EGFR at T = 10 the board alone is now the
+choice for speed too. Single-engine CPU energies are predicted within 35 %. Still too short: plans that add the GPU for
+fewer than about 16,384 trajectories (0.97 s predicted, 1.34 s measured on the oscillator), because a partly filled
+GPU is slower than the model assumes, and the GPU's time on the dividing cell (0.25 against 0.39 s).

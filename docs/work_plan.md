@@ -141,8 +141,9 @@ through the supervisor).
 - 2026-12-24. **The GPU direct method was wrong on large plain networks** (float32 sums lost small propensities;
   EGFR at T = 10: one mean 0.11 instead of 0.84). Now exact 64-bit integer sums (602ba0f). Earlier dm_gpu results on
   EGFR are invalid. All engines measured again on six networks: [device_comparison.md](device_comparison.md).
-  Open: default CPU and GPU powers in the supervisor (CPU 2 to 3 times too low), the predicted time of CPU + board
-  plans (1.5 to 1.8 times too short), one unexplained crash of the Julia server while it prepared FceRI.
+  The supervisor's default powers and the predicted time of CPU + board plans were wrong by up to 3 and 1.8 times and
+  are corrected. Open: the time of a partly filled GPU, one unexplained crash of the Julia server while it prepared
+  FceRI.
 - 2026-12-24. [Energy at the board's 12 V input](board_energy.md) for the direct lanes, the five-lane array
   and the voxel lanes, next to CPU and GPU on the same jobs. The board used 3 to 31× less energy than the
   best CPU engine, and 1.1 to 26× less than the GPU.

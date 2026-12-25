@@ -300,3 +300,49 @@ def test_ddr_whole_wave_split_and_contention():
             chunks = S._execute(None, None, rates, engines, prefs, 1, {"next": 0}, n, order)
             assert sum(c.n for c in chunks) == n
             assert sum(c.n for c in chunks if c.engine == "board_b") == round(split["board_b"]*n)
+
+
+def test_array_gets_whole_rounds():
+    """A part of a W7 round takes as long as a whole one: EGFR took 7.0 s in chunks of 512, 5.7 s in 640."""
+    from ssafpga import engines as E
+
+    board = S.Rate("board_b", "board", 224.7, 0, None, "test", min_s=320 / 224.7, wave=320, host=.06)
+    assert S._schedule([board], 1000)[0] == pytest.approx(1280 / 224.7)
+    sizes, firsts = [], []
+
+    class Fake(E.Engine):
+        name, device, uses_streams = "board_b", "board", True
+
+        def streams(self, p):
+            return 64
+
+        def run(self, p, n, seed, first=None, threads=20, timeout=None):
+            sizes.append(n), firsts.append(first)
+            return E.Chunk(self.name, -(-n // 64) * 64, seed, first, [], float(n), .01, {})
+
+    S._execute(None, None, {"board_b": board}, {"board_b": Fake()}, S.Preferences(), 1, {"next": 0}, 1500, ["board_b"])
+    assert sizes == [640, 640, 220] and firsts == [0, 640, 1280]
+
+
+def test_cpu_leaves_more_cores_when_the_board_needs_the_pc(monkeypatch):
+    monkeypatch.setattr(S.os, "cpu_count", lambda: 20)
+    prefs = S.Preferences(threads=20)
+    cpu = S.Rate("jump_cpu", "cpu", 4470, .02, None, "test")
+
+    def board(host):
+        return S.Rate("board_b", "board", 5120, 0, None, "test", min_s=.0625, wave=320, host=host)
+    names = ["jump_cpu", "board_b"]
+    for host, threads in ((.38, 14), (0., 18)):              # many transfers per round; none
+        assert S.cpu_threads(names, {"jump_cpu": cpu, "board_b": board(host)}, prefs) == threads
+    slow = S._shared([cpu, board(.38)], prefs)
+    assert slow[0].traj_per_s == pytest.approx(4470 * .7, rel=.02)
+    assert slow[1].traj_per_s == pytest.approx(5120 / 1.38) and slow[1].min_s == pytest.approx(.0625 * 1.38)
+    assert S._shared([board(.38)], prefs)[0].traj_per_s == 5120                    # alone: as measured
+
+
+def test_default_gpu_power_follows_its_load():
+    gpu = S.Rate("dm_gpu", "gpu", 1000., 0., None, "table")
+
+    def watts(n):
+        return S._energy([gpu], {"dm_gpu": 1.}, n, n / 1000, S.Preferences()) / (n / 1000)
+    assert watts(1280) < 45 and watts(100_000) == pytest.approx(S.POWER["gpu"][0])

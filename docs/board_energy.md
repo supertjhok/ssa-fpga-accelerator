@@ -64,8 +64,8 @@ Trajectories per second:
 
 Idle power is 65 to 86 % of the total, so a faster run is nearly always the more economical one. The
 supervisor plans with these figures per image: 12.3 W idle and 6.0 W more when running for the direct lanes, 10.9 and
-2.5 W for the array, 12.4 and 3.9 W for the voxel lanes, 14.2 and 1.0 W for the DRAM-backed image (from its
-[v26 measurements](../study/results/w7_guard_26_energy.json)). Before, it assumed 17 and 9 W for every image.
+2.5 W for the array, 12.4 and 3.9 W for the voxel lanes, 14.5 and 0.5 W for the DRAM-backed image (from the
+[device comparison](device_comparison.md)). Before, it assumed 17 and 9 W for every image.
 
 ## How far to trust it
 
