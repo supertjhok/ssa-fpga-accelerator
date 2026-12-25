@@ -173,3 +173,26 @@ def test_jump_cpu_on_the_ir():
     mom, _, _ = W.run_engine(e, mdl, times, 8000, 11)
     z, y = W.score(mom, mu, var)
     assert z < 4.5 and y < 5.5, (z, y)
+
+
+def test_julia_worker_is_restarted_once(monkeypatch, capsys):
+    J, calls = E.JumpCpu, []
+
+    def died(alive, times):
+        def prepare(self, p, threads):
+            calls.append(1)
+            J._proc = alive
+            if len(calls) <= times:
+                raise RuntimeError("jump_server.jl exited (code 1)")
+        return prepare
+    monkeypatch.setattr(J, "_proc", None)
+    monkeypatch.setattr(J, "restarts", 0)
+    monkeypatch.setattr(J, "_prepare", died(None, 1))
+    J().prepare(None)
+    assert len(calls) == 2 and J.restarts == 1 and "starting it again" in capsys.readouterr().err
+    for alive, times, n in ((None, 9, 2), (object(), 9, 1)):      # dies again; the model's own error
+        calls.clear()
+        monkeypatch.setattr(J, "_prepare", died(alive, times))
+        with pytest.raises(RuntimeError):
+            J().prepare(None)
+        assert len(calls) == n

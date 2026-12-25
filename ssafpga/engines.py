@@ -628,7 +628,21 @@ class JumpCpu(Engine):
         cls._proc.stdin.flush()
         return cls._reply(timeout)
 
+    restarts = 0                   # of the worker after it died while compiling a model
+
     def prepare(self, p, threads: int = 20):
+        """Compile the model in the worker. Julia's compiler crashed there twice in a day (access violation,
+        2026-12-24 and 25), on models it compiled before and after. Nothing has run yet, so try once more."""
+        try:
+            self._prepare(p, threads)
+        except RuntimeError:
+            if JumpCpu._proc is not None:          # alive: it reported an error of the model
+                raise
+            JumpCpu.restarts += 1
+            print("jump_server.jl died while compiling a model; starting it again", file=sys.stderr)
+            self._prepare(p, threads)
+
+    def _prepare(self, p, threads: int):
         self._start(threads)
         if self._use_ir(p):
             key = (self._ir_file(p), "ir", p.T)
