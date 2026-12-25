@@ -16,8 +16,9 @@ and returns merge-ready moments (ssafpga/moments.py).
 | board_vx    | board  | operator-split RDME, voxel-slot lanes    | no    |
 | ir_ref      | cpu    | direct method + exact thinning, model IR | yes   |
 
-* float32 propensity sums: the algorithm is exact, the rounding (about 1e-7 relative in the
-  selection) is far below any accuracy limit the supervisor accepts.
+* propensities rounded once, to 64-bit integers (the smallest rate constant within 2^-13, usually 2^-21 or
+  better), and summed exactly. Float sums, used before 2026-12-24, lost small propensities in large networks:
+  on EGFR (3,749 reactions, T = 10) some means were wrong by up to 10 times.
 
 Capabilities (work_plan.md W2): every engine declares the model features it runs (`supports`,
 the names of compiler/ir.py ModelIR.features) and whether it records an output grid (`grid`).
@@ -53,7 +54,8 @@ STAGE0 = config.ROOT / "stage0"
 if str(STAGE0) not in sys.path:
     sys.path.insert(0, str(STAGE0))
 
-GPU_EXE = config.ROOT / "stage0" / "cuda" / "ssa_dm_f32.exe"
+GPU_EXE = config.ROOT / "stage0" / "cuda" / "ssa_dm_fx.exe"      # plain networks: exact integer sums
+GPU_DOUBLE_EXE = config.ROOT / "stage0" / "cuda" / "ssa_dm.exe"  # rates too far apart for 64-bit integers
 GPU_IR_EXE = config.ROOT / "stage0" / "cuda" / "ssa_ir.exe"      # the model IR v2 (W4)
 GPU_ODE_EXE = config.ROOT / "stage0" / "cuda" / "ssa_ode.exe"
 BOARD_IMAGES = {(16, 16): 9, (24, 16): 7, (32, 16): 5}         # lane size -> lanes in the image (W5: 16 x 16 went 10 -> 9)
@@ -791,10 +793,10 @@ class SplitCpu(_SplitSchedule, _StudyEngine):
 
 class DmGpu(Engine):
     """CUDA ensemble SSA, one thread per trajectory. Plain mass-action models at one time: stage0/cuda/ssa_dm.cu
-    (float32 sums; unchanged, so earlier results reproduce). Everything else (growth, division, rate laws, events,
+    with -DFIXED (exact 64-bit integer sums; double sums when the rates span too wide a range). Everything else (growth, division, rate laws, events,
     draws, observables, an output grid): stage0/cuda/ssa_ir.cu on the model IR v2, the direct method with exact
     thinning for propensities that read t or a varying volume (double precision; W4)."""
-    name, device, method, exact = "dm_gpu", "gpu", "direct method, CUDA (float32 plain / float64 IR)", True
+    name, device, method, exact = "dm_gpu", "gpu", "direct method, CUDA (integer sums plain / float64 IR)", True
     fixed_s = 0.6                  # process start + CUDA context
     full_occupancy = 16384         # trajectories for the full rate (small models)
     supports = HYBRID_SUPPORTS
@@ -834,15 +836,19 @@ class DmGpu(Engine):
         path = _tmp(p.network.to_flat())
         t0 = time.perf_counter()
         try:
-            r = subprocess.run([str(GPU_EXE), path, f"{p.T:g}", str(n), str(seed)], capture_output=True, text=True,
-                               env=_env(), timeout=timeout)
+            for exe in (GPU_EXE, GPU_DOUBLE_EXE):
+                left = None if timeout is None else max(0.01, timeout - (time.perf_counter() - t0))
+                r = subprocess.run([str(exe), path, repr(float(p.T)), str(n), str(seed)], capture_output=True, text=True,
+                                   env=_env(), timeout=left)
+                if r.returncode != 3:          # 3: the rates span too wide a range for 64-bit sums
+                    break
         finally:
             Path(path).unlink()
         if r.returncode != 0:
-            raise RuntimeError(f"ssa_dm_f32 failed ({r.returncode}): {(r.stdout + r.stderr)[-2000:]}")
+            raise RuntimeError(f"{exe.stem} failed ({r.returncode}): {(r.stdout + r.stderr)[-2000:]}")
         d = _last_json(r.stdout)
-        return Chunk(self.name, n, seed, None, _parts(d), float(d["events"]),
-                     time.perf_counter() - t0, dict(launches=d.get("launches"), sim_wall_s=d.get("sim_wall_s")))
+        return Chunk(self.name, n, seed, None, _parts(d), float(d["events"]), time.perf_counter() - t0,
+                     dict(launches=d.get("launches"), sim_wall_s=d.get("sim_wall_s"), sums=d.get("acc")))
 
     def _mode_env(self, p) -> dict:
         return {}

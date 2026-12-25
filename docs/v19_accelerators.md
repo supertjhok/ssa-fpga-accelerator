@@ -75,7 +75,7 @@ loop, including the launches and reductions for all three looks.
   required group moments and uses Philox by trajectory. Use a distinct
   seed per look or a persistent worker with a validated global stream
   offset. Use the same double IR path for terminal-only validation.
-  The ordinary single-time dispatch can select a separate float32 kernel.
+  The ordinary single-time dispatch selects a separate kernel with integer sums.
   Process and context startup dominate small batches. Keep CPU routing
   for cheap looks. A persistent CUDA process, resident model and device
   reduction are the first latency improvements to test.

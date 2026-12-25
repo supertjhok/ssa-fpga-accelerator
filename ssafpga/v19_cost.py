@@ -64,7 +64,7 @@ def _history(name, entry, p, board_image_id, threads):
     if name == "board" and r.get("path") != "10G":
         return None
     if name == "dm_gpu" and len(p.times) == 1 and not r.get("exact_ir"):
-        # Legacy final-only GPU rates can come from the float32 kernel.
+        # Legacy final-only GPU rates can come from the plain-network kernel.
         return None
     if name in ("rssa_cpu", "ir_ref") and (r.get("scaled_threads") or r.get("threads", 20) != threads):
         return None

@@ -69,8 +69,8 @@ def board_power(eng) -> tuple[float, float]:
     return BOARD_POWER["direct"]
 
 
-# GPU direct method, float32, full occupancy: reactions -> events/s (stage 0, RTX 4060 Ti)
-GPU_RATE = [(16, 2.14e9), (18, 1.81e9), (288, 2.13e8), (3749, 4.59e6)]
+# GPU direct method, integer sums, full occupancy: reactions -> events/s (RTX 4060 Ti, 2026-12-24)
+GPU_RATE = [(16, 1.96e9), (18, 2.30e9), (288, 1.72e8), (3749, 5.74e6)]
 # Board, Design A: lane size -> events/s with every lane busy (stage 3); records drain at 2.8e6/s
 BOARD_RATE = {size: lanes * 200e6 for size, lanes in E.BOARD_IMAGES.items()}
 BOARD_DRAIN = 2.8e6

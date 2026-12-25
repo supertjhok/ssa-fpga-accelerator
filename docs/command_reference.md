@@ -346,7 +346,7 @@ for build, load, archive and measurement options.
 | `python stage0/run_baselines.py [--only S] [--dry-run] [--skip-done]` | The whole baseline protocol through `energy.py` |
 | `python stage0/summarize.py [--out F]` | Tables of events/s and nJ/event from the energy records |
 | `julia --project=stage0/julia -t N stage0/julia/run_ssa.jl MODEL.net METHOD T_END N_TRAJ count\|time [SEED]` | JumpProcesses ensembles over N threads (methods: Direct, SortingDirect, RSSA, RSSACR, NRM, DirectCR) |
-| `stage0/cuda/build.bat`; `ssa_dm.exe MODEL.flat T_END N_TRAJ [SEED] [EVENTS_PER_LAUNCH]` | The CUDA ensemble direct method (`ssa_dm_f32.exe`: float accumulators); `MODEL.flat` from `bngnet.py --flat` |
+| `stage0/cuda/build.bat`; `ssa_dm.exe MODEL.flat T_END N_TRAJ [SEED] [EVENTS_PER_LAUNCH]` | The CUDA ensemble direct method (`ssa_dm_fx.exe`: exact 64-bit integer sums, the build the supervisor uses; `ssa_dm_f32.exe`: float sums, wrong on large networks, kept to reproduce old results); `MODEL.flat` from `bngnet.py --flat` |
 
 ## 3. Build flows
 
