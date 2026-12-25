@@ -161,7 +161,23 @@ that no correction used, fixed before any of them ran; their networks were part 
   3 to 16 times the predicted time**.
 - **Why FceRI fails:** the planner prices every DRAM-backed network at the speed measured on BCR, 50.7 million events/s.
   FceRI runs at 0.6 to 0.8 million there. The speed measurements above already show it (60 trajectories/s). A logged run
-  replaces the estimate for its model. Not corrected yet.
+  replaces the estimate for its model. Corrected afterwards, see below.
 - **Energy:** measured over predicted 0.70 to 1.43 for CPU and board plans except FceRI, 0.41 to 1.01 on the GPU alone.
 - The oscillator to T = 20 was run twice. During the first run another program raised the CPU's idle power to 16 to
   40 W (about 8 W otherwise). The table has the second run (`plans_corrected_repeat.jsonl`); the choices are the same.
+
+### The price of DRAM-backed networks, corrected afterwards (2026-12-25)
+
+The planner now counts the network's own work ([ssafpga/ddr_cost.py](../ssafpga/ddr_cost.py)). The C reference runs one
+launch of 16 trajectories, 0.2 to 1 s on these requests, and counts proposals, proposals from non-resident blocks,
+propensity updates and barriers. Each has a cost fitted to [earlier board runs](w7_holdout.md). The board is not used, so
+the price is the same whichever image it holds. FceRI gamma 2, the network of the two requests above, is not in the fit.
+
+- **Fit:** with each network left out in turn, 0.82 to 1.24 of the measured board time. Four longer runs that were not
+  used: 0.89 to 1.32.
+- **The five DRAM-backed requests planned again** (planning only, compared with the times measured above): all 15
+  choices are the best measured plan. The board alone, measured over predicted: 1.00 to 1.01 on BCR, 0.74 and 0.76 on
+  FceRI (was 16 and 5). CPU + board on FceRI to T = 5 is still predicted 1.7 times too short.
+- This is a check on known requests, not a new test: the table above stands as measured, and the two FceRI requests can
+  no longer count as requests that no correction used.
+- **Cost:** planning takes 0.2 to 1 s longer here, up to about 6 s when one launch takes the C reference more than 3 s.

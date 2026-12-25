@@ -812,9 +812,21 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
                         speed, overhead = 22.077, .030 if ready and eng.program is not None else .075
                     else:
                         speed, overhead = (21.225, .0457) if eng.variant == images.W7_DDR_PL else (.645, .018)
-                tps = slots*width / (overhead + slots*width*events/(speed*1e6))
+                counted = None
+                if eng.paged:
+                    from . import ddr_cost
+                    if "ddr_launch" not in cache or cache["ddr_launch"][0] != eng.variant:
+                        cache["ddr_launch"] = eng.variant, ddr_cost.launch(eng.lane, eng.program, eng.variant,
+                                                                           budget=prefs.pilot_s)
+                    counted = cache["ddr_launch"][1]
+                if counted:
+                    # this network's own work, counted by the C reference; the board is not used
+                    launch_s, events = counted
+                    tps, source = slots / launch_s, "counted work"
+                else:
+                    tps = slots*width / (overhead + slots*width*events/(speed*1e6))
+                    source = "W7 estimate"
                 host = 0. if eng.paged else overhead * tps / (slots*width)
-                source = "W7 estimate"
             fixed = 0. if ready else E.Board.net_program_s
             if eng.paged and eng.program is None:
                 fixed += 2.99 if eng.variant in (images.W7_DDR_PL, *images.AUTO_DDR_IMAGES) else 2.60  # BCR planning and upload

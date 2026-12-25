@@ -143,8 +143,9 @@ through the supervisor).
   EGFR are invalid. All engines measured again on six networks: [device_comparison.md](device_comparison.md).
   The supervisor's default powers and the predicted time of CPU + board plans were wrong by up to 3 and 1.8 times and
   are corrected, and since 2026-12-25 the time of a partly filled GPU. The corrected planner picked the best measured
-  plan in 36 of 39 cases, 22 of 24 on requests that no correction used. Open: the board's time on FceRI (3 to 16 times
-  too short, priced at BCR's speed), and why Julia's compiler crashed twice while the server compiled a model (it is
+  plan in 36 of 39 cases, 22 of 24 on requests that no correction used. The board's time on FceRI was 3 to 16 times
+  too short, priced at BCR's speed; DRAM-backed networks are now priced from their own counted work
+  (ssafpga/ddr_cost.py). Open: CPU + board on FceRI is still predicted 1.7 times too short, and why Julia's compiler crashed twice while the server compiled a model (it is
   restarted once now).
 - 2026-12-24. [Energy at the board's 12 V input](board_energy.md) for the direct lanes, the five-lane array
   and the voxel lanes, next to CPU and GPU on the same jobs. The board used 3 to 31× less energy than the
