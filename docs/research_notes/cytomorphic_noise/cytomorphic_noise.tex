@@ -8,73 +8,80 @@
 \newcommand{\diag}{\operatorname{diag}}
 \setlength{\parskip}{3pt plus 1pt}
 \title{What level of stochastic approximation do\\cytomorphic chips emulate?}
-\author{Research note, SSA FPGA accelerator project}
+\author{Research note, stochastic simulation accelerator project}
 \date{26 December 2026}
 \begin{document}
 \maketitle
 
 \begin{abstract}\noindent
-Cytomorphic chips simulate chemical reaction networks with analog currents and add noise from on-chip random generators. Their papers compare the result with Gillespie's exact algorithm. This note asks which approximation the circuits really implement, using the published circuit descriptions, exact calculations, and waveforms recovered from the vector graphics of a published thesis. The circuits behave like a chemical Langevin equation in which one noise source per block replaces one source per reaction. The random switching does not represent single reactions: with the usual calibration each ``on'' period delivers four molecules on average. The method gives the correct variances and correlations when each noisy reaction is balanced by its own reverse, and the main published test network has this property for every choice of rate constants. When there is a net flow through the network the noise is wrong. On a published example of this kind, the chip's own waveforms have variance-to-mean ratios of $1.26$, $0.99$ and $0.54$, where the exact values are $1.06$, $1.14$ and $0.96$. The one-block-one-source model with a single fitted noise strength gives $1.23$, $0.96$ and $0.53$. The chips are therefore not equivalent to mass fluctuation kinetics (MFK). They produce sample paths, which MFK does not, but in networks with net flow their variances can be much worse than those of MFK.
+Cytomorphic chips simulate chemical reaction networks with analog currents and add noise from on-chip random generators. Their papers compare the result with Gillespie's exact algorithm. This note asks which approximation the circuits really implement. It uses the published circuit descriptions, exact calculations, and waveforms recovered from the vector graphics of a published thesis. The circuits behave like a chemical Langevin equation in which one noise source per circuit block replaces one source per reaction. The random switching does not represent single reactions: with the usual calibration each ``on'' period delivers four molecules on average. The method gives the correct variances and correlations when each noisy reaction is balanced by its own reverse, and the main published test network has this property for every choice of rate constants. When there is a net flow through the network the noise is wrong. On a published example of this kind, the chip's own waveforms have variance-to-mean ratios of $1.26$, $0.99$ and $0.54$, where the exact values are $1.06$, $1.14$ and $0.96$. The one-source model with a single fitted noise strength gives $1.23$, $0.96$ and $0.53$. The chips are therefore not equivalent to mass fluctuation kinetics (MFK), which predicts means and covariances only. They produce sample paths, which MFK does not, but in networks with net flow their variances can be much worse. The transistors' own noise cannot replace the artificial noise, because it is far too small and lacks the correlations that reactions create between species.
 \end{abstract}
 
-\section{Short answer}\label{sec:short}
+\section{The question and the short answer}\label{sec:short}
 
-There are three common levels of description for a well-mixed reaction network.
+In a cell, some molecules are present in such small numbers that chance matters. The standard way to simulate this is Gillespie's algorithm~\cite{gillespie77}, which draws every reaction at random, one at a time, and is slow for large networks. Cytomorphic chips take another route. A current stands for the number of molecules of each species, transistor circuits make these currents follow the reaction equations, and random generators on the chip add noise. The reported speedups over a fast software simulator are in the hundreds~\cite{kim18,woothesis}. The papers show that the results resemble those of Gillespie's algorithm, but they leave open which mathematical approximation the complete circuit corresponds to. This note asks: \emph{which level of stochastic approximation do the chips implement, and when is it good enough?}
+
+\paragraph{Levels of approximation.} There are three common ways to describe a well-mixed reaction network.
 \begin{enumerate}\setlength\itemsep{1pt}
-\item \textbf{Exact.} Every reaction fires at random at its own rate and changes the counts by whole molecules. Gillespie's algorithm~\cite{gillespie77} samples this process.
+\item \textbf{Exact.} Every reaction fires at random at its own rate and changes the counts by whole molecules. Gillespie's algorithm samples this process.
 \item \textbf{Chemical Langevin equation (CLE).} Many firings are lumped together. Each reaction becomes a smooth flow plus its own independent Gaussian noise, whose strength equals the flow~\cite{gillespie00}.
-\item \textbf{Moment equations.} No paths, only means and covariances. MFK keeps the coupling between the two and drops third and higher central moments~\cite{mfk07,mfk08}. For reactions up to second order this is the same as the second-order normal moment closure~\cite{schnoerr15}. The linear noise approximation (LNA) is simpler still: the covariance is computed around the deterministic mean~\cite{elf03}.
+\item \textbf{Moment equations.} There are no paths, only means and covariances. Mass fluctuation kinetics (MFK) lets the covariances affect the means, and drops third and higher central moments~\cite{mfk07,mfk08}. For reactions up to second order this is the same as the second-order normal moment closure~\cite{schnoerr15}. The linear noise approximation (LNA) is simpler still: the covariance is computed around the deterministic mean~\cite{elf03}.
 \end{enumerate}
 
-The chips belong next to level~2, with two changes. First, \emph{noise sources are merged}. A block that computes ``forward minus reverse minus degradation'' receives a single random signal, on the forward current, and that signal has to stand for all three reactions. Second, \emph{the noise is a two-level switching signal} and not Gaussian. The second change matters below roughly ten molecules. The first matters at any count, and does not fade as counts grow.
+\paragraph{Short answer.} The chips belong next to level~2, with two changes.
+\begin{itemize}\setlength\itemsep{1pt}
+\item \emph{Noise sources are merged.} A circuit block computes the net rate of a reaction: forward minus reverse minus removal of the product. The CLE would give each of these three flows its own noise. The block receives a single random signal, on the forward flow, which has to stand for all three. We call this the \emph{one-source model}.
+\item \emph{The noise is a two-level switching signal} and not Gaussian.
+\end{itemize}
+The second change matters only below roughly ten molecules. The first can matter at any count. It is harmless if the forward flow is \emph{balanced}, meaning that on average the reverse reaction undoes it. It is not harmless if there is a \emph{net flow}, meaning that material passes through the reaction and does not come back.
 
 A useful picture is a tap that is either fully open (twice the mean flow) or shut. The time it stays open is random, and the average open period lets through a few molecules' worth of charge. Seen over many open periods, the fluctuations have the right size. Seen over one, nothing corresponds to a reaction event (Figure~\ref{fig:paths}).
 
-\begin{figure}[t]\centering
-\includegraphics[width=.86\linewidth]{figures/paths.pdf}
-\caption{Example paths for production and removal of one species with a mean of 10 molecules. These are simulated. The grey bars show when the switched production current is on. The three processes have nearly the same variance and correlation time, but they are different processes.}\label{fig:paths}
+\begin{figure}[!hb]\centering
+\includegraphics[width=.8\linewidth]{figures/paths.pdf}
+\caption{Example paths for production and removal of one species with a mean of 10 molecules. From top to bottom: the exact process, the CLE, and the chip model (all simulated). The grey bars show when the switched production current is on. The three have nearly the same variance and correlation time, but they are different processes.}\label{fig:paths}
 \end{figure}
 
-The circuit's own noise is a separate matter. It has the wrong correlations between species and, near saturation, the wrong dependence on count, so the artificial noise must be much larger for the method to make sense (Section~\ref{sec:device}). Meeting that condition removes the circuit-noise problem but not the merged-source problem.
+\paragraph{Plan of the note.} Section~\ref{sec:how} describes the circuits and defines the strength of the noise. Section~\ref{sec:one} tests the switching on a single species, where it works well. Section~\ref{sec:net} turns to networks, derives the condition for the one-source model to be right, and checks it against published waveforms. Section~\ref{sec:mfk} uses these results to compare the chips with MFK. All of this assumes that the artificial noise dominates; Section~\ref{sec:device} asks when it does, and why the transistors' own noise cannot do the job. Section~\ref{sec:gen} looks at a newer noise generator, Section~\ref{sec:other} lists smaller points in the published record, and Section~\ref{sec:tests} draws the conclusions and proposes tests.
 
 \section{How the noise is made}\label{sec:how}
 
-\paragraph{Circuits.} Table~\ref{tab:chips} lists the designs. All but the first and last switch a current on and off with a 50\,\% duty cycle, using a clock whose rate follows the signal that the noise should track. The clock is pseudo-random in the 2009 chip~\cite{mandalthesis} and comes from amplified thermal noise in the later ones~\cite{woothesis,kim18}.
+\paragraph{Circuits.} Table~\ref{tab:chips} lists the designs. The gene chips simulate how a gene is copied into messenger RNA (mRNA) and translated into protein. The protein chip simulates binding reactions such as $A+B\rightleftharpoons C$, one per block. All designs but the first and last make noise by switching a current on and off, so that it is on half of the time. The switching is driven by a random clock whose rate follows the signal that the noise should track. The clock is pseudo-random in the 2009 chip~\cite{mandalthesis} and comes from amplified thermal noise in the later ones~\cite{woothesis,kim18}.
 
 \begin{table}[ht]\centering\small
 \caption{Noise sources in the chips. ``Thesis'' means that the circuit was read in the thesis; the 2009 conference papers and the 2015 journal paper were not available.}\label{tab:chips}
 \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{41mm}>{\raggedright\arraybackslash}p{51mm}X@{}}\toprule
-Design & What fluctuates & Shared between species? \\\midrule
+Design & What fluctuates & Is one source shared between species? \\\midrule
 Chemical network chip, 2009~\cite{mandalthesis,mandal09a} (thesis) & Transistor noise only & No: separate integrators and transistors for each species \\
 Gene chip, 2009~\cite{mandalthesis,mandal09b} (thesis) & mRNA removal current, switched & One noisy species \\
 Gene chip, 2015~\cite{woo15,woothesis} (thesis) & Removal current, switched & One noisy species per generator \\
 Protein chip, 2016--18~\cite{woothesis,woo18,kim18} & Forward current of a block, switched & Yes: one integrator holds the product and the free reactants are found by subtraction \\
-Noise generator, 2023~\cite{zhao23} & Added Gaussian current & Not integrated in a network \\\bottomrule
+Noise generator, 2023~\cite{zhao23} & Added Gaussian current & Does not apply: tested on its own, for a single species \\\bottomrule
 \end{tabularx}
 \end{table}
 
-Two facts about the protein chip matter here. Each chip has four noise generators for twenty blocks~\cite[Table~3.4 and p.~144]{woothesis}, so noise is given to selected blocks and not to every reaction. And only the forward current is switched. Kim et~al.\ state this openly: exact emulation would also need switched noise on the negative terms, but one term was enough in their measurements except below 4\,dB signal-to-noise ratio~\cite[Sec.~II]{kim18}. The question is when that finding carries over to other networks.
+Two facts about the protein chip matter in what follows. Each chip has four noise generators for twenty blocks~\cite[Table~3.4 and p.~144]{woothesis}, so noise is given to selected blocks and not to every reaction. And only the forward current is switched. Kim et~al.\ state this openly: exact emulation would also need switched noise on the negative terms, but one term was enough in their measurements, except at a signal-to-noise ratio (SNR) below 4\,dB~\cite[Sec.~II]{kim18}. Here SNR is the mean squared divided by the variance, which for a Poisson variable equals the mean. The question for Section~\ref{sec:net} is when that finding carries over to other networks.
 
-\paragraph{Strength of switched noise.} Let a flux with mean $J$ be switched between $2J$ and $0$, changing state at rate $\lambda$. Its fluctuation $\pm J$ has autocorrelation $J^2e^{-2\lambda|t|}$, so over times much longer than $1/\lambda$ the variance of the accumulated amount grows at the rate
+\paragraph{Strength of switched noise.} Call the average number of reactions per unit time the flux. Let a flux with mean $J$ be switched between $2J$ and $0$, changing state at rate $\lambda$. Its fluctuation $\pm J$ has autocorrelation $J^2e^{-2\lambda|t|}$, so over times much longer than $1/\lambda$ the variance of the accumulated amount grows at the rate
 \begin{equation}
  \frac{J^2}{\lambda}\equiv fJ ,\qquad \lambda=\frac{J}{f}. \label{eq:f}
 \end{equation}
-Call $f$ the noise strength. A Poisson stream of single molecules has $f=1$. A production--removal pair at balance has two such streams, so if only production is switched it needs $f=2$. One ``on'' period lasts $f/J$ on average and carries $2J$, so it delivers
+We call $f$ the noise strength. A Poisson stream of single molecules has $f=1$. A balanced pair, such as production and removal of one species, has two such streams. If only production is switched it must supply the noise of both, which needs $f=2$. One ``on'' period lasts $f/J$ on average and carries $2J$, so it delivers
 \begin{equation}
  2f \text{ molecules: 4 for } f=2,\quad 2\text{ for }f=1 .
 \end{equation}
-In one molecular lifetime a species with mean $m$ sees $m/f$ changes of state. The switching looks like smooth noise only if this number is large.
+The unit of time below is the lifetime, the average time a molecule exists before it is removed. In one lifetime a species with mean $m$ sees $m/f$ changes of state. The switching looks like smooth noise only if this number is large, which is the subject of the next section.
 
 \section{One species: the approximation is good above about ten molecules}\label{sec:one}
 
-For $\nil\to X\to\nil$ with unit removal rate and mean $m$, the exact law is Poisson. If only production is switched ($f=2$), the stationary law is $2m$ times a symmetric Beta variable with both parameters equal to $m/2$. Its mean is right, its variance is
+We start with the simplest case, in which all fluxes balance and only the switching itself is tested. For production and removal of one species, $\nil\to X\to\nil$, with unit removal rate and mean $m$, the exact distribution of the count is Poisson. If only production is switched ($f=2$), the distribution is $2m$ times a symmetric Beta variable with both parameters equal to $m/2$. Its mean is right, its variance is
 \begin{equation}
- \sigma^2=\frac{m^2}{m+1},
+ \sigma^2=\frac{m^2}{m+1}\,;
 \end{equation}
-and it is symmetric and can never exceed $2m$. Table~\ref{tab:one} and Figure~\ref{fig:laws} compare the variants. The numbers come from solving the switching process on a fine grid, without random sampling.
+it is symmetric, and the count can never exceed $2m$. Table~\ref{tab:one} and Figure~\ref{fig:laws} compare the variants. The numbers come from solving the switching process on a fine grid, without random sampling.
 
 \begin{table}[ht]\centering\small
-\caption{Production and removal of one species. ``Distance'' is the total variation distance to the Poisson law after rounding to whole molecules: 0 means identical and 1 means no overlap.}\label{tab:one}
+\caption{Production and removal of one species. ``Var'' is the variance and ``skew'' the skewness. ``Dist.'' is the total variation distance to the Poisson distribution after rounding to whole molecules: 0 means identical and 1 means no overlap.}\label{tab:one}
 \begin{tabular}{@{}r c ccc ccc ccc@{}}\toprule
  & exact & \multicolumn{3}{c}{production switched} & \multicolumn{3}{c}{removal switched} & \multicolumn{3}{c}{both switched}\\
 \cmidrule(lr){2-2}\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(l){9-11}
@@ -89,80 +96,82 @@ $m$ & skew & var/$m$ & skew & dist. & var/$m$ & skew & dist. & var/$m$ & skew & 
 
 \begin{figure}[ht]\centering
 \includegraphics[width=.93\linewidth]{figures/laws.pdf}
-\caption{Stationary laws for one species with a mean of 5 and 20 molecules (calculated). With switched removal, the count cannot fall below half the mean.}\label{fig:laws}
+\caption{Distribution of the count for one species with a mean of 5 and 20 molecules (calculated). With switched removal, the count cannot fall below half the mean.}\label{fig:laws}
 \end{figure}
 
-Switching both fluxes reproduces even the skewness. Switching only production loses it. Both variants would pass a test based on mean and standard deviation at 20 molecules, and so would MFK and the LNA, which are exact for the first two moments of this network. To see the missing skewness at three standard errors one needs about $54\,m$ independent samples, i.e.\ about 1{,}100 lifetimes at $m=20$. The best published test of a distribution in this line of work is still the 2009 gene chip, whose measured histograms followed Poisson curves at signal-to-noise ratios of 11, 21 and 43~\cite[ch.~7]{mandalthesis}.
+Above about ten molecules every variant has nearly the right variance. The differences are in the shape. Switching both fluxes reproduces even the skewness. Switching only production loses it. Both variants would pass a test based on mean and standard deviation at 20 molecules, and so would MFK and the LNA, which are exact for the first two moments of this network. To see the missing skewness at three standard errors one needs about $54\,m$ independent samples, i.e.\ about 1{,}100 lifetimes at $m=20$. The best published test of a distribution in this line of work is still the 2009 gene chip, whose measured histograms followed Poisson curves at SNRs of 11, 21 and 43~\cite[ch.~7]{mandalthesis}.
 
-\paragraph{The published numbers.} Kim et~al.\ report means and standard deviations for ten mean levels from 2 to 2{,}000~\cite[Table~I]{kim18}. The ratio of variance to mean computed from their chip data lies between 0.82 and 1.17, and is 0.82 at $m=2$, where the ideal circuit gives 0.67 and the exact process 1. This confirms the calibration of the noise strength. It does not test anything beyond the second moment.
+\paragraph{Published numbers.} Kim et~al.\ report means and standard deviations for ten mean levels from 2 to 2{,}000~\cite[Table~I]{kim18}. The ratio of variance to mean computed from their chip data lies between 0.82 and 1.17, and is 0.82 at $m=2$, where the ideal circuit gives 0.67 and the exact process 1. This confirms the calibration of the noise strength. It does not test anything beyond the variance. For one species, then, the method does what its authors claim. The harder question is what happens when species are coupled.
 
-\section{Networks: the merged source is right only without net flow}\label{sec:net}
+\section{Networks: one source per block is right only without net flow}\label{sec:net}
 
 \subsection{The condition}
 
 Let reaction $j$ change the counts by the vector $s_j$ and have mean flux $J_j$. In the LNA the covariance $\Sigma$ solves
 \begin{equation}
- A\Sigma+\Sigma A^{\mathsf T}+D=0,\qquad D=\sum_j J_j\,s_js_j^{\mathsf T},
+ F\Sigma+\Sigma F^{\mathsf T}+D=0,\qquad D=\sum_j J_j\,s_js_j^{\mathsf T},
 \end{equation}
-where $A$ is the Jacobian matrix. Each reaction contributes to $D$. In the chip, forward reactions contribute $fJ_j$ and all others nothing. With $f=2$, the difference from the correct matrix is
+where $F$ is the Jacobian matrix of the mean rates and $D$ collects the noise. Each reaction adds its flux to $D$. In the one-source model, the forward reactions contribute $fJ_j$ and are called noisy; all others contribute nothing and are called silent. With $f=2$, the difference from the correct matrix is
 \begin{equation}
  D_{\text{chip}}-D=\sum_{\text{noisy}}J_j\,s_js_j^{\mathsf T}-\sum_{\text{silent}}J_r\,s_rs_r^{\mathsf T}. \label{eq:err}
 \end{equation}
-If each noisy reaction is paired with one silent reaction that undoes it, then $s_r=-s_j$ and (\ref{eq:err}) becomes a sum of the \emph{net} fluxes $(J_j-J_r)\,s_js_j^{\mathsf T}$. The noise is then right exactly when every pair is balanced. The missing term is as large as the net flux through the network, and the relative error does not shrink with system size.
+If each noisy reaction is paired with one silent reaction that undoes it, then $s_r=-s_j$ and (\ref{eq:err}) becomes a sum of the \emph{net} fluxes $(J_j-J_r)\,s_js_j^{\mathsf T}$. The noise is then right exactly when every pair is balanced. Otherwise the error is as large as the net flux through the network, and its relative size does not shrink as counts grow.
 
-This explains why ``one term is enough'' held in the published tests. Production and degradation of a single species always balance at steady state. So do transcription with mRNA decay, and translation with protein decay. And the main test network of Kim et~al.,
+\subsection{Why the published tests agree}
+
+Most networks used to test the chips meet this condition. Production and removal of a single species always balance at steady state. So do the making and decay of mRNA, and the making and decay of protein. And the main test network of Kim et~al.,
 \begin{equation}
  \nil\rightleftharpoons A,\qquad \nil\rightleftharpoons B,\qquad A+B\rightleftharpoons C, \label{eq:kim}
 \end{equation}
-has no exit for $C$ except by coming apart, so all three pairs balance for \emph{any} rate constants. The network is in fact weakly reversible with deficiency zero, and its exact steady state is a product of independent Poisson laws~\cite[Thm.~4.2]{ack10}. Every standard deviation must equal the square root of the mean, whatever the parameters. The CLE, the LNA, MFK and the one-source chip model all give this answer to leading order. Agreement on this network, however good, cannot tell them apart.
+has no exit for $C$ except by coming apart, so all three pairs balance for \emph{any} rate constants. By a general theorem on networks of this type (weakly reversible, with deficiency zero), the exact steady state is a set of independent Poisson distributions~\cite[Thm.~4.2]{ack10}. Every standard deviation must equal the square root of the mean, whatever the parameters. The CLE, the LNA, MFK and the one-source model all give this answer to leading order. Agreement on this network, however good, cannot tell them apart.
 
-Table~\ref{tab:published} lists the comparisons with exact simulation in the sources read for this note. Every one that reports numbers is on a balanced network. The networks with net flow were judged from plotted waveforms. The balance is a property of the network and needs no special choice of rate constants, so nothing here suggests a deliberate selection: (\ref{eq:kim}) is simply what one protein block implements. But the papers do not say that the shortcut depends on it.
+Table~\ref{tab:published} lists the comparisons with exact simulation in the sources read for this note. The simulations used COPASI (complex pathway simulator) or MATLAB. Two entries are larger networks: the repressilator, a ring of three genes that oscillates, and a network around the tumour-suppressor protein p53. Every one that reports numbers is on a balanced network. The networks with net flow were judged from plotted waveforms. The balance is a property of the network and needs no special choice of rate constants, so nothing here suggests a deliberate selection: (\ref{eq:kim}) is simply what one protein block implements. But the papers do not say that using one source per block depends on it.
 
 \begin{table}[ht]\centering\small
-\caption{Published comparisons of chip noise with exact simulation (COPASI or MATLAB).}\label{tab:published}
+\caption{Published comparisons of chip noise with exact simulation.}\label{tab:published}
 \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X c >{\raggedright\arraybackslash}p{52mm}@{}}\toprule
 Comparison & Net flow? & How it was judged\\\midrule
 Production and removal, 10 mean levels~\cite[Table~I]{kim18} & no & means and standard deviations\\
 $A+B\rightleftharpoons C$ with production and removal of $A$ and $B$, 4 parameter sets~\cite[Table~II]{kim18} & no & means and standard deviations\\
-Production and removal, gene chip~\cite[Fig.~2-17]{woothesis} & no & signal-to-noise ratio (see Section~\ref{sec:other})\\
+Production and removal, gene chip~\cite[Fig.~2-17]{woothesis} & no & SNR (see Section~\ref{sec:other})\\
 $A$ and $B$ without binding~\cite[Fig.~4-7(a)]{woothesis} & no & waveforms\\
 $C$ removed, never splits~\cite[Fig.~4-7(b)]{woothesis} & \textbf{yes} & waveforms\\
 Repressilator and p53 networks~\cite{woothesis,woo18} & \textbf{yes}, oscillating & waveforms\\\bottomrule
 \end{tabularx}
 \end{table}
 
-\subsection{Calculated examples}
+\subsection{What happens with net flow: calculated examples}
 
-Table~\ref{tab:net} compares the models on this network and on four others. The LNA values agree with exact simulation (12{,}000 independent runs) and with simulation of the switched circuit, up to finite-count corrections that are visible for species with few molecules.
+Table~\ref{tab:net} compares the models on network~(\ref{eq:kim}) and on four others. The gene network and (\ref{eq:kim}) are balanced; the other three have a net flow. The LNA values agree with exact simulation (12{,}000 independent runs) and with simulation of the switched circuit, up to finite-count corrections that are visible for species with few molecules.
 
 \begin{table}[ht]\centering\small
-\caption{Variance divided by mean at steady state. ``One source'' is the chip model with $f=2$; ``separate noise'' gives each species noise of the correct strength but without correlation between species. LNA values unless noted; standard errors of the exact simulation are at most 0.015 (0.04 for the protein).}\label{tab:net}
+\caption{Variance divided by mean at steady state. ``One source'' is the one-source model with $f=2$, solved with the LNA; ``switched simulation'' is a direct simulation of the switching circuit; ``separate noise'' gives each species noise of the correct strength but without correlation between species. Bold marks the errors caused by net flow. Standard errors of the exact simulation are at most 0.015 (0.04 for the protein).}\label{tab:net}
 \begin{tabular}{@{}l l c c c c c@{}}\toprule
 Network & Species (mean) & \shortstack{exact\\simulation} & MFK & \shortstack{one\\source} & \shortstack{switched\\simulation} & \shortstack{separate\\noise}\\\midrule
-Reversible (\ref{eq:kim}), Kim set (a) & $A$ (6)  & 0.99 & 1.00 & 1.00 & 0.75 & 1.41\\
+Reversible (\ref{eq:kim}), set (a) of~\cite{kim18} & $A$ (6)  & 0.99 & 1.00 & 1.00 & 0.75 & 1.41\\
  & $B$ (50) & 0.99 & 1.00 & 1.00 & 0.96 & 1.13\\
  & $C$ (20) & 0.99 & 1.00 & 1.00 & 0.96 & 3.38\\\addlinespace
-$C$ removed, never splits (Woo) & $A$ (30)  & 1.06 & 1.05 & \textbf{1.75} & 1.69 & 1.11\\
+$C$ removed, never splits~\cite{woothesis} & $A$ (30)  & 1.06 & 1.05 & \textbf{1.75} & 1.69 & 1.11\\
  & $B$ (230) & 1.15 & 1.14 & \textbf{1.36} & 1.40 & 1.28\\
  & $C$ (70)  & 0.96 & 0.96 & \textbf{0.76} & 0.76 & 1.48\\\addlinespace
 Chain $\nil\to X_1\to X_2\to X_3\to\nil$ & $X_1$ (20) & 1.01 & 1.00 & \textbf{2.00} & 1.91 & 1.00\\
  & $X_2$ (20) & 1.00 & 1.00 & \textbf{2.00} & 1.90 & 1.50\\
  & $X_3$ (20) & 1.01 & 1.00 & 1.00 & 0.94 & 1.88\\\addlinespace
-Gene: mRNA and protein, burst 2 & mRNA (10) & 1.00 & 1.00 & 1.00 & 0.88 & 1.00\\
+Gene: 2 proteins per mRNA & mRNA (10) & 1.00 & 1.00 & 1.00 & 0.88 & 1.00\\
  & protein (200) & 2.83 & 2.82 & 2.82 & 2.77 & 2.82\\\addlinespace
 Dimer formed, then removed & monomer (26) & 0.86 & 0.88 & \textbf{1.26} & 1.12 & 0.87\\
  & dimer (7) & 0.97 & 0.95 & \textbf{0.74} & 0.62 & 1.30\\\bottomrule
 \end{tabular}
 \end{table}
 
-The gene network shows that the shortcut is sound where it applies: with bursts included, one source per block gives the exact protein variance. The conversion chain is the cleanest failure. The true steady state is Poisson for every species. In the chip model every species except the last has twice the variance, for chains of any length. MFK is exact here because the network is linear.
+The gene network shows that the method is sound where it applies: one source per block gives the exact protein variance, including the extra noise that arises because each mRNA yields several proteins. The conversion chain is the cleanest failure. The true steady state is Poisson for every species. In the one-source model every species except the last has twice the variance, for chains of any length. MFK is exact here because the network is linear.
 
-\subsection{A published waveform test}\label{sec:wave}
+\subsection{Does the real chip show this error? A published waveform}\label{sec:wave}
 
-Woo's thesis contains the needed experiment, though it was not analysed in this way. Its Figure~4-7(b) shows COPASI and chip waveforms for the network (\ref{eq:kim}) with the splitting of $C$ switched off and removal of $C$ switched on~\cite[p.~141]{woothesis}. All material entering as $A$ and $B$ and bound into $C$ now flows through, and no pair balances. The text calls the agreement good. The curves are stored in the PDF as vector graphics, so the samples can be recovered: 2{,}700 points per species for COPASI and 4{,}500 for the chip, over 9\,s, about 1{,}000 lifetimes. Errors below come from resampling blocks of 80\,ms.
+The calculations above are for a model of the chip. Woo's thesis contains an experiment that tests it, though it was not analysed in this way. Its Figure~4-7(b) shows COPASI and chip waveforms for the network (\ref{eq:kim}) with the splitting of $C$ switched off and removal of $C$ switched on~\cite[p.~141]{woothesis}. All material entering as $A$ and $B$ and bound into $C$ now flows through, and no pair balances. The text calls the agreement good. The curves are stored in the thesis file as vector graphics, so the samples can be recovered: 2{,}700 points per species for COPASI and 4{,}500 for the chip, over 9\,s, about 1{,}000 lifetimes. Errors below come from resampling blocks of 80\,ms.
 
 \begin{table}[ht]\centering\small
-\caption{Statistics of the waveforms in Figure~4-7(b) of~\cite{woothesis}. The chip column has one fitted number in its model; the exact column has none.}\label{tab:wave}
+\caption{Statistics of the waveforms in Figure~4-7(b) of~\cite{woothesis}. The last column is the one-source model with its strength $f$ fitted to the chip waveform. Nothing is fitted in the exact column.}\label{tab:wave}
 \begin{tabular}{@{}l cc cc@{}}\toprule
  & exact network & COPASI waveform & chip waveform & \shortstack{one source,\\$f=1.41$}\\\midrule
 var/mean, $A$ & 1.06 & $1.06\pm0.03$ & $1.26\pm0.04$ & 1.23\\
@@ -179,7 +188,7 @@ correlation $B,C$ & $-0.11$ & $-0.10\pm0.03$ & $-0.22\pm0.03$ & $-0.26$\\\bottom
 \caption{Waveforms of~\cite[Fig.~4-7(b)]{woothesis} against two models. (a) Variance divided by mean. (b,\,c) Correlation of $A$ or $B$ with $C$ a given delay later. The one-source model uses the single strength fitted to the six statistics of Table~\ref{tab:wave}; the delays were not fitted.}\label{fig:wave}
 \end{figure}
 
-The COPASI waveform serves as a control. It agrees with the exact network with nothing fitted ($\chi^2=5.8$ for 6 statistics), so the recovery works. The chip waveform does not agree with the exact network ($\chi^2=692$ for 6). It has too much noise in $A$ and little more than half of the correct variance in $C$. Table~\ref{tab:chi} shows which model accounts for it.
+The COPASI waveform serves as a control. It agrees with the exact network with nothing fitted, so the recovery works: the misfit $\chi^2$, the sum of squared deviations in units of their errors with their correlations taken into account, is 5.8 for 6 statistics. The chip waveform does not agree with the exact network ($\chi^2=692$ for 6). It has too much noise in $A$ and little more than half of the correct variance in $C$. Table~\ref{tab:chi} shows which model accounts for it.
 
 \begin{table}[ht]\centering\small
 \caption{Fit of three noise structures to the six chip statistics ($\chi^2$, with degrees of freedom in brackets).}\label{tab:chi}
@@ -191,20 +200,20 @@ Separate noise for each species & 898 (5) & 392 (3) & ---\\\bottomrule
 \end{tabular}
 \end{table}
 
-Only the one-source structure fits, and with one strength per block it fits within the errors. This is direct evidence, in the group's own data, that the chip implements the merged source and not a noise source per reaction. The fitted strengths are below the value $f=2$ that would match a balanced pair. In panel~(a) of the same figure, without binding, the ratio is $0.91\pm0.04$ for $A$ and $0.73\pm0.03$ for $B$, which means strengths of 1.8 and 1.5. The generators were thus set too low by up to 40\,\% in these runs. That size is plausible, because the divider that sets the strength moves in factors of two~\cite[Sec.~III]{kim18} and must be chosen by hand for each rate constant~\cite[p.~143]{woothesis}. With $f=2$ the variance of $C$ would be closer to the exact value (0.76), but that of $A$ would be further away (1.75). No single strength corrects all three.
+Only noise on the forward fluxes fits, and with one strength per block it fits within the errors. This is direct evidence, in the published data, that the chip implements the one-source model and not a noise source per reaction. The fitted strengths are below the value $f=2$ that would match a balanced pair. In Figure~4-7(a) of the thesis, without binding, the ratio is $0.91\pm0.04$ for $A$ and $0.73\pm0.03$ for $B$, which means strengths of 1.8 and 1.5. The generators were thus set too low by up to 40\,\% in these runs. That size is plausible, because the divider that sets the strength moves in factors of two~\cite[Sec.~III]{kim18} and must be chosen by hand for each rate constant~\cite[p.~143]{woothesis}. With $f=2$ the variance of $C$ would be closer to the exact value (0.76), but that of $A$ would be further away (1.75). No single strength corrects all three. The error is therefore one of structure and not of calibration.
 
 \section{Is it equivalent to MFK?}\label{sec:mfk}
 
-No, although published tests could not have shown the difference. The two differ in kind, and neither contains the other.
+If only means and variances are compared, the chips could be an analog way to solve moment equations such as MFK. The results so far show that they are not, although the balanced test networks could not have revealed it. The two differ in kind, and neither contains the other.
 
 \begin{itemize}\setlength\itemsep{1pt}
 \item \textbf{MFK has no paths.} It gives means and covariances. The chip gives paths, from which any statistic can be formed, right or wrong. Zhao et~al.\ describe their 2023 generator in moment-closure terms, because it reproduces only second-order statistics~\cite{zhao23}. That is a statement about which statistics are reproduced. A path driven by Gaussian noise is a Langevin path, not an MFK solution.
 \item \textbf{With balanced pairs} both give the right covariance to leading order. On the reported statistics they cannot be separated.
-\item \textbf{With net flow} MFK is better, often by a wide margin: in Table~\ref{tab:net} its largest error is 0.02 where the chip model is off by 0.2 to 1.0. MFK is exact for linear networks and charges each reaction with its own noise.
+\item \textbf{With net flow} MFK is better, often by a wide margin: in Table~\ref{tab:net} its largest error is 0.02 where the one-source model is off by 0.2 to 1.0. MFK is exact for linear networks and gives each reaction its own noise.
 \item \textbf{With two stable states} the chip does something MFK cannot: it switches. But it switches at the wrong rate.
 \end{itemize}
 
-\paragraph{Two stable states.} Take a gene that activates itself, with production $b+Vn^2/(K^2+n^2)$ and unit removal rate. Production and removal balance on average, so the condition of Section~\ref{sec:net} holds in both stable states. It does not hold on the way between them, where one flux exceeds the other, and that is what sets the switching time. Table~\ref{tab:sw} gives mean switching times.
+\paragraph{Two stable states.} The last point needs a calculation. Take a gene whose protein, with count $n$, activates its own production at the rate $b+Vn^2/(K^2+n^2)$, with unit removal rate. Production and removal balance on average, so the condition of Section~\ref{sec:net} holds in both stable states. It does not hold on the way between them, where one flux exceeds the other, and that is what sets the switching time. Table~\ref{tab:sw} gives mean switching times.
 
 \begin{table}[ht]\centering\small
 \caption{Mean switching times, in lifetimes, between two stable states, and the fraction of time spent high.}\label{tab:sw}
@@ -213,7 +222,7 @@ No, although published tests could not have shown the difference. The two differ
  & \multicolumn{3}{c}{(states near 4 and 75)} & \multicolumn{3}{c}{(states near 5 and 112)}\\\cmidrule(lr){2-4}\cmidrule(l){5-7}
 Model & up & down & high & up & down & high\\\midrule
 Exact & 1{,}724 & 533 & 0.24 & 30{,}900 & 3{,}470 & 0.101\\
-Chemical Langevin & 1{,}671 & 532 & 0.24 & 29{,}400 & 3{,}460 & 0.105\\
+CLE & 1{,}671 & 532 & 0.24 & 29{,}400 & 3{,}460 & 0.105\\
 Both fluxes switched, $f=1$ & 1{,}890 & 540 & 0.22 & 35{,}200 & 3{,}510 & 0.091\\
 Production switched, $f=2$ & 4{,}540 & 465 & 0.09 & 273{,}000 & 2{,}790 & 0.010\\
 Production switched, $f=1.41$ & 31{,}700 & 2{,}130 & 0.06 & $1.1\times10^7$ & 28{,}700 & 0.003\\
@@ -226,27 +235,27 @@ MFK & \multicolumn{6}{c}{never switches; the answer depends on the starting stat
 \caption{Self-activating gene, first parameter set (calculated). With production switched, the high state is occupied 2.5 times too rarely. MFK gives one of two Gaussian summaries, depending on where it starts.}\label{fig:switch}
 \end{figure}
 
-Switching upward takes 2.6 times too long in the first case and 8.8 times too long in the second. Errors in noise strength enter the exponent: at the strength found in Section~\ref{sec:wave} the upward times are 18 and 350 times too long. A direct simulation of the first case, coded separately, gives $1{,}760\pm40$, $2{,}020\pm70$ and $4{,}840\pm260$ lifetimes for the exact, both-switched and production-switched models, within 8\,\% of the table. The third row shows the remedy: a second switched source, on removal, brings the switching time within 15\,\% of the exact value.
+Switching upward takes 2.6 times too long in the first case and 8.8 times too long in the second. Switching times depend exponentially on the noise strength: at the strength found in Section~\ref{sec:wave} the upward times are 18 and 350 times too long. A direct simulation of the first case, coded separately, gives $1{,}760\pm40$, $2{,}020\pm70$ and $4{,}840\pm260$ lifetimes for the exact, both-switched and production-switched models, within 8\,\% of the table. The third row of the table shows the remedy: a second switched source, on removal, brings the switching time within 15\,\% of the exact value.
 
-\section{The circuit's own noise}\label{sec:device}
+\section{The circuit's own noise cannot replace the generators}\label{sec:device}
 
-Early papers and the patent present transistor shot noise as a natural counterpart of reaction noise~\cite{patent,mandalthesis}. Taken as a simulation method this has three problems.
+So far the artificial noise was the only noise. Real transistors add their own. This has to stay small for the comparison above to make sense, because it lacks the correlations that reactions create between species. Early papers and the patent present transistor shot noise as a natural counterpart of reaction noise~\cite{patent,mandalthesis}. Used as the only source of noise in a simulation, it has three problems.
 
-\paragraph{Magnitude.} In a log-domain integrator with capacitance $C$, the signal-to-noise ratio (mean squared over variance) of a species from shot noise is
+\paragraph{Magnitude.} The chips are log-domain circuits: the voltage on a capacitor stands for the logarithm of a count, and a transistor converts it to a current. For the reaction $A+B\rightleftharpoons C$, let $I_A$, $I_B$ and $I_C$ be the currents that stand for the three counts. Shot noise then gives species $C$ an SNR of
 \begin{equation}
- \mathrm{SNR}=\frac{\mathrm{SNR}_{\max}}{1+(I_A+I_B)/I_C},\qquad \mathrm{SNR}_{\max}=\frac{4C\phi_T}{\kappa q N_{\mathrm{eff}}},
+ \mathrm{SNR}=\frac{\mathrm{SNR}_{\max}}{1+(I_A+I_B)/I_C},\qquad \mathrm{SNR}_{\max}=\frac{4C_{\mathrm{cap}}\phi_T}{\kappa q N_{\mathrm{eff}}},
 \end{equation}
-where $\phi_T$ is the thermal voltage, $\kappa\approx0.7$ the subthreshold slope factor, $q$ the electron charge and $N_{\mathrm{eff}}$ the number of noisy transistors~\cite[ch.~6]{mandalthesis}. A species with $m$ molecules must have $\mathrm{SNR}\approx m$. For $C=1$\,pF and $N_{\mathrm{eff}}=16$, the value that matched circuit simulation in the thesis, $\mathrm{SNR}_{\max}\approx5.8\times10^4$. The bare circuit thus imitates a cell with tens of thousands of copies. One molecule corresponds to about 17\,aF, so 100 molecules would need a capacitor of 1.7\,fF, which is comparable to stray capacitance. Artificial noise is therefore not a refinement but the only practical route.
+where $C_{\mathrm{cap}}$ is the capacitance, $\phi_T$ the thermal voltage, $\kappa\approx0.7$ the subthreshold slope factor, $q$ the electron charge and $N_{\mathrm{eff}}$ the number of noisy transistors~\cite[ch.~6]{mandalthesis}. A species with $m$ molecules must have $\mathrm{SNR}\approx m$. For $C_{\mathrm{cap}}=1$\,pF and $N_{\mathrm{eff}}=16$, the value that matched circuit simulation in the thesis, $\mathrm{SNR}_{\max}\approx5.8\times10^4$. The bare circuit thus imitates a cell with tens of thousands of copies. One molecule corresponds to about 17\,aF, so 100 molecules would need a capacitor of 1.7\,fF, which is comparable to stray capacitance. Artificial noise is therefore not a refinement but the only practical route.
 
-\paragraph{Dependence on count.} At low current the circuit's noise variance is proportional to the mean, as in chemistry. Near saturation it grows as the mean squared. Its share of the total then rises in proportion to $m$, so \emph{the artificial noise dominates only up to some count} (Table~\ref{tab:dev}). Flicker noise makes this worse. Counts where the circuit's noise takes over are, fortunately, also counts where noise usually matters least.
+\paragraph{Dependence on count.} When $I_C$ is small the circuit's noise variance is proportional to the mean, as in chemistry. As the SNR approaches its maximum, the variance grows as the mean squared. Its share of the total then rises in proportion to $m$, so \emph{the artificial noise dominates only up to some count} (Table~\ref{tab:dev}). Flicker ($1/f$) noise makes this worse. Counts where the circuit's noise takes over are, fortunately, also counts where noise usually matters least.
 
 \begin{table}[ht]\centering\small
-\caption{Circuit noise variance as a percentage of the correct chemical variance, near saturation ($100\,m/\mathrm{SNR}_{\max}$).}\label{tab:dev}
+\caption{Circuit noise variance as a percentage of the correct chemical variance when the SNR is at its maximum ($100\,m/\mathrm{SNR}_{\max}$).}\label{tab:dev}
 \begin{tabular}{@{}l rrrr@{}}\toprule
 $\mathrm{SNR}_{\max}$ & $m=10$ & 100 & 1{,}000 & 3{,}000\\\midrule
 56.7\,dB (1\,pF, ideal: $N_{\mathrm{eff}}=2$) & 0.002 & 0.02 & 0.2 & 0.6\\
 47.6\,dB (1\,pF, $N_{\mathrm{eff}}=16$) & 0.02 & 0.2 & 1.7 & 5.2\\
-32.2\,dB (weakest value allowed by the waveforms) & 0.6 & 6 & 60 & 180\\\bottomrule
+32.2\,dB (lowest value the waveforms of Section~\ref{sec:wave} allow) & 0.6 & 6 & 60 & 180\\\bottomrule
 \end{tabular}
 \end{table}
 
@@ -254,59 +263,65 @@ $\mathrm{SNR}_{\max}$ & $m=10$ & 100 & 1{,}000 & 3{,}000\\\midrule
 
 The protein chip deals with part of this by its architecture, whatever the noise source. It stores one variable per reaction, the amount of $C$, and finds free $A$ and $B$ by subtracting it from the totals. Any fluctuation of that variable, artificial or not, then appears in all three species with the correct signs. Only noise added afterwards, in the current copies and subtractions, is uncorrelated.
 
-\paragraph{What the data say.} Adding an independent noise of fixed relative size to each output does not improve the fit of Section~\ref{sec:wave}. The 95\,\% upper limit is a relative variance of $6\times10^{-4}$, i.e.\ an SNR of at least 32\,dB. At the counts in that experiment, such noise is at most 2\,\% of the Poisson variance for $A$ and 14\,\% for $B$. The artificial noise did dominate there, as required. The discrepancies in Table~\ref{tab:wave} come from the artificial noise itself.
+\paragraph{What the data say.} Adding an independent noise of fixed relative size to each output does not improve the fit of Section~\ref{sec:wave}. The 95\,\% upper limit is a relative variance of $6\times10^{-4}$, i.e.\ an SNR of at least 32\,dB. At the counts in that experiment, such noise is at most 2\,\% of the Poisson variance for $A$ and 14\,\% for $B$. The artificial noise did dominate there, as required. The discrepancies in Table~\ref{tab:wave} come from the artificial noise itself. Good generators thus remove the problem of circuit noise, but not the problem of Section~\ref{sec:net}.
 
-\section{Other points in the published record}\label{sec:other}
+\section{A newer generator: the right variance, and what it means in a network}\label{sec:gen}
+
+Artificial noise is needed, and the switched sources have costs of their own: a clock, a feedback loop to set its rate, and in one version an off-chip capacitor. In 2023 Zhao et~al.~\cite{zhao23} proposed a different way to make noise that depends on the state. A noise operational transconductance amplifier (``noise OTA'') subtracts two matched currents at its output, so that their means cancel while their independent fluctuations add. The result is zero-mean white Gaussian noise. An adjustable low-pass filter then shapes it. This avoids all three costs.
+
+\paragraph{Target and result.} The design target is the total variance: the variance of the noise current should be proportional to its mean, as for a Poisson variable. The mean is a current that the paper calls $I_A$. The generator meets it. In the paper's Fig.~7(b) the simulated standard deviation follows $\sqrt{I_A}$ from 2\,nA to 2\,\textmu A, apart from an excess below about 20\,nA that the authors attribute to flicker noise. On the board the variance is linear in $I_A$ from 1 to 2\,\textmu A. If the noise is added to the mean current and the sum represents the species, as in the transient simulation of Fig.~7(d), then the species has the right mean and variance at every level.
+
+\paragraph{How the variance is set.} The noise power per unit bandwidth at low frequency (the density) stays fixed, and the bandwidth grows in proportion to $I_A$. The paper writes the bandwidth as $2\lambda$, because a signal that switches at rate $\lambda$ has the same spectrum. Read from the curves in Fig.~7(a), the density at 1\,kHz stays between 119 and 122 (in the units of the plot) over the thousandfold range, while the corner frequency rises by 5.3\,kHz per nanoampere. The board measurements in Fig.~16(c) agree: below 1\,kHz the eleven curves coincide within about 0.1\,dB, and they spread by 11\,dB between 20 and 24\,kHz. For the variance alone this is a valid choice. It has two consequences if the generator is used inside a reaction network, which the paper does not attempt.
+
+\emph{Time scale.} A species with removal rate constant $\gamma$ forgets its past in a time $1/\gamma$ whatever its count. Here that time is proportional to $1/I_A$. A slower downstream species averages over the fluctuations and responds to the low-frequency density, which for a real species grows with the count but here is constant. Setting the bandwidth from $\gamma$ and the variance from the gain would correct this.
+
+\emph{Noise fed into a capacitor.} The earlier chips feed the noise current $i_n$ into the capacitor that holds the species. The capacitor then does the averaging, and only the low-frequency density counts. In a log-domain circuit, $dX/dt=X\,i_n+\dots$ for a count $X$, and Poisson statistics require
+\begin{equation}
+ \frac{\sigma^2}{\lambda}\propto\frac{\gamma}{X}, \label{eq:need}
+\end{equation}
+where $\sigma^2$ is the variance of $i_n$. The improved circuit of the 2009 thesis satisfies this: the amplitude of its noise current is proportional to $\sqrt{\gamma}$, and its clock follows the count~\cite[ch.~7]{mandalthesis}. The filter of the 2023 paper's Eq.~(4), with fixed variance and $\lambda$ following the count, satisfies it too. The final form of the filter, Eq.~(8) of the paper, has a gain of one at low frequency, and is therefore not a direct replacement for the switched source in such a circuit. Table~\ref{tab:gen} shows the difference.
+
+\begin{table}[ht]\centering\small
+\caption{Variance divided by mean of a species when the noise is fed into the capacitor of a log-domain circuit (simulated). Both filters are set to be correct at 20 molecules.}\label{tab:gen}
+\begin{tabular}{@{}l c ccc@{}}\toprule
+Filter & noise variance, bandwidth & $m=20$ & 80 & 320\\\midrule
+Eq.~(4) of~\cite{zhao23} & constant, $\propto X$ & 0.96 & 1.01 & 1.00\\
+Eq.~(8) of~\cite{zhao23} & $\propto X$, $\propto X$ & 1.06 & 4.5 & 17.6\\\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Use in a network.} The noise OTA and the filter can serve in both cases; only the control of gain and bandwidth differs. The main attraction is size. A small generator makes it realistic to give every reaction its own source, which would remove the problem of Section~\ref{sec:net}.
+
+\section{Smaller points in the published record}\label{sec:other}
+
+Four further points affect how the published comparisons should be read. None changes the conclusions above.
 
 \paragraph{Noise strength has to be set by hand.} Faster rate constants give more noise, so selection bits must be changed when a rate constant is mapped to a different speed. The clock reaches its maximum near 3{,}000 molecules, and beyond this the circuit cannot set the right noise level~\cite[pp.~143--144]{woothesis}. The noise is therefore calibrated, and does not follow by itself from the rate equations.
 
 \paragraph{Partly stochastic networks.} In the p53 examples only some species were given noise, and agreement was judged from waveforms~\cite[Sec.~3.5]{woothesis}. The correlation coefficients of 0.627 and 0.992 quoted for the 2018 chip refer to its deterministic runs~\cite{woo18}.
 
-\paragraph{Gene chip reference.} Figure~2-17 of~\cite{woothesis} shows the gene chip and a Gillespie simulation agreeing in SNR. On the molecule scale printed on its axis, the \emph{reference} has a variance of 1.8 to 2.8 times the mean, where simple production and degradation would give 1. The chip traces, recovered from Figure~2-16(b), give 1.1 to 2.9. The reference may include bursts, or the scale may be off: the text gives one nanoampere as about two molecules, but the axes show about half a molecule. This should be settled before the figure is used as evidence for Poisson statistics. The traces also fall below half their mean at low counts, which an ideal switched-removal circuit cannot do, so the simple model of Section~\ref{sec:one} is incomplete for that chip.
+\paragraph{Gene chip reference.} Figure~2-17 of~\cite{woothesis} shows the gene chip and a Gillespie simulation agreeing in SNR. On the molecule scale printed on its axis, the \emph{reference} has a variance of 1.8 to 2.8 times the mean, where simple production and removal would give 1. The chip traces, recovered from Figure~2-16(b), give 1.1 to 2.9. The reference may include proteins made in bursts, or the scale may be off: the text gives one nanoampere as about two molecules, but the axes show about half a molecule. This should be settled before the figure is used as evidence for Poisson statistics. The traces also fall below half their mean at low counts, which an ideal switched-removal circuit cannot do, so the simple model of Section~\ref{sec:one} is incomplete for that chip.
 
 \paragraph{Clock lag.} The clock is tuned by a feedback loop that must be slower than the clock itself. At a few molecules, the clock makes only a few transitions per lifetime, so it cannot follow the fluctuations of its own species and tracks a running average. No settling time is reported. This is an inference from the circuit description and is not included in the calculations.
 
-\subsection*{The 2023 generator: the right variance, and what it means in a network}
+\section{Conclusions, and tests that would check them}\label{sec:tests}
 
-Zhao et~al.~\cite{zhao23} propose a different way to make state-dependent noise. A ``noise OTA'' subtracts two matched currents at its output, so that their means cancel while their independent fluctuations add. The result is zero-mean white Gaussian noise. An adjustable low-pass filter then shapes it. This avoids the clock, its feedback loop and the off-chip capacitor.
+The chips implement a chemical Langevin equation with too few noise sources. For a single species, or for any network in which every noisy reaction is balanced by its reverse, one source per block is enough, and above about ten molecules the switching does no harm. In the sources read here, every published test that reports numbers is of this kind. As soon as material flows through the network, the variances and correlations are wrong at any count, and the one published waveform of this kind that was analysed here shows the predicted error. MFK does not have this error, but it gives no paths. The transistors' own noise is no substitute, since it is too small and has the wrong correlations. The remedy is a noise source for each reaction, or at least for each direction of flow.
 
-\paragraph{Target and result.} The design target is the total variance: the variance of the noise current should be proportional to the mean current $I_A$, as for a Poisson variable. The generator meets it. In the paper's Fig.~7(b) the simulated standard deviation follows $\sqrt{I_A}$ from 2\,nA to 2\,\textmu A, apart from an excess below about 20\,nA that the authors attribute to $1/f$ noise. On the board the variance is linear in $I_A$ from 1 to 2\,\textmu A. If the noise is added to the mean current and the sum represents the species, as in the transient simulation of Fig.~7(d), then the species has the right mean and variance at every level.
-
-\paragraph{How the variance is set.} The power density at low frequency stays fixed and the bandwidth $2\lambda$ grows in proportion to $I_A$. Read from the curves in Fig.~7(a), the density at 1\,kHz stays between 119 and 122 (in the units of the plot) over the thousandfold range, while the corner frequency rises by 5.3\,kHz per nanoampere. The board measurements in Fig.~16(c) agree: below 1\,kHz the eleven curves coincide within about 0.1\,dB, and they spread by 11\,dB between 20 and 24\,kHz. For the variance alone this is a valid choice. It has two consequences if the generator is used inside a reaction network, which the paper does not attempt.
-
-\emph{Time scale.} A species with removal rate constant $\gamma$ forgets its past in a time $1/\gamma$ whatever its count. Here that time is proportional to $1/I_A$. A slower downstream species averages over the fluctuations and responds to the low-frequency density, which for a real species grows with the count but here is constant. Setting the bandwidth from $\gamma$ and the variance from the gain would correct this.
-
-\emph{Injection into an integrating node.} The earlier chips feed the noise current into the capacitor that holds the species. The capacitor then does the averaging, and only the low-frequency density counts. In a log-domain circuit, $dX/dt=X\,i_n+\dots$ for a count $X$, and Poisson statistics require
-\begin{equation}
- \frac{\sigma^2}{\lambda}\propto\frac{\gamma}{X}, \label{eq:need}
-\end{equation}
-where $\sigma^2$ is the variance of $i_n$. The improved circuit of the 2009 thesis satisfies this: its amplitude is $\sqrt{I_0I_A}$ with $I_A$ the leak current, which stands for $\gamma$, and its clock follows the count~\cite[ch.~7]{mandalthesis}. The filter of the 2023 paper's Eq.~(4), with fixed variance and $\lambda$ following the count, satisfies it too. Its final form, Eq.~(8), has a gain of one at low frequency, and is therefore not a direct replacement for the switched source at such a node. Table~\ref{tab:gen} shows the difference.
-
-\begin{table}[ht]\centering\small
-\caption{Variance divided by mean of a species when the noise is fed into a log-domain integrating node (simulated). Both rules are set to be correct at 20 molecules.}\label{tab:gen}
-\begin{tabular}{@{}l c ccc@{}}\toprule
-Rule & noise variance, bandwidth & $m=20$ & 80 & 320\\\midrule
-Eq.~(4) & constant, $\propto X$ & 0.96 & 1.01 & 1.00\\
-Eq.~(8) & $\propto X$, $\propto X$ & 1.06 & 4.5 & 17.6\\\bottomrule
-\end{tabular}
-\end{table}
-
-\paragraph{Use in a network.} The noise OTA and the filter can serve in both cases; only the control of gain and bandwidth differs. The generator is also small enough to consider one source per reaction instead of one per species, which would remove the problem of Section~\ref{sec:net}.
-
-\section{Tests that would settle it}\label{sec:tests}
+These conclusions rest on a model and on one published run. The following measurements would check them directly.
 
 \begin{enumerate}\setlength\itemsep{1pt}
-\item \textbf{Conversion chain} $\nil\to X_1\to X_2\to\nil$. The exact answer is a variance-to-mean ratio of 1 for both species. The merged source with $f=2$ gives 2 and 1. A hundred lifetimes are enough to see it.
-\item \textbf{Repeat Figure~4-7(b)} with calibrated strength, and report variances and correlations.
+\item \textbf{Conversion chain} $\nil\to X_1\to X_2\to\nil$. The exact answer is a variance-to-mean ratio of 1 for both species. The one-source model with $f=2$ gives 2 and 1. A hundred lifetimes are enough to see it.
+\item \textbf{Repeat Figure~4-7(b) of~\cite{woothesis}} with calibrated strength, and report variances and correlations.
 \item \textbf{Histogram at 5 to 20 molecules} with at least $54\,m$ independent samples, to test the skewness.
-\item \textbf{A bistable gene}, comparing switching times. This is the most sensitive test and the one closest to applications.
+\item \textbf{A gene with two stable states}, comparing switching times. This is the most sensitive test and the one closest to applications.
 \item \textbf{Generators off}, then on, with the covariance matrix recorded each time. This measures the circuit's own noise and its correlations directly.
-\item \textbf{A second generator on the reverse and removal currents.} If this note is right, it should remove most of the discrepancies above. The 2009 thesis already suggests driving two currents from one generator to obtain correlated fluxes~\cite[ch.~7]{mandalthesis}.
+\item \textbf{A second generator on the reverse and removal currents.} If this note is right, it should remove most of the discrepancies. The 2009 thesis already suggests driving two currents from one generator to obtain correlated fluxes~\cite[ch.~7]{mandalthesis}.
 \end{enumerate}
 
 \section{Limits of this study}
 
-The chip model is an idealisation built from published descriptions: ideal switches, clocks that follow the flux without delay, and no mismatch. The waveform analysis rests on a single published run of one network. The fitted strengths absorb any calibration error, and an unknown filter between the capacitor and the recorded data could lower all variances, although it could not produce the pattern among the three species. No chip was measured for this note. The 2015 gene chip paper, the 2009 conference papers and the original MFK paper were not read; the theses and~\cite{mfk08} were used in their place. For~\cite{zhao23} the author manuscript in PubMed Central and its \LaTeX{} source were read; spectral values were read from its plotted curves. The author of~\cite{mandalthesis} is also an author of~\cite{zhao23} and owns this project. The note was drafted with an AI assistant and has not been peer reviewed. Scripts and numerical results are in the same directory.
+The chip model is an idealisation built from published descriptions: ideal switches, clocks that follow the flux without delay, and no mismatch. The waveform analysis rests on a single published run of one network. The fitted strengths absorb any calibration error, and an unknown filter between the capacitor and the recorded data could lower all variances, although it could not produce the pattern among the three species. No chip was measured for this note. The 2015 gene chip paper, the 2009 conference papers and the original MFK paper were not read; the theses and~\cite{mfk08} were used in their place. For~\cite{zhao23} the author manuscript in PubMed Central and its \LaTeX{} source were read; spectral values were read from its plotted curves. The author of~\cite{mandalthesis} is also an author of~\cite{zhao23} and owns this project. The note was drafted with an artificial-intelligence assistant and has not been peer reviewed. Scripts and numerical results are in the same directory.
 
 \begin{thebibliography}{99}\footnotesize\setlength\itemsep{0pt}\setlength\parsep{0pt}
 \bibitem{gillespie77} D. T. Gillespie, ``Exact stochastic simulation of coupled chemical reactions,'' \emph{J. Phys. Chem.} 81, 2340 (1977).

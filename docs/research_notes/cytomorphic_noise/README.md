@@ -3,10 +3,11 @@
 A research note on the noise circuits in the analog reaction-network chips of Sarpeshkar and co-workers (2009–2023).
 Read [cytomorphic_noise.pdf](cytomorphic_noise.pdf); the source is [cytomorphic_noise.tex](cytomorphic_noise.tex).
 
-**Finding.** The chips behave like a chemical Langevin equation with one noise source per block in place of one per
-reaction. The variances are right when every noisy reaction is balanced by its own reverse, and wrong when there is a net
-flow through the network. Waveforms published in 2016 show the predicted error. The chips are not equivalent to mass
-fluctuation kinetics (MFK). The note also looks at the 2023 noise generator: it sets the variance correctly, and its bandwidth or gain control would need to change for use inside a network.
+**Finding.** The chips behave like a chemical Langevin equation with one noise source per circuit block in place of one
+per reaction. The variances are right when every noisy reaction is balanced by its own reverse, and wrong when there is
+a net flow through the network. Waveforms published in 2016 show the predicted error. The chips are not equivalent to
+mass fluctuation kinetics (MFK). The note also looks at the noise generator published in 2023: it sets the variance
+correctly, but its bandwidth or gain control would need to change for use inside a network.
 
 ## Reproduce
 
@@ -39,6 +40,6 @@ Keep `OUT_DIR` outside the repository. Only summary statistics are stored in `re
 | `pdmp.py` | One switched species solved on a grid, without random sampling |
 | `single_species.py`, `networks_study.py`, `bistable.py` | Tables 2, 4 and 7 |
 | `check_switching.py` | Independent simulation of the switching times |
-| `generator_2023.py` | The 2023 generator feeding a log-domain integrating node, Table 9 |
+| `generator_2023.py` | The 2023 generator feeding the capacitor of a log-domain circuit, Table 9 |
 | `extract_fig47.py`, `fit_fig47.py` | Waveform recovery and model fits, Tables 5 and 6 |
 | `make_figures.py` | All figures |
