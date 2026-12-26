@@ -1,7 +1,19 @@
 \documentclass[10pt]{article}
 \usepackage[a4paper,margin=25mm]{geometry}
 \usepackage[T1]{fontenc}
-\usepackage{textcomp,lmodern,microtype,amsmath,amssymb,graphicx,booktabs,array,tabularx,xcolor}
+\usepackage{textcomp,lmodern,microtype,amsmath,amssymb,graphicx,booktabs,array,tabularx,xcolor,tikz}
+\usetikzlibrary{arrows.meta,calc}
+\definecolor{noisec}{HTML}{C9500F}\definecolor{storec}{HTML}{1F66B8}\definecolor{quiet}{HTML}{777777}
+\tikzset{every picture/.style={font=\footnotesize,>={Stealth[length=1.6mm]}},
+ flux/.style={draw,rounded corners=1pt,minimum width=13.5mm,minimum height=6mm,inner sep=1pt,fill=white},
+ store/.style={draw=storec,thick,minimum width=7.6mm,minimum height=6mm,inner sep=1pt,fill=storec!10},
+ gen/.style={draw=noisec,thick,circle,minimum size=5.4mm,inner sep=0pt,fill=noisec!15,text=noisec},
+ none/.style={draw=quiet,dashed,circle,minimum size=5.4mm,inner sep=0pt,text=quiet},
+ copy/.style={circle,draw,fill=white,minimum size=3.4mm,inner sep=0pt,font=\scriptsize}}
+\newcommand{\crossbar}[5]{% title, names of the three stores, height where the first two lines start
+ \node[anchor=west,font=\footnotesize\bfseries] at (-1.25,3.05) {#1};
+ \foreach \y/\n/\l in {2.3/f/forward,1.4/r/reverse,0.5/d/removal} {\node[flux] (\n) at (.45,\y) {\l}; \draw (\n.east) -- (3.35,\y);}
+ \foreach \x/\h/\n/\l in {1.65/#5/a/#2,2.5/#5/b/#3,3.35/2.3/c/#4} {\node[store] (\n) at (\x,-.5) {\l}; \draw[->,storec] (\x,\h) -- (\n.north);}}
 \usepackage[labelfont=bf,font=small]{caption}
 \usepackage[hidelinks]{hyperref}
 \newcommand{\nil}{\varnothing}
@@ -14,7 +26,7 @@
 \maketitle
 
 \begin{abstract}\noindent
-Cytomorphic chips simulate chemical reaction networks with analog currents and add noise from on-chip random generators. Their papers compare the result with Gillespie's exact algorithm. This note asks which approximation the circuits really implement. It uses the published circuit descriptions, exact calculations, and waveforms recovered from the vector graphics of a published thesis. The circuits behave like a chemical Langevin equation in which one noise source per circuit block replaces one source per reaction. The random switching does not represent single reactions: with the usual calibration each ``on'' period delivers four molecules on average. The method gives the correct variances and correlations when each noisy reaction is balanced by its own reverse, and the main published test network has this property for every choice of rate constants. When there is a net flow through the network the noise is wrong. On a published example of this kind, the chip's own waveforms have variance-to-mean ratios of $1.26$, $0.99$ and $0.54$, where the exact values are $1.06$, $1.14$ and $0.96$. The one-source model with a single fitted noise strength gives $1.23$, $0.96$ and $0.53$. The chips are therefore not equivalent to mass fluctuation kinetics (MFK), which predicts means and covariances only. They produce sample paths, which MFK does not, but in networks with net flow their variances can be much worse. The transistors' own noise cannot replace the artificial noise, because it is far too small and lacks the correlations that reactions create between species.
+Cytomorphic chips simulate chemical reaction networks with analog currents and add noise from on-chip random generators. Their papers compare the result with Gillespie's exact algorithm. This note asks which approximation the circuits really implement. It uses the published circuit descriptions, exact calculations, and waveforms recovered from the vector graphics of a published thesis. The circuits behave like a chemical Langevin equation in which one noise source per circuit block replaces one source per reaction. The random switching does not represent single reactions: with the usual calibration each ``on'' period delivers four molecules on average. The method gives the correct variances and correlations when each noisy reaction is balanced by its own reverse, and the main published test network has this property for every choice of rate constants. When there is a net flow through the network the noise is wrong. On a published example of this kind, the chip's own waveforms have variance-to-mean ratios of $1.26$, $0.99$ and $0.54$, where the exact values are $1.06$, $1.14$ and $0.96$. The one-source model with a single fitted noise strength gives $1.23$, $0.96$ and $0.53$. The chips are therefore not equivalent to mass fluctuation kinetics (MFK), which predicts means and covariances only. They produce sample paths, which MFK does not, but in networks with net flow their variances can be much worse. The transistors' own noise cannot replace the artificial noise, because it is far too small and lacks the correlations that reactions create between species. The limitation is not fundamental. Combining the conserved ``total'' variables of the later chips with the one-source-per-flux idea of the 2009 design removes it in simulation.
 \end{abstract}
 
 \section{The question and the short answer}\label{sec:short}
@@ -42,7 +54,7 @@ A useful picture is a tap that is either fully open (twice the mean flow) or shu
 \caption{Example paths for production and removal of one species with a mean of 10 molecules. From top to bottom: the exact process, the CLE, and the chip model (all simulated). The grey bars show when the switched production current is on. The three have nearly the same variance and correlation time, but they are different processes.}\label{fig:paths}
 \end{figure}
 
-\paragraph{Plan of the note.} Section~\ref{sec:how} describes the circuits and defines the strength of the noise. Section~\ref{sec:one} tests the switching on a single species, where it works well. Section~\ref{sec:net} turns to networks, derives the condition for the one-source model to be right, and checks it against published waveforms. Section~\ref{sec:mfk} uses these results to compare the chips with MFK. All of this assumes that the artificial noise dominates; Section~\ref{sec:device} asks when it does, and why the transistors' own noise cannot do the job. Section~\ref{sec:gen} looks at a newer noise generator, Section~\ref{sec:other} lists smaller points in the published record, and Section~\ref{sec:tests} draws the conclusions and proposes tests.
+\paragraph{Plan of the note.} Section~\ref{sec:how} describes the circuits and defines the strength of the noise. Section~\ref{sec:one} tests the switching on a single species, where it works well. Section~\ref{sec:net} turns to networks, derives the condition for the one-source model to be right, and checks it against published waveforms. Section~\ref{sec:mfk} uses these results to compare the chips with MFK. All of this assumes that the artificial noise dominates; Section~\ref{sec:device} asks when it does, and why the transistors' own noise cannot do the job. Section~\ref{sec:gen} looks at a newer noise generator. Section~\ref{sec:design} explains how the limitation arose and proposes a design that avoids it. Section~\ref{sec:other} lists smaller points in the published record, and Section~\ref{sec:tests} draws the conclusions and proposes tests.
 
 \section{How the noise is made}\label{sec:how}
 
@@ -292,6 +304,91 @@ Eq.~(8) of~\cite{zhao23} & $\propto X$, $\propto X$ & 1.06 & 4.5 & 17.6\\\bottom
 
 \paragraph{Use in a network.} The noise OTA and the filter can serve in both cases; only the control of gain and bandwidth differs. The main attraction is size. A small generator makes it realistic to give every reaction its own source, which would remove the problem of Section~\ref{sec:net}.
 
+\section{Two ideas that belong together: conservation and noise}\label{sec:design}
+
+The one-source model appears to be a side effect of solving another problem, and the history suggests how to avoid it. Figure~\ref{fig:designs} shows the three designs discussed here for the reaction $A+B\rightleftharpoons C$ with removal of $C$.
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}
+\begin{scope}
+ \crossbar{(a) 2009 proposal}{$A$}{$B$}{$C$}{2.3}
+ \foreach \n in {f,r,d} {\node[gen] (g\n) at (-1.0,0 |- \n) {$\sim$}; \draw[->,noisec,thick] (g\n) -- (\n);}
+ \foreach \x/\y/\t in {1.65/2.3/-,2.5/2.3/-,3.35/2.3/+,1.65/1.4/+,2.5/1.4/+,3.35/1.4/-,3.35/.5/-} \node[copy] at (\x,\y) {$\t$};
+ \node[anchor=north west,align=left,text width=47mm] at (-1.25,-1.45) {\textbf{Conservation:} only if the copies in each row match\\[1pt]\textbf{Noise:} correct};
+\end{scope}
+\begin{scope}[xshift=54.5mm]
+ \crossbar{(b) protein chip}{$A_{\mathrm{tot}}$}{$B_{\mathrm{tot}}$}{$C$}{.5}
+ \node[gen] (gf) at (-1.0,0 |- f) {$\sim$}; \draw[->,noisec,thick] (gf) -- (f);
+ \foreach \n in {r,d} \node[none] at (-1.0,0 |- \n) {};
+ \foreach \x/\y/\t in {3.35/2.3/+,3.35/1.4/-,1.65/.5/-,2.5/.5/-,3.35/.5/-} \node[copy] at (\x,\y) {$\t$};
+ \node at (1.75,-1.13) {$A=A_{\mathrm{tot}}-C,\ \ B=B_{\mathrm{tot}}-C$};
+ \node[anchor=north west,align=left,text width=47mm] at (-1.25,-1.45) {\textbf{Conservation:} automatic\\[1pt]\textbf{Noise:} only without net flow};
+\end{scope}
+\begin{scope}[xshift=109mm]
+ \crossbar{(c) combined}{$A_{\mathrm{tot}}$}{$B_{\mathrm{tot}}$}{$C$}{.5}
+ \node[gen] (gf) at (-1.0,1.85) {$\sim$}; \draw[->,noisec,thick] (gf) -- (f.west); \draw[->,noisec,thick] (gf) -- (r.west);
+ \node[noisec,font=\scriptsize] at (-.62,2.38) {$+$}; \node[noisec,font=\scriptsize] at (-.62,1.33) {$-$};
+ \node[gen] (gd) at (-1.0,0 |- d) {$\sim$}; \draw[->,noisec,thick] (gd) -- (d);
+ \foreach \x/\y/\t in {3.35/2.3/+,3.35/1.4/-,1.65/.5/-,2.5/.5/-,3.35/.5/-} \node[copy] at (\x,\y) {$\t$};
+ \node at (1.75,-1.13) {$A=A_{\mathrm{tot}}-C,\ \ B=B_{\mathrm{tot}}-C$};
+ \node[anchor=north west,align=left,text width=47mm] at (-1.25,-1.45) {\textbf{Conservation:} automatic\\[1pt]\textbf{Noise:} correct};
+\end{scope}
+\end{tikzpicture}
+\caption{Three ways to build $A+B\rightleftharpoons C$ with removal of $C$. Each row is a reaction flux and each blue box is a stored variable (a capacitor). A small circle is a copy of the current in that row, added to or taken from the variable below it; lines that cross without a circle are not connected. Orange circles are noise generators; dashed circles mark fluxes without one. In (a) every flux has its own generator, but $A$, $B$ and $C$ depend on separate copies. In (b) and (c) binding and splitting change only one variable, so they need no matched copies, and free $A$ and $B$ are found by subtraction. In (c) one generator drives the forward and reverse currents in opposite phase, and removal has its own. Production of $A$ and $B$ is not shown.}\label{fig:designs}
+\end{figure}
+
+\paragraph{One source per flux.} The 2009 thesis introduced its noise loop as a way to set the noise of \emph{any reaction flux}. It also pointed out that one random signal can drive several currents at once, for example the current that discharges a reactant and the current that charges the product, so that both fluctuate in step~\cite[ch.~7]{mandalthesis}. Applied to every reaction, this is exactly the CLE: one independent source per reaction, acting on every species that the reaction changes. The chip itself used the loop only on the removal of mRNA, where one source stands for both production and removal, so the full idea was not tested.
+
+\paragraph{The conservation problem.} In that design each species has its own capacitor. When $A$ turns into $B$, the current leaving one capacitor and the current entering the other are separate copies, and real transistors never match perfectly. The thesis shows what follows for $A\rightleftharpoons B$~\cite[ch.~6]{mandalthesis}: with any mismatch there is no steady state, and the total $A+B$ slowly grows or decays. For equal rate constants $k$ and a net mismatch of 1\,\%, it changes by a factor $e$ in a time of about $200/k$.
+
+\paragraph{Total variables.} The later chips removed this problem~\cite{woothesis,woo18}. A block stores the amount of product, and finds the free reactants by subtracting it from the totals. Binding and splitting then change only one stored variable, so no copies need to match. But the generator was attached to the block and not to each flux, which gives the one-source model.
+
+\paragraph{The two ideas are compatible.} Conservation depends on what is \emph{stored}, and the noise on what is \emph{injected}. Noise added to the stored variable reaches $A$, $B$ and $C$ with the correct signs through the subtraction, so total variables even help with the correlations. What went wrong is more specific:
+\begin{itemize}\setlength\itemsep{1pt}
+\item \emph{The strength follows the wrong quantity.} The forward and reverse reactions change the same species in opposite directions, so one source can serve both. Its strength must follow the \emph{sum} of the two fluxes, $J_f+J_r$. The chip uses $2J_f$. The two are equal only at balance.
+\item \emph{Removal has no source.} Removing $C$ changes the species differently from splitting it, so it needs a source of its own.
+\end{itemize}
+
+\paragraph{A combined design.} Figure~\ref{fig:pair} shows a simple way to obtain the right strength from one generator. The random signal has two states. In one, the forward current is doubled and the reverse current is off; in the other it is the opposite. The net current is then $J_f-J_r$ on average, with fluctuations $\pm(J_f+J_r)$. If the clock changes state at the rate $\lambda=J_f+J_r$, the variance grows at the rate $(J_f+J_r)^2/\lambda=J_f+J_r$, which is the value for two independent Poisson streams. The sum of two currents needs only a wire. The improved circuit of the 2009 thesis already used two complementary switched currents, though for a single flux. The noise OTA of Section~\ref{sec:gen} could be used instead of the clock, provided its output follows the same rule.
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}
+ \node[flux] (jf) at (0,1.5) {$J_f$}; \node[flux] (jr) at (0,0) {$J_r$};
+ \node[flux,minimum width=9mm] (sum) at (2.3,.75) {sum};
+ \node[gen,rounded corners=1pt,rectangle,minimum width=24mm,minimum height=9mm,align=center] (g) at (4.9,.75) {random clock,\\[-1pt]rate $J_f+J_r$};
+ \node[flux,minimum width=17mm] (sf) at (9.0,1.5) {$2J_f$ or 0}; \node[flux,minimum width=17mm] (sr) at (9.0,0) {0 or $2J_r$};
+ \node[store,minimum width=9mm] (c) at (11.6,.75) {$C$};
+ \draw[->] (jf.east) -- (sum); \draw[->] (jr.east) -- (sum); \draw[->] (sum) -- (g);
+ \draw[->] (jf.north) -- ++(0,.35) -| (sf.north); \draw[->] (jr.south) -- ++(0,-.35) -| (sr.south);
+ \draw[->,noisec,thick] (g.east) -- ++(.3,0) |- node[pos=.75,above] {signal} (sf.west); \draw[->,noisec,thick] (g.east) -- ++(.3,0) |- node[pos=.75,below] {inverse} (sr.west);
+ \draw[->] (sf.east) -| node[pos=.25,above] {$+$} (c.north); \draw[->] (sr.east) -| node[pos=.25,below] {$-$} (c.south);
+ \begin{scope}[xshift=127mm,yshift=1mm]
+  \draw[noisec,thick] (0,1.2) -- (0,1.65) -- (.5,1.65) -- (.5,1.2) -- (1.0,1.2) -- (1.0,1.65) -- (1.2,1.65) -- (1.2,1.2) -- (1.8,1.2) -- (1.8,1.65) -- (2.4,1.65);
+  \draw[noisec,thick] (0,.0) -- (.5,.0) -- (.5,.45) -- (1.0,.45) -- (1.0,.0) -- (1.2,.0) -- (1.2,.45) -- (1.8,.45) -- (1.8,.0) -- (2.4,.0);
+  \node[anchor=west,font=\scriptsize] at (-.1,1.88) {forward on}; \node[anchor=west,font=\scriptsize] at (-.1,.68) {reverse on}; \draw[->,quiet] (0,-.25) -- (2.4,-.25) node[pos=.5,below,font=\scriptsize] {time};
+ \end{scope}
+\end{tikzpicture}
+\caption{One generator for a reversible reaction. The forward and reverse currents are switched in opposite phase by a clock whose rate follows their sum. A reaction without a reverse is the special case $J_r=0$.}\label{fig:pair}
+\end{figure}
+
+Table~\ref{tab:comb} tests this design by simulation on the cases where one source per block fails. The remaining differences from the exact values are finite-count effects of the switching, largest for species with few molecules. For a single species with mean 5, the distance to the Poisson distribution is 0.010, compared with 0.067 in Table~\ref{tab:one} when only production is switched, and the skewness is close to the exact value.
+
+\begin{table}[ht]\centering\small
+\setlength{\tabcolsep}{4.5pt}\caption{The combined design on the difficult cases of Tables~\ref{tab:net} and~\ref{tab:sw}. Variances are from simulation, with standard errors up to 0.025 for the combined design. Switching times are calculated.}\label{tab:comb}
+\begin{tabular}{@{}l l ccc@{}}\toprule
+Quantity & Case & exact & one source per block & combined\\\midrule
+var/mean & $C$ removed, never splits: $A$ & 1.06 & 1.69 & 1.03\\
+ & \phantom{$C$ removed, never splits:} $B$ & 1.15 & 1.40 & 1.12\\
+ & \phantom{$C$ removed, never splits:} $C$ & 0.96 & 0.76 & 0.96\\
+ & Chain: $X_1$, $X_2$, $X_3$ & 1.01, 1.00, 1.01 & 1.91, 1.90, 0.94 & 0.97, 0.97, 0.98\\
+ & Dimer removed: monomer, dimer & 0.86, 0.97 & 1.12, 0.62 & 0.83, 0.88\\\addlinespace
+switching time, up & Self-activating gene, first set & 1{,}724 & 4{,}540 & 1{,}830\\
+ & Self-activating gene, second set & 30{,}900 & 273{,}000 & 34{,}300\\\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{What it costs.} The design needs a generator for each reversible pair and for each reaction without a reverse, where the protein chip has four for twenty blocks. This is where a compact generator would help most. The clock must also run faster: at balance its rate is $2J_f$, four times that of the calibration $f=2$, so it reaches its speed limit at lower counts. And conservation is automatic only inside a block. A current that passes from one block to the next, or is taken from the totals, is still a copy. This design has been simulated with ideal switches only, and has not been built.
+
 \section{Smaller points in the published record}\label{sec:other}
 
 Four further points affect how the published comparisons should be read. None changes the conclusions above.
@@ -306,7 +403,7 @@ Four further points affect how the published comparisons should be read. None ch
 
 \section{Conclusions, and tests that would check them}\label{sec:tests}
 
-The chips implement a chemical Langevin equation with too few noise sources. For a single species, or for any network in which every noisy reaction is balanced by its reverse, one source per block is enough, and above about ten molecules the switching does no harm. In the sources read here, every published test that reports numbers is of this kind. As soon as material flows through the network, the variances and correlations are wrong at any count, and the one published waveform of this kind that was analysed here shows the predicted error. MFK does not have this error, but it gives no paths. The transistors' own noise is no substitute, since it is too small and has the wrong correlations. The remedy is a noise source for each reaction, or at least for each direction of flow.
+The chips implement a chemical Langevin equation with too few noise sources. For a single species, or for any network in which every noisy reaction is balanced by its reverse, one source per block is enough, and above about ten molecules the switching does no harm. In the sources read here, every published test that reports numbers is of this kind. As soon as material flows through the network, the variances and correlations are wrong at any count, and the one published waveform of this kind that was analysed here shows the predicted error. MFK does not have this error, but it gives no paths. The transistors' own noise is no substitute, since it is too small and has the wrong correlations. The remedy is to keep the total variables of the later chips, which solve the conservation problem, and to return to the 2009 idea of a source for each flux. A reversible pair can share one source if its strength follows the sum of the two fluxes.
 
 These conclusions rest on a model and on one published run. The following measurements would check them directly.
 
@@ -316,7 +413,7 @@ These conclusions rest on a model and on one published run. The following measur
 \item \textbf{Histogram at 5 to 20 molecules} with at least $54\,m$ independent samples, to test the skewness.
 \item \textbf{A gene with two stable states}, comparing switching times. This is the most sensitive test and the one closest to applications.
 \item \textbf{Generators off}, then on, with the covariance matrix recorded each time. This measures the circuit's own noise and its correlations directly.
-\item \textbf{A second generator on the reverse and removal currents.} If this note is right, it should remove most of the discrepancies. The 2009 thesis already suggests driving two currents from one generator to obtain correlated fluxes~\cite[ch.~7]{mandalthesis}.
+\item \textbf{The combined design of Section~\ref{sec:design}} on one block: forward and reverse currents switched in opposite phase, and a second generator on removal. If this note is right, it should remove most of the discrepancies.
 \end{enumerate}
 
 \section{Limits of this study}

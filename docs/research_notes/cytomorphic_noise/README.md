@@ -7,7 +7,7 @@ Read [cytomorphic_noise.pdf](cytomorphic_noise.pdf); the source is [cytomorphic_
 per reaction. The variances are right when every noisy reaction is balanced by its own reverse, and wrong when there is
 a net flow through the network. Waveforms published in 2016 show the predicted error. The chips are not equivalent to
 mass fluctuation kinetics (MFK). The note also looks at the noise generator published in 2023: it sets the variance
-correctly, but its bandwidth or gain control would need to change for use inside a network.
+correctly, but its bandwidth or gain control would need to change for use inside a network. The last part explains how the limitation arose and simulates a design that avoids it.
 
 ## Reproduce
 
@@ -19,6 +19,7 @@ python networks_study.py
 python bistable.py
 python check_switching.py
 python generator_2023.py
+python combined_design.py
 python make_figures.py
 ```
 
@@ -41,5 +42,6 @@ Keep `OUT_DIR` outside the repository. Only summary statistics are stored in `re
 | `single_species.py`, `networks_study.py`, `bistable.py` | Tables 2, 4 and 7 |
 | `check_switching.py` | Independent simulation of the switching times |
 | `generator_2023.py` | The 2023 generator feeding the capacitor of a log-domain circuit, Table 9 |
+| `combined_design.py` | One generator per flux direction with conserved totals, Table 10 (run after `bistable.py`) |
 | `extract_fig47.py`, `fit_fig47.py` | Waveform recovery and model fits, Tables 5 and 6 |
-| `make_figures.py` | All figures |
+| `make_figures.py` | Figures 1 to 4; the block diagrams are drawn in the LaTeX source |
