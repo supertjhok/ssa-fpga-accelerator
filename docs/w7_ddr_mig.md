@@ -212,8 +212,8 @@ both directions of drift at 24 and 25 XADC counts.
 
 ## Reproduction
 
-Use the same dependencies as [v14](w7_ddr_hp.md#reproduction) and the
-FDFD_PE_ZC706 board tree containing the MIG preset generator and reset RTL.
+Use the same dependencies as [v14](w7_ddr_hp.md#reproduction). The MIG preset
+generator and reset RTL are in [stage3/net10g](../stage3/net10g/README.md).
 Build from `stage3/build/img_w7_ddr_mig_net` with the generated
 `lane_model_pkg.sv` and `build_image.tcl` arguments `1 2 1 32768 0 6`.
 Run the following commands from the repository root.

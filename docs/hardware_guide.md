@@ -79,9 +79,16 @@ developed on Windows and call the `.bat` wrappers. `python -m ssafpga config` sh
 | `SSA_MINGW_BIN` | `C:/msys64/mingw64/bin` | gcc, and the OpenMP library that `lane_a.exe` loads |
 | `SSA_ARM_WORK` | `C:/temp/ssa_arm` | ARM Vitis workspace (`ws/`) and board run files (`run/`) |
 | `SSA_VETH` | | a checkout of verilog-ethernet, commit 77320a9 (images with the 10G network) |
-| `SSA_FDFD_ZC706` | | the folder `boards/zc706` of the FDFD_PE project (10G physical layer, clock chip start-up) |
 
-The FDFD_PE files are not in this repository, so the 10G images cannot be built from a clone alone. More variables:
+The network code for the 10G images is a separate project with an MIT licence. Get the tested version once and set `SSA_VETH`
+to its folder:
+
+```sh
+git clone https://github.com/alexforencich/verilog-ethernet.git
+git -C verilog-ethernet checkout 77320a9471d19c7dd383914bc049e02d9f4f1ffb
+```
+
+The files for the board's own 10G hardware and memory are in [stage3/net10g](../stage3/net10g/README.md). More variables:
 [command reference](command_reference.md#5-environment-variables).
 
 ## 3. Simulate the circuits
@@ -110,17 +117,31 @@ other images, the [image guide](fpga_images.md) links the build notes of each re
 **Image (one per lane size):**
 
 ```
-python stage2/gen_model.py stage0/models/vilar_oscillator.net 50 stage3/build/img_9x16x16_net --configurable 16 16
-cd stage3/build/img_9x16x16_net
-vivado -mode batch -source ../../synth/build_image.tcl -tclargs 9 2 1 16
+python stage2/gen_model.py stage0/models/vilar_oscillator.net 50 stage3/build/img_8x16x16_w5b_net --configurable 16 16
+cd stage3/build/img_8x16x16_w5b_net
+vivado -mode batch -source ../../synth/build_image.tcl -tclargs 8 2 1 16
 ```
 
 The arguments are lanes, `BP`, 1 for the 10G network block, and the lane's reactions. The 10G build
-needs `SSA_VETH` and `SSA_FDFD_ZC706` ([command_reference.md](command_reference.md)). Use lanes 9, 7
-or 5 with sizes 16, 24 or 32 (W5 lanes; 10 × 16 no longer places). The model given to `gen_model.py` only supplies a
+needs `SSA_VETH` ([section 2](#2-tools)). Use 8, 6
+or 5 lanes with sizes 16, 24 or 32. The model given to `gen_model.py` only supplies a
 package for the build; the image runs any model that fits. The build is a full Vivado implementation
-of a nearly full device, so expect a long run. It writes
+of a nearly full device and takes about 40 minutes (DRAM-backed images: over an hour). It writes
 `ssa_zc706.bit` only if timing is met, together with `ssa_zc706_ps7_init.tcl`.
+
+**The images with 9, 7 or 5 lanes** (`img_9x16x16_net`, `img_7x24x16_net`, `img_5x32x16_net`) come from an earlier revision.
+The lanes have since grown, and 9 or 7 of them no longer fit. To build one, check out commit `a588dba` in a separate folder
+and use the same commands with 9, 7 or 5 lanes. That revision reads the board files from a variable: set `SSA_FDFD_ZC706` to
+the folder `stage3/net10g` of a current checkout.
+
+**DRAM-backed images:** build each release from its own commit. Later changes to the lane affect all of them, and an older
+release can then miss the clock target. The commit is the one that added the release's build note, for example for v27:
+
+```
+git log --diff-filter=A --format=%h -- docs/w7_ddr_ext.md
+```
+
+The commits up to and including v40 also need `SSA_FDFD_ZC706`, as above. The current source builds v40 without it.
 
 **ARM programs:** in `$SSA_ARM_WORK`, run `vivado -mode batch -source <repo>/stage3/arm/mk_xsa.tcl`.
 This writes `zc706_ps.xsa`, a PS-only platform. Then run `vitis -s <repo>/stage3/arm/mk_ssarun.py`,

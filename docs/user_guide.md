@@ -270,8 +270,8 @@ The board runs one of several FPGA images. Each suits another kind of network, a
 These are limits of storage; the model's features matter too. The [image guide](fpga_images.md) compares the images.
 
 **Images.** They are not in the Git repository. The supervisor looks for saved images in a folder beside the checkout,
-named like the checkout with `_images` added, or in `SSA_IMAGE_STORE`. Building them needs Vivado, a ZC706 licence and a lot
-of time: [hardware guide](hardware_guide.md). `python -m ssafpga images` checks the saved ones.
+named like the checkout with `_images` added, or in `SSA_IMAGE_STORE`. Building one needs Vivado
+with a licence for the board's FPGA and takes about 40 to 70 minutes: [hardware guide](hardware_guide.md). `python -m ssafpga images` checks the saved ones.
 
 **Connections.**
 

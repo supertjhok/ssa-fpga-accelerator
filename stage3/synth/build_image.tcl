@@ -8,8 +8,8 @@
 # Usage, from a build directory holding lane_model_pkg.sv (gen_model.py --configurable M N):
 #   vivado -mode batch -source <path>/build_image.tcl -tclargs <lanes> [<bp> [<net> <M> [<vxmask>]]]
 # net = 1 adds 10G Ethernet (ssa_zc706_net_top: SFP+ P2, UDP mailbox at 0x4004_0000); it needs the
-# environment variables SSA_VETH (verilog-ethernet, commit 77320a9) and SSA_FDFD_ZC706 (FDFD_PE's
-# boards/zc706: PHY wrapper, gearbox shim, Si5324 start-up, GTX wizard script). M is the lane's
+# environment variable SSA_VETH (verilog-ethernet, commit 77320a9). The PHY wrapper, gearbox shim, Si5324
+# start-up, GTX wizard script and memory controller set-up are in stage3/net10g. M is the lane's
 # reaction count (16, 24 or 32), reported by the image over UDP. vxmask (decimal or 0x..): the lanes built
 # as voxel-slot lanes (lane_a + the diffusion unit; docs/voxel_lane.md); GEOM2 bits 31:16 report it.
 
@@ -77,13 +77,11 @@ if {$auto_service} {
     set image_id "32'h55B60501"
 }
 if {$use_net} {
-    foreach v {SSA_VETH SSA_FDFD_ZC706} {
-        if {![info exists ::env($v)]} { error "net images need the environment variable $v" }
-    }
+    if {![info exists ::env(SSA_VETH)]} { error "net images need the environment variable SSA_VETH" }
     set veth [file normalize $::env(SSA_VETH)]
-    set fdfd [file normalize $::env(SSA_FDFD_ZC706)]
 }
 set here  [file dirname [file normalize [info script]]]
+set net10 [file normalize $here/../net10g]
 set s2    [file normalize $here/../../stage2/rtl]
 set s3    [file normalize $here/../rtl]
 file mkdir reports
@@ -176,16 +174,17 @@ if {$design_b} {
 foreach f {ssa_axil.sv ssa_zc706_top.sv} { read_verilog -sv $s3/$f }
 if {$use_net} {
     if {$design_b >= 6} {
-        source $fdfd/synth/zc706_mig.tcl
-        create_zc706_mig
+        source $net10/synth/zc706_mig.tcl
+        # the board's memory settings come with Vivado
+        create_zc706_mig [file normalize $::env(XILINX_VIVADO)/data/xhub/boards/XilinxBoardStore/boards/Xilinx/zc706/1.5/mig.prj]
         set_property verilog_define SSA_MIG [current_fileset]
-        read_verilog -sv $fdfd/rtl/zc706_ddr_recal.sv
+        read_verilog -sv $net10/rtl/zc706_ddr_recal.sv
         read_verilog -sv $s3/ssa_mig_bridge.sv
     }
-    source $fdfd/synth/zc706_gtx_10g.tcl
+    source $net10/synth/zc706_gtx_10g.tcl
     create_zc706_gtx_10g
-    foreach f {rtl/i2c_master.v rtl/zc706_si5324_init.v} { read_verilog $fdfd/$f }
-    foreach f {rtl/zc706_10g_gearbox_shim.sv rtl/zc706_10g_phy_wrapper.sv} { read_verilog -sv $fdfd/$f }
+    foreach f {rtl/i2c_master.v rtl/zc706_si5324_init.v} { read_verilog $net10/$f }
+    foreach f {rtl/zc706_10g_gearbox_shim.sv rtl/zc706_10g_phy_wrapper.sv} { read_verilog -sv $net10/$f }
     foreach f {
         rtl/eth_mac_10g_fifo.v rtl/eth_mac_10g.v rtl/axis_xgmii_rx_64.v rtl/axis_xgmii_tx_64.v
         rtl/eth_phy_10g.v rtl/eth_phy_10g_rx.v rtl/eth_phy_10g_rx_if.v rtl/eth_phy_10g_rx_frame_sync.v

@@ -156,8 +156,7 @@ only to load the image and start the ARM program once per board session.
 
 - [rtl/ssa_net.sv](rtl/ssa_net.sv): SFP+ cage P2 → 10GBASE-R PHY → MAC → IP/UDP/ARP, from
   verilog-ethernet (commit 77320a9). The PHY wrapper, gearbox shim, Si5324 start-up and GTX wizard
-  script are FDFD_PE's (`boards/zc706`), read from `$SSA_FDFD_ZC706` at build time and not copied
-  here. Board address 169.254.241.2, UDP port 1234, as FDFD_PE.
+  script are in [net10g/](net10g/README.md), copied from FDFD_PE. Board address 169.254.241.2, UDP port 1234, as FDFD_PE.
 - [rtl/ssa_net_mbox.sv](rtl/ssa_net_mbox.sv): a 256 KiB true dual-port mailbox. The PC reads
   and writes it over UDP: write, read (≤ 8 KiB per datagram) and info requests, each one
   idempotent, so a lost reply is simply repeated. The ARM reaches it at 0x4004_0000 over
@@ -210,10 +209,13 @@ only to load the image and start the ARM program once per board session.
   predicted. Over JTAG the same job took 115 s. With the CPU and GPU as well: 4.2 s, against 4.0 s
   predicted ([docs/supervisor_scope.md](../docs/supervisor_scope.md) §8.5).
 
-Build (each in its own directory; see the command reference for `SSA_VETH` and `SSA_FDFD_ZC706`):
+Build (each in its own directory; `SSA_VETH` is described in the [hardware guide](../docs/hardware_guide.md#2-tools)):
 
     vivado -mode batch -source ../../synth/build_image.tcl -tclargs L 2 1 M
     sh stage3/synth/run_net_builds.sh img_9x16x16_net:9:16 img_7x24x16_net:7:24 img_5x32x16_net:5:32
+
+These lane counts fit only at revision `a588dba`. The current source fits 8, 6 or 5 lanes
+([hardware guide](../docs/hardware_guide.md#4-build-an-image-and-the-arm-programs)).
 
 Run:
 

@@ -1274,7 +1274,7 @@ python stage3/run_w7.py --check-server --compare reduction --repeats 2
 python study/w7_ddr.py study/results/w7_repair.json
 ```
 
-Set `SSA_VETH` and `SSA_FDFD_ZC706` as for the other Ethernet builds.
+Set `SSA_VETH` as for the other Ethernet builds.
 The [runner](../stage3/run_w7.py) uses the live server by default.
 `--load` switches once from an idle, restorable SSA image using the
 standard ZC706 system reset, configuration and ARM startup over JTAG.
