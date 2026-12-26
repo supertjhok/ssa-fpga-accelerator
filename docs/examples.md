@@ -2,7 +2,7 @@
 
 Worked runs, in the order a new model would go through them: inspect, simulate, check the RTL, run
 on the board. The original runs date to 2026-12-15, with W7 examples added on 2026-12-21; timings depend on the machine. Setup is
-in [user_guide.md §2](user_guide.md#2-setting-up). The exact-answer test models come from
+in [user_guide.md §2](user_guide.md#2-install). The exact-answer test models come from
 `python stage0/test_models.py`, which writes them to `third_party/converted/tests/`.
 
 ## 1. Inspect a model
@@ -11,6 +11,7 @@ in [user_guide.md §2](user_guide.md#2-setting-up). The exact-answer test models
 $ ssafpga info stage0/models/vilar_oscillator.net
 vilar_oscillator: 9 species, 16 reactions (max order 2)
 lane size 16x16: board image img_9x16x16_net (9 lanes)
+Features  mass_action
 initial counts: DA()=1, DAp()=0, DR()=1, DRp()=0, MA()=0, MR()=0, A()=0, R()=0, C()=0
 reactions:
     0  DA() + A() -> DAp()   c = 1
@@ -102,6 +103,7 @@ wrote d.xml (stochastic style)
 $ ssafpga info d.xml
 dimerisation: 2 species, 2 reactions (max order 2)
 lane size 16x16: board image img_9x16x16_net (9 lanes)
+Features  mass_action
 initial counts: S0=40, S1=0
 reactions:
     0  2 S0 -> S1   c = 0.02

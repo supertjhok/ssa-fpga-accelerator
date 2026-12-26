@@ -91,7 +91,12 @@ SBML ids are written as `S0, S1, …`, so species names do not survive a round t
 ### `ssafpga build-c`
 
 Compiles `stage1/c/lane_a.c` into `stage1/c/lane_a.exe` with `gcc -O2 -fopenmp`. It uses
-`$SSA_MINGW_BIN/gcc.exe` if that exists, and `gcc` from PATH otherwise.
+`$SSA_MINGW_BIN/gcc.exe` if that exists, and `gcc` from PATH otherwise. The other CPU engines, and all of them on
+Linux, are compiled by hand: see the [installation guide](user_guide.md#2-install).
+
+| Option | Effect |
+|---|---|
+| `--lane-b` | Build `stage1/c/lane_b.exe` instead, the software model of the large-network lanes. Some tests and board checks need it. |
 
 ### `ssafpga config`
 
@@ -210,7 +215,7 @@ Run the archived task with the CPU supervisor. Options include `--seed`,
 |---|---|
 | `python stage0/bngnet.py MODEL.net [--json F] [--rssalib F] [--flat F]` | Network statistics; converts to canonical JSON, RSSALib text or the CUDA baseline's flat tables |
 | `python stage0/test_models.py` | Writes the exact-answer test models and `exact.json` into `third_party/converted/tests/` |
-| `python stage0/fetch_third_party.py` | Downloads RSSALib and the Catalyst 2023 benchmark networks into `third_party/` (pinned, SHA-256 checked) |
+| `python stage0/fetch_third_party.py` | Downloads RSSALib and the Catalyst 2023 benchmark networks into `third_party/` at their current versions, and records the commits and SHA-256 checksums in `third_party/MANIFEST.json` |
 | `python compiler/sbml_import.py MODEL.xml [--substance-units U] [--literal \| --convention C] [--json F]` | The SBML import report: each reaction's classification (lane channel or slow path) and warnings |
 | `python compiler/sbml_export.py MODEL.net OUT.xml [--style S] [--volume V]` | As `ssafpga export` |
 | `python compiler/copasi_check.py convention\|reexport\|stats [-n N]` | Cross-checks against COPASI (needs python-copasi and basico) |

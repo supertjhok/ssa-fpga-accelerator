@@ -1,123 +1,112 @@
-# User guide
+# Installation and usage guide
 
-This guide takes a reaction network from a model file to verified results: in software, in RTL
-simulation and on the ZC706 board. Exact options are in the [command reference](command_reference.md)
-and the [Python API reference](python_api.md); [examples.md](examples.md) has worked runs with their
-output.
+How to install the solver, run a first simulation, choose the settings that matter, and read the result. A PC with
+Python and a C compiler is enough. A CUDA graphics card and the ZC706 board are optional.
 
-## 1. Concepts
+1. [What you need](#1-what-you-need)
+2. [Install](#2-install)
+3. [First run](#3-first-run)
+4. [Models](#4-models)
+5. [Choose what to calculate](#5-choose-what-to-calculate)
+6. [Meet a deadline](#6-meet-a-deadline)
+7. [Use it from Python](#7-use-it-from-python)
+8. [Optional engines](#8-optional-engines)
+9. [Use the ZC706 board](#9-use-the-zc706-board)
+10. [Run the tests](#10-run-the-tests)
+11. [When something goes wrong](#11-when-something-goes-wrong)
 
-Start with the supervisor for a new model. It checks the model features against
-available CPU, CUDA and ZC706 engines and can combine independent batches.
-It uses exact methods by default. With a positive bias tolerance, it can also
-evaluate approximate methods against an exact sample.
+All options are listed in the [command reference](command_reference.md) and the [Python API](python_api.md).
+[Examples](examples.md) shows more runs with their output. To simulate the circuits or build FPGA images, read the
+[hardware guide](hardware_guide.md).
+
+## 1. What you need
+
+| Part | Needed for | Notes |
+|---|---|---|
+| Python 3.10 or later | everything | tested with 3.12 and 3.14 |
+| gcc with OpenMP | the CPU engines | on Windows from [MSYS2](https://www.msys2.org) (package `mingw-w64-x86_64-gcc`), tested with 15.2 |
+| Julia, JumpProcesses | one more exact CPU engine, often the fastest | optional, Windows only at present |
+| NVIDIA card, CUDA, Visual Studio Build Tools | the GPU engines | optional, tested on an RTX 4060 Ti with CUDA 12.8 |
+| ZC706 board, 10G network adapter, Vitis | the FPGA engines | optional; also needs a saved [FPGA image](fpga_images.md) |
+
+Windows 11 is the main platform. On Linux the CPU engines work with the commands below (tested on Ubuntu 24.04 with
+`.net` models); energy is not measured there.
+
+## 2. Install
+
+Get the source and install it in place. The `-e` is required, because the package runs programs from the source folder.
 
 ```sh
-ssafpga info stage1/tests/models/decay.net
-ssafpga supervise stage1/tests/models/decay.net 1 --devices cpu --times 0.5 1 --order 2 -n 256 --threads 2 --json decay.json
+git clone https://github.com/supertjhok/ssa-fpga-accelerator.git
+cd ssa-fpga-accelerator
+python -m pip install -e .
 ```
 
-Read `plan` for the predicted costs, `chunks` for completed work and `stats`
-and `se` for moments and standard errors. To inspect a plan before production,
-add `--plan-only`. It can run short pilots. See the [CLI](command_reference.md#ssafpga-supervise-model-t)
-for output selection, uncertainty targets and device restrictions.
+Then compile the CPU engines. They are four C programs. The first simulates an FPGA lane in software; the others are
+the rejection (RSSA) and hybrid engine, tau leaping, and the engine for spatial models.
 
-### Direct-lane concepts
+**Windows** (PowerShell; change the first line if MSYS2 is elsewhere, and set `SSA_MINGW_BIN` to the same folder):
 
-**What is simulated.** A well-mixed reaction network under the chemical master equation, by
-Gillespie's direct method: exact trajectories, one reaction event at a time. Each reaction j has a
-propensity `a_j = c_j × Π_i C(x_i, n_ij)`, where `x_i` are molecule counts, `n_ij` the molecules of
-species i that reaction j consumes and `C` the binomial coefficient. Reactions may have up to two
-reactant molecules (`0 → A`, `A → …`, `A + B → …`, `2A → …`).
-
-**The lane.** The hardware unit is a *lane*: a pipeline that runs 64 trajectories (*slots*)
-round-robin and completes one reaction event per clock. A lane is built for a maximum size of
-M reactions by N species. The model's reactions, stoichiometry, rate constants and end time are
-loaded at run time, so one lane runs any model that fits. A board *image* holds several lanes of one
-size:
-
-| Image | Lanes | Lane size (reactions × species) |
-|---|---:|---|
-| `img_9x16x16_net` | 9 | 16 × 16 |
-| `img_7x24x16_net` | 7 | 24 × 16 |
-| `img_5x32x16_net` | 5 | 32 × 16 |
-
-Since W5 (2026-12-18) the images also run output grids, growth with division and time events
-([board_tier1.md](board_tier1.md)); the 16 × 16 image lost a lane to that (10 → 9). They are driven
-over 10G Ethernet. The older JTAG-only images (`img_10x16x16`, …) predate W5 and no longer match the
-register map.
-
-Each lane can run a different model, as long as it fits the lane size.
-
-**Fixed point.** The lane computes in integer arithmetic:
-- species counts are 17 bits, up to 131,071 (an overflow is flagged, never wrapped);
-- rate constants are stored as a 17-bit mantissa with an exponent (relative error ≤ 2⁻¹⁷);
-- propensities are aligned to 48 bits;
-- `−ln u` and `1/A` come from segmented polynomials.
-
-A precision study chose these formats so that their errors stay below what ensemble statistics can
-resolve; see [stage1/README.md](../stage1/README.md).
-
-**Bit-exact software model.** `stage1/c/lane_a.c` computes exactly what the hardware computes.
-Trajectory i uses random-number stream `first + i` of a seed (xoroshiro128**, streams 2⁶⁴ steps
-apart). Given the same model, end time, seed and stream, the C model, the RTL and the board all give
-the same events, the same end time and the same counts. That has three uses:
-- it is a fast multi-threaded simulator in its own right;
-- it predicts the board's output exactly;
-- every RTL and board run is checked against it, field by field.
-
-**What a trajectory reports.** The lane keeps a trajectory's *end state*: the counts at time T,
-the number of events, and the time of the last event before T. It also reports whether the
-trajectory was absorbed (no reaction could fire any more), plus diagnostic counters. It does not
-record the path. For a time course, run the ensemble once for each T; with the same streams, the
-runs are consistent ([examples.md §5](examples.md#5-a-time-course-from-python)).
-
-**Batch and refill.** In *batch* mode a lane runs its 64 loaded trajectories to T. In *refill*
-mode, each finished slot restarts with the next stream until N more trajectories have run. Every
-finished trajectory is then sent as a *record*, either read over the register bus or written by
-the record DMA into a ring in the ARM's memory. With `--hash`, the ARM keeps only a per-lane hash
-of the records, for runs too big to read back.
-
-## 2. Setting up
-
-Software model only (any machine with Python and gcc):
-
-```
-pip install -e .                 # the ssafpga package and command; numpy, scipy, sympy, python-libsbml
-ssafpga build-c                  # compiles stage1/c/lane_a.exe (gcc -O2 -fopenmp)
-python stage0/test_models.py     # writes the exact-answer test models into third_party/converted/tests
-ssafpga config                   # shows the tool paths in effect
+```powershell
+$env:PATH += ";C:\msys64\mingw64\bin"
+python -m ssafpga build-c
+gcc -O3 -fopenmp study/hybrid.c -o study/hybrid.exe -lm
+gcc -O3 -fopenmp study/tauleap.c -o study/tauleap.exe -lm
+gcc -O3 -fopenmp study/spatial_os.c -o study/spatial_os.exe -lm
 ```
 
-RTL simulation needs AMD Vivado 2026.1 (xsim). The board also needs Vitis 2026.1 and a ZC706
-with a 10G link for jobs and JTAG for programming. Override the development
-paths with these environment variables.
+**Linux.** The names end in `.exe` here too, because the package looks for these names. `build-c` does not work on Linux
+yet, so all four are compiled by hand:
 
-| Variable | Default | Used for |
-|---|---|---|
-| `SSA_VIVADO_BIN` | `C:/AMDDesignTools/2026.1/Vivado/bin` | xvlog, xelab, xsim, vivado |
-| `SSA_VITIS_BIN` | `C:/AMDDesignTools/2026.1/Vitis/bin` | xsdb (board runs), vitis (ARM builds) |
-| `SSA_MINGW_BIN` | `C:/msys64/mingw64/bin` | gcc, and the OpenMP runtime DLL that `lane_a.exe` loads |
-| `SSA_ARM_WORK` | `C:/temp/ssa_arm` | ARM Vitis workspace (`ws/`) and board run files (`run/`) |
-
-The flows were developed on Windows. The Vivado and Vitis calls use the `.bat` wrappers.
-
-To run the tests:
-
-```
-python -m pytest stage1 compiler tests
+```sh
+gcc -O2 -fopenmp stage1/c/lane_a.c -o stage1/c/lane_a.exe -lm
+gcc -O3 -fopenmp study/hybrid.c -o study/hybrid.exe -lm
+gcc -O3 -fopenmp study/tauleap.c -o study/tauleap.exe -lm
+gcc -O3 -fopenmp study/spatial_os.c -o study/spatial_os.exe -lm
 ```
 
-The benchmark networks (multistate, egfr_net and others) and RSSALib, the third-party CPU baseline,
-come from `python stage0/fetch_third_party.py`. It downloads them into `third_party/`, which is not
-committed.
+**Check it.** `python -m ssafpga config` shows the tools it found. `lane_a.exe` must say `ok`. Vivado, Vitis and the
+other paths may be `MISSING`: they are only for the board and for building circuits.
 
-## 3. Models
+After the installation, `ssafpga` works as a command of its own if Python's script folder is on the PATH. Otherwise
+write `python -m ssafpga`, as in this guide.
 
-### BioNetGen `.net`
+## 3. First run
 
-The reaction-network files that BioNetGen writes, with the `parameters`, `species`, `reactions` and
-(optional) `groups` blocks:
+The test model starts with eight molecules, and each decays at rate 1. The expected number at time 1 is 8/e = 2.94.
+
+```sh
+python -m ssafpga info stage1/tests/models/decay.net
+python -m ssafpga supervise stage1/tests/models/decay.net 1 --devices cpu --threads 4 -n 10000 --order 2 --times 0.5 1 --seed 73 --json decay.json
+```
+
+`info` describes the model. `supervise` chooses an engine, runs 10,000 trajectories to time 1 and reports. The part of the
+report that matters most:
+
+```
+plan: rssa_cpu  (predicted 0.1 s, 9 J)
+work: rssa_cpu 10000 (100%)
+model features: mass_action; ran on rssa_cpu (RSSA (exact))
+output grid: 2 times, 0.5 .. 1; shown at t = 1 (Result.at(t) for the others)
+species                 mean                 var
+A()           2.9634 ±0.011        1.8634 ±0.023
+```
+
+- **plan** names the engine chosen, with the time and energy expected. The lines above it list the other plans and why
+  engines were left out.
+- **mean ± standard error.** 2.963 is less than two standard errors from the expected 2.943. A difference of more than three
+  should be rare. The error falls with the square root of the number of trajectories.
+- **decay.json** has everything: all output times, the plan, what ran where, seeds, measured time and energy.
+
+The engine depends on the computer, and another engine gives slightly different numbers. With the same engine and seed the
+result repeats, except with JumpProcesses. The first run of a model takes longer, because the supervisor measures the
+engines. It stores the rates in `logs/supervisor_runs.jsonl`.
+
+To see the choice without running it, add `--plan-only`. To consider all devices, leave out `--devices cpu`.
+
+## 4. Models
+
+**BioNetGen `.net`** files with `parameters`, `species`, `reactions` and, optionally, `groups`:
 
 ```
 begin parameters
@@ -134,204 +123,206 @@ begin reactions
 end reactions
 ```
 
-A reaction line is `index reactants products rate`. Species are 1-based indices and `0` means none.
-Rates may be expressions in the parameters. BioNetGen's rate is the falling-factorial form *without*
-the 1/n! (BioNetGen writes symmetry factors into the rate, as `0.5*kf` above); it is converted to
-the canonical `c_j` on load ([stage0/bngnet.py](../stage0/bngnet.py)).
+A reaction line is `index reactants products rate`. Species are numbered from 1 and `0` means none. Rates may be
+expressions of the parameters. For two equal reactants BioNetGen writes the factor 1/2 into the rate, as above; the
+import takes this into account.
 
-### SBML
+**SBML** Level 2 or 3 (`.xml`, `.sbml`):
 
-SBML Level 2 or 3 (`.xml` or `.sbml`), read through python-libsbml ([compiler/](../compiler/README.md)):
-- **Kinetic laws:** each law is taken as the rate in substance units per time. A polynomial law is
-  rewritten in the falling-factorial basis, and every positive term of order ≤ 2 becomes a lane
-  channel.
-- **Deterministic mass action:** `k*A^2` for `2A → …` is read as mass action and gives a warning;
-  `--convention literal` takes it literally.
-- **COPASI:** `--convention copasi` reproduces COPASI's stochastic reading of laws.
-- **Units:** `--substance-units` overrides the declared substance unit (item or mole).
-- **Other features** are preserved in the model IR. `ssafpga info` reports
-  unsupported constructs. Higher orders, rules and events require compatible
-  engines. Check the [feature matrix](work_plan.md) for coverage.
+- A kinetic law is read as the rate in units of substance per time. `k*A^2` for `2A → …` is read as mass action, with a
+  warning. `--convention literal` takes it literally, and `--convention copasi` reads all laws as COPASI does.
+- `--substance-units item` or `mole` overrides the unit in the file.
+- `python -m ssafpga export MODEL OUT.xml` writes a plain network as SBML.
+- Features and limits: [compiler/README.md](../compiler/README.md).
 
-Use `ssafpga export` to write a plain network as SBML. The stochastic style
-keeps counts in items. The deterministic style uses concentrations in moles.
+`python -m ssafpga info MODEL` lists the features of a model and anything unsupported. Growth, division, events, nonlinear
+rate laws and spatial models run on some engines only; the [work plan](work_plan.md#2-status-by-layer-updated-2026-12-21-w7-in-progress) has the table.
 
-### Will it fit?
+## 5. Choose what to calculate
 
-The direct lanes take up to 32 reactions and 16 species. For plain mass-action
-models through order four, the supervisor can route larger networks to W7.
-The five-lane array fits 4,096 reactions and 512 species per model.
-Larger coupled models can use a DDR image.
-The [image guide](fpga_images.md) compares releases by capacity,
-hardware ID, ARM server and workload. W7 v27–v40 fit up to 61,440
-reactions and 4,096 species. The supervisor normally chooses between
-v27 and v28 using the [activity classifier](w7_activity.md).
-These limits describe storage. Rate ranges, dependencies, requested outputs and
-other features still affect eligibility. Use `ssafpga info MODEL` for a geometry
-hint and `ssafpga supervise MODEL T --plan-only` for actual choices.
+| You want | Option |
+|---|---|
+| a fixed number of trajectories | `-n 10000` (the default) |
+| values at several times | `--times 1 2 5 10` (the last one must be the end time) |
+| only some species or observables | `--outputs "A()" "B()"` |
+| mean and variance only | `--order 2` (default: up to the fourth moment) |
+| the fastest plan, or the one with least energy | `--weight 0` or `--weight 1` (default 0.5) |
+| certain devices only | `--devices cpu gpu` |
+| fewer CPU threads | `--threads 8` (default 20: set it to what your CPU has) |
+| the complete distribution or single end states | `simulate MODEL T --traj ends.csv`, see below |
+| results as a table | `--csv FILE` or `--hdf5 FILE` (HDF5: `pip install -e ".[hdf5]"`) |
 
-### Optional USB power meter
+**Exact or approximate.** Only exact methods are used unless you allow an error with `--accuracy`. For example, `0.05`
+accepts a bias of 0.05 standard deviations in the mean and 5% in the variance. The supervisor may then use
+an approximate method. It compares the result with separate exact trajectories and, if the check fails, runs the job again
+with an exact method. The standard errors of the report describe the sampling noise only. Details:
+[checking an approximation](python_api.md#checking-an-approximation).
 
-If CH1 of a GW Instek GPP-3323 powers only the board, install the `meter`
-extra and add `--board-meter auto` to `ssafpga supervise`. Use `--board-meter
-COM4` to select a specific port. The supply stays at its existing settings.
-Use a multi-second ensemble for [energy per accepted reaction](python_api.md#measuring-zc706-input-energy).
+**Stop when the means are precise enough:** `--stop-atol` ([statistical stopping](stopping.md)).
 
-## 4. Simulating in software
+**Single trajectories.** `simulate` runs the C program of an FPGA lane. It takes up to 32 reactions and 16 species, and its
+result equals that of the hardware bit for bit.
 
-```
-ssafpga simulate MODEL T -n 20000                  # mean and variance of every species at T
-ssafpga simulate MODEL T -n 1000 --traj ends.csv   # each trajectory's end state
+```sh
+python -m ssafpga simulate stage0/models/vilar_oscillator.net 5 -n 2000
+python -m ssafpga simulate stage0/models/vilar_oscillator.net 5 -n 1000 --traj ends.csv
 ```
 
-- `--seed` and `--first` select the random streams: trajectory i uses stream `first + i`. Reusing a
-  seed and streams reproduces a run exactly, as does running the same trajectories on the board.
-- `--threads` limits the OpenMP threads; the default is all cores.
-- **Flags:** the summary prints any nonzero diagnostic counters.
-  - `overflow`: a count passed 17 bits.
-  - `negative`: an update would have made a count negative.
-  - `truncated_to_zero`: a nonzero propensity fell more than 48 binades below the largest and was
-    treated as zero.
-  - `stalls`: a waiting time rounded to zero in the time format (time did not advance on that event).
-  Any of these means the model is outside the formats' validated range; rerun such a model in a
-  float simulator for comparison.
+The second command writes one line per trajectory: number of events, time of the last event and the final counts. If the
+report shows a nonzero `overflow`, `negative`, `truncated_to_zero` or `stalls`, the model is outside the number range of the
+hardware: use `supervise --devices cpu` for it.
 
-From Python, `simulate()` and `trajectories()` return the same data as objects
-([python_api.md](python_api.md)).
+## 6. Meet a deadline
 
-**How fast:** on long runs the C model reaches about 1.5 × 10⁸ events/s on a 20-thread workstation
-for small models. The board runs at 1–2 × 10⁹ events/s on a few watts of FPGA power.
+`--deadline 0.5` excludes plans that are expected to take longer than 0.5 s. An expected time can be exceeded, though. Add
+the probability with which the deadline must be met, and the supervisor accepts only plans for which it can state a
+completion time at that probability:
 
-## 5. Checking the RTL
-
-```
-ssafpga check MODEL T                                    # a lane built for this model only
-ssafpga check MODEL T --size auto                        # the configurable lane of the image that fits
-ssafpga check-top --size 16 16 A.net:5 B.net:2           # the multi-lane top, one model per lane
-ssafpga check-top --size 16 16 A.net:5 --refill 64 --dma 12
+```sh
+python -m ssafpga supervise MODEL T -n 585 --deadline 0.5 --deadline-p 0.99
 ```
 
-- **`check`:** writes the model package, runs one lane in xsim until all 64 slots reach T, runs the
-  C model on the same streams, and compares every field of every slot.
-- **`check-top`:** does the same for the whole top through its register bus. Its program is the same
-  one the ARM runs on the board: model loads, slot loads, a command to a running lane that must be
-  refused, run, drain, and readout.
-- **Run time:** an xsim run takes seconds to minutes; it grows with the number of events.
-- **Build files:** builds go to `stage2/build/` (not committed) and are reused when a run repeats.
+The time covers the job as the PC sees it, without the analysis at the start. The supervisor has two ways to know it:
 
-## 6. Running on the board
+- **Calculated**, for small networks on the FPGA's direct lanes. A short pilot in software gives the distribution of the
+  numbers of events, and from it follows the run time. The job itself need not have run before. Only the share of the
+  PC and the network is taken from earlier board jobs (111 of them for 99%).
+- **Observed**, for any engine: from the times of earlier runs of the same job. 90% needs at least 9 runs, 99% needs 99 and
+  99.9% needs 999.
 
-### Choose and reuse a 10G image
+If neither is possible, the job runs anyway and the report gives the reason. A late job is never cut short, because that
+would distort the statistics. A deadline does not make a CPU or GPU run more regular: it only says what can be expected.
 
-Run `ssafpga images` to check the saved bundles. The supervisor can load a
-matching bitstream and ARM server, then reuse the resident image for further jobs.
-Connect the SFP+ link for job submission and readout. JTAG is needed for cold
-programming. See [saved releases](../stage3/README.md#saved-10g-images)
-for building and archiving the matching files.
+This script collects the runs for a completion time at 90% on the CPU:
 
-For the large-network example, fetch the Catalyst models once, check the layout
-offline, then run a board-only ensemble.
+```python
+from ssafpga import Model, Preferences, Session
+
+if __name__ == "__main__":
+    model = Model.load("stage0/models/vilar_oscillator.net")
+    prefs = Preferences(devices=("cpu",), n=200, order=2, threads=4, deadline_s=5.0, deadline_p=0.9, metering="off")
+    with Session(model, 5.0, prefs) as job:
+        for seed in range(14):
+            result = job.run(seed)
+    print(result.plan.promise.describe())   # for example: 94.36 ms at 90 %, observed in 12 earlier runs
+```
+
+The conditions and the measured reliability are in [finishing-time promises](supervisor_scope.md#86-finishing-time-promises).
+
+## 7. Use it from Python
+
+```python
+from ssafpga import Model, Preferences, run
+
+if __name__ == "__main__":                      # needed on Windows, because some engines start worker processes
+    model = Model.load("stage1/tests/models/decay.net")
+    prefs = Preferences(devices=("cpu",), threads=2, n=256, order=2, outputs=("A()",))
+    result = run(model, T=1, prefs=prefs, times=(0.5, 1), seed=73)
+    for t in result.times:
+        point = result.at(t)
+        print(t, point["stats"]["mean"][0], point["se"]["mean"][0])
+```
+
+Use a `Session`, as in section 6, when the same model runs many times: it analyses the model once and keeps the engines
+ready. The [Python API](python_api.md) describes all functions. More for particular tasks:
+
+- [Fit rate constants](forward.md) to measured means (`ForwardModel`, or the `fit` command).
+- [Exchange experiments and results](exchange.md) with other tools: SED-ML/OMEX, COPASI, CSV, HDF5.
+- [Adaptive hybrid method](mfk_hybrid.md) for networks with fast and slow reactions, on the CPU or the [GPU](cuda_mfk.md).
+
+## 8. Optional engines
+
+**JumpProcesses (CPU).** Install Julia from the Microsoft Store (`winget install julia -s msstore`), then its packages once:
+
+```powershell
+julia --project=stage0/julia -e "using Pkg; Pkg.instantiate()"
+```
+
+The supervisor finds it at the next start. Julia compiles for some time at the first use of a model.
+
+**GPU.** Install the CUDA toolkit and the Visual Studio 2022 Build Tools, then run `stage0\cuda\build.bat`. The file
+compiles for the RTX 40 series. For another card, change `sm_89` in it to the card's architecture.
+
+**Larger example networks.** EGFR, BCR and others come from the authors' repositories:
 
 ```sh
 python stage0/fetch_third_party.py
-ssafpga partition third_party/catalyst_models/BCR.net 0.1
-ssafpga supervise third_party/catalyst_models/BCR.net 0.1 --devices board -n 16 --seed 73 --json bcr.json
 ```
 
-On v12 through v40 the FPGA generates proposals, consumes per-stream random numbers and
-decides acceptance. Check `chunks[].w7` in the JSON for the image ID, resident
-blocks, hits, misses and timing. On v12 and v13 the ARM services cold lookups.
-The [v14 controller](w7_ddr_hp.md) reads the selected descriptor directly
-from PS DDR. [Version 15](w7_ddr_mig.md) uses the PL SODIMM for cold
-descriptors and dependency lists with automatic thermal recalibration.
-[Version 16](w7_ddr_pipe.md) prefetches dependency lines and overlaps
-descriptor reads with subsequent searches. It supports five resident
-blocks. [Version 17](w7_ddr_flow.md) overlaps proposal rounds and reports
-cycles spent issuing, draining, waiting for cold reads and servicing
-repairs. Versions 13 through 40 handle deferred bound repairs in
-the FPGA. Repeating a job reuses the compiled model and adapts block
-residency from prior selections. Compare `upload_s`, `warm_tables` and
-`pin_history` to see which work was reused.
-[The W7 measurements](w7_design_b.md#ddr-proposal-measurements) separate
-staging, simulation and 10G overhead.
+This downloads five networks (MIT licence) and the RSSALib source (GPL-3.0) into `third_party/`. It takes the current
+version of each and writes the commit and the checksums to `third_party/MANIFEST.json`.
 
-### Direct-lane images and ARM programs
+**Energy.** On Windows the report includes CPU energy, and GPU energy for NVIDIA cards. The energy of the board can be measured
+with a GW Instek GPP-3323 supply: `pip install -e ".[meter]"` and `--board-meter auto`
+([details](python_api.md#measuring-zc706-input-energy)).
 
-The bitstreams and ARM executables are build products, not committed. Build them once.
+## 9. Use the ZC706 board
 
-**Image (one per lane size):**
+The board runs one of several FPGA images. Each suits another kind of network, and the supervisor picks one that fits:
 
-```
-python stage2/gen_model.py stage0/models/vilar_oscillator.net 50 stage3/build/img_9x16x16_net --configurable 16 16
-cd stage3/build/img_9x16x16_net
-vivado -mode batch -source ../../synth/build_image.tcl -tclargs 9 2 1 16
-```
-
-The arguments are lanes, `BP`, 1 for the 10G network block, and the lane's reactions. The 10G build
-needs `SSA_VETH` and `SSA_FDFD_ZC706` ([command_reference.md](command_reference.md)). Use lanes 9, 7
-or 5 with sizes 16, 24 or 32 (W5 lanes; 10 × 16 no longer places). The model given to `gen_model.py` only supplies a
-package for the build; the image runs any model that fits. The build is a full Vivado implementation
-of a nearly full device, so expect a long run. It writes
-`ssa_zc706.bit` only if timing is met, together with `ssa_zc706_ps7_init.tcl`.
-
-**ARM programs:** in `$SSA_ARM_WORK`, run `vivado -mode batch -source <repo>/stage3/arm/mk_xsa.tcl`.
-This writes `zc706_ps.xsa`, a PS-only platform. Then run `vitis -s <repo>/stage3/arm/mk_ssarun.py`,
-which builds:
-- `ssarun` on core 0, which runs the program;
-- `pwrmon1` on core 1, the power logger.
-
-Both build at -O2; the Vitis template's default -O0 is 3–4× slower.
-
-### Low-level JTAG diagnostic
-
-The following example uses a separate register-test build and `ssarun`.
-For production jobs on the 10G images use [the supervisor](#choose-and-reuse-a-10g-image).
-
-```
-ssafpga board --size 32 16 --lanes 5 --program \
-    stage1/tests/models/chain15.net:20 stage0/models/vilar_oscillator.net:50 dimer.net:10
-```
-
-1. `--program` resets the whole Zynq (`rst -system`) and loads the image's bitstream. Needed after
-   power-up and when switching images.
-2. The PC encodes the run as a bus program and writes it into the ARM's DDR over JTAG, together
-   with a control block.
-3. ARM core 0 executes the program.
-4. The PC waits, reads the output back, and checks every slot or record against the C model.
-
-Lanes beyond those given stay idle. Lane l uses seed 1 and first stream 64 × l unless the spec says
-otherwise (`MODEL:T:SEED:FIRST`).
-
-Refill runs:
-- `--refill N`: each lane runs 64 + N trajectories.
-- `--dma 24`: the record DMA writes records into a 16 MB ring. Without it, the ARM drains records
-  over the register bus, about 8× slower for short trajectories.
-- `--hash`: the ARM keeps hashes instead of records. Runs of billions of events can be checked this
-  way.
-- `--power 8`: core 1 logs the FPGA's supply rails, after an 8 s idle baseline.
-- `--json FILE`: keeps the run's numbers.
-
-The verdict line is `PASS` or `FAIL`, followed by events, board time and events/s.
-
-### When something goes wrong
-
-| Symptom | Cause and fix |
+| Network | Image |
 |---|---|
-| `no verdict`, ARM status not `0x600d` | The ARM program did not finish: rerun with `--program`. After loading a different image, S_AXI_HP0 can wedge; only a full Zynq reset clears it, which `--program` does. |
-| A slot keeps the previous run's state | Lanes keep state between programs. Each program starts with `RUN = 0`; `--pl-reset` also pulses the PL reset. |
-| DMA run times out (ARM error 6) | HP0 wedge, as in the first row: `--program`. |
-| xsdb refuses PL register reads | Use `mrd -force` when reading by hand. |
-| JTAG busy | Another hw_server or xsdb holds the cable (the board may be shared): close it first. |
+| up to 32 reactions and 16 species | direct lanes, 5 to 9 of them |
+| up to 4,096 reactions and 512 species | five lanes with the whole network on the chip |
+| up to 61,440 reactions and 4,096 species | one engine with the network in the board's DRAM |
+| small networks on a grid | four spatial lanes |
 
-More board traps, and how each was found, are in [stage3/README.md](../stage3/README.md).
+These are limits of storage; the model's features matter too. The [image guide](fpga_images.md) compares the images.
 
-## 7. Where to go next
+**Images.** They are not in the Git repository. The supervisor looks for saved images in a folder beside the checkout,
+named like the checkout with `_images` added, or in `SSA_IMAGE_STORE`. Building them needs Vivado, a ZC706 licence and a lot
+of time: [hardware guide](hardware_guide.md). `python -m ssafpga images` checks the saved ones.
 
-- [command_reference.md](command_reference.md): every command and script, with options.
-- [python_api.md](python_api.md): the Python API.
-- [examples.md](examples.md): worked examples with real output.
-- [stage2/README.md](../stage2/README.md): how the lane works, the register map
-  ([stage2/rtl/ssa_regs.sv](../stage2/rtl/ssa_regs.sv)), and the record DMA.
-- [stage3/README.md](../stage3/README.md): board results, power, and traps.
-- [design_space.md](design_space.md) and [literature_survey.md](literature_survey.md): design choices
-  and prior work.
+**Connections.**
+
+1. SFP+ port P2 of the board to a 10G adapter of the PC. The board has the address 169.254.241.2. The adapter needs an address
+   in the same range, 169.254.x.x with mask 255.255.0.0, which Windows normally assigns by itself.
+2. If several adapters use this range, set `SSA_NET_LOCAL` to the address of the right one.
+3. USB cable to the JTAG port, for loading images. Set `SSA_VITIS_BIN` if Vitis is not in its usual folder.
+
+**Run.**
+
+```sh
+python -m ssafpga supervise stage0/models/vilar_oscillator.net 5 --devices board -n 20000 --plan-only
+python -m ssafpga supervise stage0/models/vilar_oscillator.net 5 --devices board -n 20000
+```
+
+The first command only shows the plan. The second loads the image over JTAG if another one is on the board, which takes one
+to two minutes, and then sends the job over the network. Later jobs reuse the loaded image. Loading replaces whatever is
+running on the board.
+
+## 10. Run the tests
+
+The complete test suite needs all of this once:
+
+```sh
+python -m pip install -e ".[test]"
+python -m ssafpga build-c --lane-b
+python stage0/test_models.py
+python stage0/fetch_third_party.py
+```
+
+`build-c --lane-b` compiles one more C model and does not replace the commands of section 2. Then:
+
+```sh
+python -m pytest stage1 compiler tests
+```
+
+It takes about three minutes. Tests of optional tools that are not installed are skipped. No test uses the board.
+
+## 11. When something goes wrong
+
+| Message or symptom | Cause and remedy |
+|---|---|
+| `lane_a.exe` is missing | Compile the engines ([section 2](#2-install)). |
+| `supervise` stops with "file not found" (`WinError 2`) | One of the three programs in `study/` is not compiled ([section 2](#2-install)). |
+| `No module named 'numpy'` after setting the PATH | The MSYS2 folder comes before your Python on the PATH and has a Python of its own. Add it at the end, as in section 2. |
+| gcc ends at once without a message | Its folder is not on the PATH, so it does not find its own DLLs. |
+| undefined reference to `log` or `pow` | `-lm` is missing at the end of the gcc command. |
+| A plan does not contain the engine you expect | The line that starts with "analysis" names the reason for each engine left out. |
+| The board is not used | Run `python -m ssafpga images`, then `supervise MODEL T --devices board --plan-only` and read the reason. |
+| The board does not answer | Check its power, the SFP+ link and `SSA_NET_LOCAL`. |
+| JTAG is busy | Another Vivado or Vitis tool holds the cable. Close it first. |
+| No completion time is given | Too few earlier runs, or the times changed. The report gives the reason ([section 6](#6-meet-a-deadline)). |
+
+Problems of the low-level board tools are in the [hardware guide](hardware_guide.md#when-something-goes-wrong).

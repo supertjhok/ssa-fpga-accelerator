@@ -1,8 +1,8 @@
 # Python API
 
 Install with `python -m pip install -e .` in a checkout. The package uses the compiler
-and stage code in place. Use `ssafpga build-c` for the direct-lane C engine. See the
-[setup guide](user_guide.md#2-setting-up) for optional engines and hardware tools.
+and stage code in place. The CPU engines must be compiled once. See the
+[installation guide](user_guide.md#2-install), which also covers the optional engines.
 
 ## Run an ensemble
 
@@ -364,6 +364,7 @@ rates); `model` is then the expanded network (`study/spatial.py`).
 | `board_meter` | None | GPP-3323 CH1, `"auto"` or a USB serial port |
 | `devices` | ("cpu", "gpu", "board") | |
 | `threads`, `pilot_s`, `fallback_exact` | 20, 3.0, True | |
+| `cpu_alternatives` | True | Consider plans with every exact CPU engine. False considers only the one with the highest rate. |
 | `split_cpu_kdt`, `split_gpu_kdt` | 0.05 | Maximum initial per-face hop rate times the ordinary split step |
 | `split_cpu_levels`, `split_gpu_levels` | 0 | Extra geometric startup cuts for IR lattices, integer 0 through 20 or `"auto"` |
 | `board_vx_kdt`, `board_vx_levels` | 0.05, 0 | Voxel lane step in integrated diffusion time and startup cuts, 0 through 7 or `"auto"` |

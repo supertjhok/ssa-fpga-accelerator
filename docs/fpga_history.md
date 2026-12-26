@@ -1,0 +1,290 @@
+# FPGA release history
+
+What changed in each release of the DDR-backed FPGA image (W7), with the measurements made at the time, newest
+release first and followed by the comparisons between releases. To choose an image, read the
+[image guide](fpga_images.md). For current measurements on all devices, read the
+[device comparison](device_comparison.md).
+
+Rates are accepted reaction events per second. "Warm" means that the image and the model were already loaded.
+
+## How the large-network engine developed
+
+For large coupled networks, a mass fluctuation kinetics (MFK)
+pilot estimates activity and helps choose blocks. The FPGA generates proposals and random
+draws, selects reactions and tests acceptance. [Version 17](w7_ddr_flow.md)
+starts a new round every 50 clocks while proposals hit resident blocks and
+bounds hold. [Version 16](w7_ddr_pipe.md)
+overlaps PL DRAM reads with reaction searches and prefetches dependency lines
+during population scans. The [v15 image](w7_ddr_mig.md)
+reads cold descriptors and dependency lists from the PL DDR3 SODIMM. It
+monitors die temperature and restores the model from PS DDR after recalibration.
+The [v14 image](w7_ddr_hp.md) fetches cold descriptors through HP0.
+The [v13 fallback](w7_ddr_auto.md) uses the ARM for misses.
+Repeated runs reuse compiled models, adjust block
+residency from measured proposals and skip uploads when the board already
+holds the same model.
+
+## Measurements by release
+
+Accepted events per second on the physical ZC706 at 200 MHz. Host rates include 10G
+communication with the image already running. The DDR comparison reuses an uploaded model.
+
+| Workload | Configuration | Host rate |
+|---|---|---:|
+| [egfr_net](w7_design_b.md#autonomous-five-lane-service) | Five resident lanes, v10 | 582.9 M/s |
+| [multisite2](w7_design_b.md#autonomous-five-lane-service) | Five resident lanes, v10 | 295.4 M/s |
+| [BCR](../study/results/w7_ddr_pl_bcr16.json) | ARM proposals, v12 | 0.734 M/s |
+| [BCR](../study/results/w7_ddr_pl_bcr16.json) | FPGA proposals, four resident blocks, v12 | 17.414 M/s |
+| [BCR](w7_ddr_auto.md#zc706-measurements) | Autonomous repair, four reused blocks, v13 | 19.107 M/s |
+| [BCR](w7_ddr_hp.md#four-block-follow-up) | Direct HP0 reads, four reused blocks, v14 | 20.839 M/s |
+| [BCR](w7_ddr_mig.md#zc706-results-over-10g) | PL DDR3, four reused blocks, v15 | 20.677 M/s |
+| [BCR](w7_ddr_pipe.md#zc706-results-over-10g) | Pipelined PL DDR3, four reused blocks, v16 | 20.770 M/s |
+| [BCR](w7_ddr_flow.md#zc706-results-over-10g) | Overlapping rounds, four reused blocks, v17 | **43.804 M/s** |
+| [BCR](w7_ddr_wide.md#zc706-results-over-10g) | Concurrent cold search, four reused blocks, v18 | **43.749 M/s** |
+| [61,440-reaction decay](../study/results/w7_wide_18_decay60.json) | Five resident blocks, v18 | 2.716 M/s |
+| [61,440-reaction decay](../study/results/w7_prefetch_19_decay60.json) | Concurrent repair reads, v19 | 3.235 M/s |
+| [61,440-reaction decay](../study/results/w7_pair_20_decay60.json) | Paired cold selection, v20 | 4.456 M/s |
+| [61,440-reaction decay](../study/results/w7_quad_21_decay60.json) | Four-way cold selection, W7 v21 | **5.337 M/s** |
+| [61,440-reaction decay](../study/results/w7_burst_22_decay60.json) | Eight-way cold selection and pipelined repair, W7 v22 | **6.440 M/s** |
+
+[W7 v28](w7_ddr_sparse.md) tightens rejection bounds for sparse
+low-copy networks. On full FcεRI at T=100, warm 10G throughput rose from
+38,191 to **726,123 accepted events/s**, and board energy fell from 424.4
+to **20.3 µJ/event**. Use `--sparse` for v28. Its 166.67 MHz clock costs
+about 16% on EGFR and BCR, where the 200 MHz v27 image remains faster.
+The [supervisor](w7_activity.md) uses population counts and
+reaction rates to choose the DDR image. The [population rule](w7_holdout.md)
+missed fast reactions involving fixed or initially empty reactants in
+Jak2 and APC. The new selector detects excess padding in both Jak2 inputs
+and runs a bounded C pilot for APC. It keeps BCR and EGFR on v27.
+Reuse a `Session` to pay the classification cost once per model snapshot.
+
+The [bounded MFK layout pilot](w7_layout.md) limits planning to
+64 accepted steps and 512 derivative evaluations. Across 15 published
+network and horizon combinations on the ZC706 over 10G, summed cold
+execution time fell from 311.14 to 40.71 s with the matching images
+already loaded. Fyn at T=100 fell from 152.01 to 2.61 s. The FPGA still
+simulates the complete network to the requested horizon.
+
+For repeated 10G runs, set `Preferences(board_runs=6)` in a reusable
+`Session` to budget for six calls. [Adaptive partition refinement](w7_refine.md)
+uses FPGA proposal and repair counters to choose page boundaries and
+resident blocks. Warm throughput improved 34% for Lyn 745 and 27% for
+Fyn at T=10. Across all 15 published cases, the measured six-call gain
+was only 0.8%. The default keeps the original layout policy.
+
+[W7 v40](w7_rapid.md) shortens proposal rounds from 50 to 42 clocks
+and fetches dependency lines during population scans. On the ZC706 over
+10G, throughput across five prepared models rose 12.0% over v39 including
+switches, repeats and rate edits. On the 58,276-reaction FcεRI model,
+repeat throughput rose 9.6%. Rate edits on Lu and Jia took longer on
+average. Select `images.W7_DDR_RAPID` to use the new image.
+
+[W7 v39](w7_restore.md) tracks changed selector groups and restores
+only population slots that need initialization or differ from their next
+starting values. On the ZC706 over 10G, FcεRI two-rate throughput improved
+2.36% over v38. Unchanged repeats on that network were essentially flat.
+Lu and Jia benefited most from lower setup cost across many short runs.
+The report covers all five models, including thermal recovery times.
+
+[W7 v38](w7_offset.md) updates descriptor pairs at arbitrary PL DDR
+addresses. Changing one late FcεRI rate on the ZC706 over 10G reduced
+writes from 45,852 lines to two and median 16-trajectory elapsed time
+from 215.03 to 186.52 ms. A two-rate edit shared across 96 trajectories
+improved throughput by 2.2% in matched repeat trials. The report includes
+the original runs with thermal recovery and all five published models.
+
+[W7 v37](w7_resident.md) keeps up to 16 packed networks or parameter
+versions in PS DDR. Call `plan.with_rates({index: new_rate})` to create a
+trial with the same topology, volume laws and layout. The ARM can switch
+models or apply a short list of edits without another full upload.
+
+[W7 v36](w7_compiled.md) caches compiled networks and volume
+descriptors across Python sessions. The ARM checks whether the requested
+model is still staged before the host skips an upload. Select
+`variant=images.W7_DDR_COMPILED` in `w7_envelope.compile_model` to use it.
+
+[W7 v35](w7_groups.md) lets the ARM schedule up to 256 independent
+trajectory groups per 10G job once interval selection settles. On the
+five-model first-use panel the same FPGA bitstream ran the ensembles
+in 5.863 s versus 6.852 s on v34. Most of the savings came from Lu and
+Jia, each with 4,096 trajectories. Use the v35 server and
+`plan.run_groups(link, seeds)` to opt in.
+
+[Interval selection](w7_intervals.md) on the [W7 v34 image](w7_envelope.md)
+uses FPGA proposal counts and setup traffic to choose between 1 and 32
+intervals. Matching ensembles reuse local counter history. The compiler
+packs each rate once and skips layout search for networks that fit in
+the resident pages. Use `ssafpga.w7_envelope.compile_model` for this
+experimental path.
+
+[W7 v32 and v33](w7_boundary.md) offer two ways to reduce the cost
+of time-varying volumes. v32 updates affected bounds between intervals.
+v33 can evaluate a programmable rate multiplier at each proposed event
+time on the FPGA. Both retain the DDR-backed network and 16 trajectory
+slots. Use `ssafpga.w7_thinning.compile_model` to opt into the v33 path.
+
+[W7 v31](w7_volume.md) adds an experimental Python and ARM path
+for time-varying compartment volumes on the v30 FPGA. It approximates
+linear and exponential volume laws with interval-averaged reaction rates.
+The report compares growth models with continuous moment equations and
+tests additional volume perturbations on EGFR, FcεRI and ST against
+CPU thinning. Select this approximation explicitly with
+`ssafpga.w7_volume.compile_model`.
+
+[W7 v30](w7_ddr_parallel.md) skips provably zero propensity
+products and interleaves two repair pipelines. On the ZC706 over 10G,
+the 15 published network and horizon cases took 97.48 s versus 102.57 s
+on v29, a 5.2% gain in aggregate end-to-end throughput. Set
+`SSA_W7_PARALLEL=1` to prefer the archived image. Three additional
+[fixed-compartment models](w7_compartments.md) matched the C
+reference on every final species count.
+
+[W7 v29](w7_ddr_overlap.md) overlaps population scans with the
+previous repair row and reports evaluations and mass changes per block.
+Across 15 published network and horizon combinations on the ZC706 over
+10G, aggregate end-to-end throughput rose 10.7% over v27/v28. The six
+long cases gained 15.5%. Short runs varied with host setup, and the two
+dense models ran faster on the v27 device. Set `SSA_W7_OVERLAP=1` to
+prefer an archived v29 image for DDR jobs.
+
+[W7 v27](w7_ddr_ext.md) runs the full 58,276-reaction, 3,744-species
+FcεRI network. On the ZC706 over 10G, ARM batching and lossless readback
+raised median end-to-end throughput from 40.22 to 45.40 M events/s on
+EGFR and from 40.20 to 45.20 M events/s on BCR. The report includes
+power, recalibration costs, CPU co-runs and the low acceptance rate on
+FcεRI. Select the image with `--ext` in the DDR board tool.
+
+[W7 v26](w7_ddr_guard.md) records the first FPGA fault, enables
+memory banks on demand and starts cold selection earlier. In fresh
+10G measurements versus v25, idle PL core and BRAM power fell from
+**4.735 to 3.402 W**. On 1,024 trajectories of the 61,440-reaction
+decay case, warm file-to-JSON time fell from **3.235 to 3.159 s** and
+board input energy from **2.963 to 2.579 µJ/event**. Select the archived
+diagnostic image with `--guard` in the W7 board tools.
+
+[W7 v25](w7_ddr_compact.md) adds programmable compact repair records
+and a 16-way group search. On the ZC706, 61,440-reaction strided repair
+reached **2.047 M events/s** (+27% over v24). Gross PL core and BRAM
+energy fell 8% and board energy fell 19% per event. BCR and coupled
+EGFR used more energy. The supervisor still prefers v24 after an
+[intermittent FPGA fault](w7_ddr_compact.md#verification-and-open-issue)
+on v25. Both images are available separately.
+
+[W7 v24](w7_ddr_window.md) expands programmable repair prefetch to
+32 tokens sharing seven reads. At 61,440 reactions, staged throughput
+rose **10.3%** on long repairs and **8.5%** on strided repairs versus
+v23. For 1,024 diffuse decay trajectories, median file-to-JSON time
+fell from **3.426 to 3.333 s**. The [energy comparison](w7_ddr_window.md#power-boundaries)
+separates board input, PL core and BRAM, five monitored rails and
+Vivado estimates with simulated switching activity.
+
+[W7 v23](w7_ddr_ii2.md) adds a two-clock repair pipeline and
+per-group memory stall counters. Matched 10G runs raised staged throughput
+from **16.71 to 19.02 M/s** for 16,384 reactions with local metadata
+and from **1.39 to 1.48 M/s** for 61,440 with strided repair. On 1,024
+diffuse decay trajectories, the file-to-JSON median fell from 3.478 to
+3.433 s and gross board energy rose from 3.001 to 3.056 µJ/event.
+
+In a [matched v21 and v22 comparison](w7_ddr_burst.md), the 1,024-stream
+decay workload took **4.209 / 3.657 s** from file to JSON. Gross board
+energy fell from **3.528 to 3.187 µJ/event**. Indexed rate changes in a
+compiled [Python session](python_api.md) cut time per sweep point
+from **403 to 97 ms**. Workloads already served almost entirely by
+resident blocks saw little change in FPGA time.
+
+The [W7 v20 and v21 comparison](w7_ddr_quad.md) used fresh measurements
+on both images. For 1,024 decay trajectories the warm file-to-JSON time
+fell from **4.653 to 3.960 s**. Gross board energy per accepted event fell
+from **3.936 to 3.357 µJ**. BCR showed little benefit. The short-job
+rates in the table exclude file parsing and JSON serialization.
+
+In the [v19 and v20 comparison](w7_ddr_pair.md), searching two entries
+per clock reduced FPGA time for the decay model from **82.42 to 57.28 ms**.
+With 1,024 trajectories the public supervisor took **6.225 / 4.681 s**
+from file to JSON on warm repeats. Whole-board energy measured at the
+12 V supply fell from **5.124 to 3.914 µJ per accepted event** over
+the same interval. Fully resident BCR saw little change.
+
+In the [matched v18 and v19 tests](w7_ddr_prefetch.md#zc706-results-over-10g),
+the 61,440-reaction decay model spent **27.00 ms on repairs with v18 and
+9.31 ms with v19**. Staged throughput increased 19.9% and repeat Python
+session time fell from 124 to 104 ms. Adaptive BCR already fits the local
+repair memory and stayed at 87.36 ms in the FPGA. A separate
+[supervisor change](w7_ddr_prefetch.md#separate-supervisor-measurement)
+cut repeated file-to-JSON calls on the large decay model from 2.20 s to
+269 ms when a matching board measurement was available.
+
+The [matched v17 and v18 tests](w7_ddr_wide.md#zc706-results-over-10g)
+show the benefit when selected blocks are outside the cache. With zero
+resident blocks, staged BCR throughput rose from **5.28 to 6.40 M/s** and
+repeat file-to-JSON time fell from 911 to 762 ms. Adaptive BCR had no
+misses on either image and stayed near 44 M/s. The new image fits 50%
+more reactions by keeping some repair records in PL DDR3.
+
+In the [matched v16 and v17 tests](w7_ddr_flow.md#zc706-results-over-10g),
+staged BCR throughput rose from 20.61 to 43.80 M events/s. With no
+resident blocks, both images achieved about 5.3 M/s. Repeated BCR calls
+through the public supervisor fell from **2,258 to 210 ms** including
+file loading and JSON serialization. Host changes alone reached 325 ms
+on v16. A [reusable Python session](python_api.md#repeated-ensembles)
+took 117 ms on v17. These repeat times reuse a recent idle power sample.
+Use `--metering fresh` to measure a new baseline on each run.
+
+In the [matched v15 and v16 tests](w7_ddr_pipe.md#zc706-results-over-10g),
+repeated BCR file-to-JSON time fell from **602 to 285 ms**. The optimized
+Python path alone reached 289 ms on v15. With zero resident blocks,
+pipelined reads raised staged throughput from 2.392 to 5.302 M/s and
+file-to-JSON time fell from 2.250 to 0.905 s. The v16 image fits 40,960
+reactions and five resident blocks.
+
+The [matched v14 and v15 tests](w7_ddr_mig.md#zc706-results-over-10g)
+show where PL DDR3 helps. With all 5.47 million descriptors fetched from
+DRAM, staged throughput rose from 1.496 to 2.393 M/s and repeated
+file-to-JSON time fell from **3.333 to 2.259 s**. With the default four
+blocks resident, every proposal hit on chip. Staged throughput fell 0.8%
+and repeated execution took 606 ms versus 596 ms on v14. Moving the
+dependency lists to PL DDR3 freed 63 BRAM tiles.
+
+In the [v13 and v14 comparison](w7_ddr_hp.md#zc706-results-over-10g),
+direct DDR reads reduced repeated BCR file-to-JSON time from 1.160 to
+0.673 s with one block resident. The default four-block layout had zero
+misses. It gained 9.15% in staged throughput over 20 repeats, with little
+change in total execution time (618 to 609 ms).
+
+BCR has 24,388 reactions and 1,122 species. At T = 0.1 the 16-stream run accepted
+4,428,967 events. On v12, FPGA proposals improved staged host throughput **23.74×** on
+the same image. Including upload gives 13.32 M/s. Including compilation, MFK and
+upload for a single launch gives 1.37 M/s. A cold image change took 92.6 s separately.
+See the [measurement protocol and controls](w7_design_b.md#ddr-proposal-measurements)
+for simulation time, cache misses and verification against C.
+
+In [matched v12 and v13 tests](w7_ddr_auto.md#zc706-measurements),
+repeated BCR jobs over 10G improved from 17.380 to 19.107 M/s. From model
+file to JSON, median repeated time fell from **2.677 to 0.611 seconds**
+on the direct DDR path and from **6.218 to 2.516 seconds** through the
+supervisor. First direct execution took 3.336 seconds on v13, about 100 ms
+longer than on v12. These timings exclude the image change.
+
+<details>
+<summary>Earlier direct-lane energy measurements and software baselines</summary>
+
+These 2026-12-16 runs predate W5. The 16×16 build then had ten lanes.
+The board readings cover the FPGA fabric supply rails only. ARM, DDR and
+12 V input losses are excluded. The software figures use CPU package or GPU board
+power, so the energy measurements have different boundaries.
+
+| Image | Workload | Events/s | nJ/event, gross | nJ/event, net of idle |
+|---|---|---:|---:|---:|
+| 10 lanes, 16×16 | Vilar oscillator × 10 | 1.99 × 10⁹ | 4.6 | 2.7 |
+| 7 lanes, 24×16 | multistate × 7 | 1.40 × 10⁹ | 6.0 | 3.5 |
+| 5 lanes, 32×16 | 32-reaction chain × 5 | 1.00 × 10⁹ | 6.4 | 3.3 |
+
+| Baseline | Events/s | nJ/event, gross | nJ/event, net |
+|---|---:|---:|---:|
+| 20-thread CPU, JumpProcesses Direct | 2.5 × 10⁸ | 339 | 142 |
+| GPU ensemble direct method (CUDA, float) | 2.1 × 10⁹ | 50.7 | 25.5 |
+
+See the [baseline study](../stage0/README.md) and [board measurements](../stage3/README.md).
+
+</details>
