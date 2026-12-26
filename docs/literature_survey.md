@@ -405,9 +405,14 @@ combination. For SRSSA this is a strong inference, not a published result.
 **Relevance.** The cytomorphic line competes on speed and energy per trajectory, not on exactness.
 Medley 2020 states that about 10-bit analog matching limits precision, which is the opening for an
 exact digital SSA. The line continues (Zhao 2023 noise generator; Beahm 2021 review; Green 2026
-reaction–diffusion), but its stochastic source is Gaussian by construction (Zhao 2023), so it gives
-Langevin-like statistics, not samples of the CME. Checked 2026-12-18 (DOIs via Crossref/PubMed; full
-text read for Woo 2018, Medley 2020, Zhao 2023, Beahm 2021, Green 2026; the others abstract only).
+reaction–diffusion), but none of its noise circuits samples the CME. The 2015–2018 chips switch one
+current per block at random, and the 2023 generator is Gaussian by construction. The result is
+Langevin-like, with one noise source per block in place of one per reaction: right when each noisy
+reaction is balanced by its reverse, wrong when there is a net flow through the network. The
+[research note](research_notes/cytomorphic_noise/README.md) has the analysis, including published
+waveforms that show the error. Checked 2026-12-18 (DOIs via Crossref/PubMed; full
+text read for Woo 2018, Medley 2020, Zhao 2023, Beahm 2021, Green 2026, and on 2026-12-26 for Woo 2016
+and Kim 2018; the others abstract only).
 
 ### 5.1 Quantitative comparison with this project (2026-12-18)
 
