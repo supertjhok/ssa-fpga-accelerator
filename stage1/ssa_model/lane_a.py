@@ -74,6 +74,9 @@ class CompiledModel:
     reac: list[tuple]           # per reaction: () | ((s,1),) | ((s,1),(s2,1)) | ((s,2),)
     net: list[list[tuple[int, int]]]
     c_rel_err: list[float]
+    # reactions 0 .. len(tables) - 1 read a rate table of their one reactant's count (rate_table.py;
+    # timeline mode of a lane built with that many table slots)
+    tables: list = field(default_factory=list)
 
     @classmethod
     def from_network(cls, nw: "bngnet.Network", Mc: int) -> "CompiledModel":
@@ -117,6 +120,14 @@ def round_sig(h: int, bits: int) -> int:
     return ((h + (1 << (s - 1))) >> s) << s
 
 
+def propensity_h(model: CompiledModel, j: int, x: list[int], Hm: int) -> int:
+    """h_j(x) as the multiplier takes it: the rate table's m 2^s, or the rounded count product."""
+    if j < len(model.tables):
+        m, s = model.tables[j](x[model.reac[j][0][0]])
+        return m << s
+    return round_sig(_h(model.reac[j], x), Hm)
+
+
 def _h(reac: tuple, x: list[int]) -> int:
     if not reac:
         return 1
@@ -153,6 +164,8 @@ def simulate(model: CompiledModel, cfg: LaneConfig, stream: Stream, T_end: float
     beyond T_end, or absorbed), advanced by two draws, whatever that attempt consumed. The
     hardware computes exactly that state at every event.
     """
+    if model.tables:
+        raise ValueError("rate tables run in timeline mode (simulate_tl)")
     Ft = cfg.Ft if cfg.Ft is not None else 62 - max(1, math.ceil(math.log2(T_end + 1)))
     T_int = int(round(T_end * (1 << Ft)))
     W, FL, FR = cfg.W, cfg.neglog.F, cfg.recip.F
@@ -402,7 +415,7 @@ def tl_slot(model: CompiledModel, cfg: LaneConfig, tl: Timeline, stream: Stream,
     while True:
         s_att = (stream.s0, stream.s1)
         C, ce = tl.C[w], tl.ce[w]
-        P = [C[j] * round_sig(_h(model.reac[j], x), cfg.Hm) for j in range(M)]
+        P = [C[j] * propensity_h(model, j, x, cfg.Hm) for j in range(M)]
         E = Emin = None
         for j in range(M):
             if P[j] > 0:
@@ -509,11 +522,13 @@ def export_text_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: f
         A n (s len (op arg)*len)*n       (assign; arg as a C99 hex float)
     LANE_A 5 adds a word count and the ARM observable program after the actions.
     LANE_A 6 also appends the trigger and ramp fields to the TL header.
+    LANE_A 7 is LANE_A 6 followed by the rate tables of reactions 0 .. n - 1: n and the entries per
+    table, then per entry c0 c1 c2 s.
     """
-    version = 6 if tl.trigger or tl.ramp else 5 if tl.observables else 4
+    version = 7 if model.tables else 6 if tl.trigger or tl.ramp else 5 if tl.observables else 4
     base = export_text(model, cfg, T_end).replace("LANE_A 3", f"LANE_A {version}", 1)
     out = [base.rstrip("\n"), f"TL {tl.G0} {tl.DG} {tl.GN} {tl.WRAP0} {len(tl.D)} {tl.dseed}"]
-    if version == 6:
+    if version >= 6:
         i, cut, below = tl.trigger or (-1, 0, False)
         j, falling = tl.ramp or (-1, False)
         out[-1] += f" {i} {cut} {int(below)} {j} {int(falling)}"
@@ -538,6 +553,9 @@ def export_text_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: f
     if version >= 5:
         words = observable_blob(tl)
         out.append(" ".join(map(str, [len(words), *words])))
+    if version >= 7:
+        out.append(f"{len(model.tables)} {len(model.tables[0].rows)}")
+        out += [" ".join(map(str, r)) for tab in model.tables for r in tab.rows]
     return "\n".join(out) + "\n"
 
 

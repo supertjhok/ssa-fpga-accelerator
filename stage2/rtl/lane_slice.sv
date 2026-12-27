@@ -8,6 +8,7 @@ module lane_slice
     import ssa_regs::*;
 #(
     parameter int LANE = 0,
+    parameter int NFT = 0,                         // reactions with a rate table (lane_a; not on voxel lanes)
     parameter bit VOXEL = 0,                       // a voxel-slot lane
     parameter int VS = 4, VC = 24, VNT = 32        //   its diffusion unit: samplers, contexts, alias tables
 ) (
@@ -71,6 +72,10 @@ module lane_slice
     logic signed [9:0]  ce_r [M];
     logic [1:0]         rt_r [M];
     logic [7:0]         ra_r [M], rb_r [M];
+    logic [M-1:0]       tab_r;
+    logic               tb_we;                     // rate-table entry write
+    logic [3:0]         tb_j;
+    logic [9:0]         tb_a;
     logic [6:0]         ft_r;
     logic [63:0]        tint_r;
     logic sel_me, run_me;
@@ -111,6 +116,7 @@ module lane_slice
         err <= 1'b0;
         ct_we <= 1'b0;
         dt_we <= 1'b0;
+        tb_we <= 1'b0;
         rs_req <= 1'b0;
         vw_we <= 1'b0;
         // set in the cycle the command is taken (as err), so a read of RSP right after it sees it
@@ -166,6 +172,7 @@ module lane_slice
                             rt_r[j] <= stg_rc[1:0];
                             ra_r[j] <= stg_rc[9:2];
                             rb_r[j] <= stg_rc[17:10];
+                            tab_r[j] <= stg_rc[18];
                         end
                 end
                 OP_SET_TIME:    begin ft_r <= stg_ft; tint_r <= stg_t; end
@@ -178,6 +185,7 @@ module lane_slice
                     {ramp_r, gn_r} <= stg_gn;
                     {trigger_r, wrap_r} <= stg_wrap;
                 end
+                OP_SET_TAB:     begin tb_we <= 1'b1; tb_j <= b_wdata[27:24]; tb_a <= b_wdata[9:0]; end
                 OP_VX_CFG:      begin vw_we <= 1'b1; vw_tgt <= b_wdata[26:24]; vw_wa <= b_wdata[13:0]; end
                 OP_VX_SET:      begin
                     vx_r <= idx[0]; hop_r <= stg_v[N-1:0]; nbar_r <= stg_v[47:32];
@@ -244,7 +252,8 @@ module lane_slice
             .rl_we(vw_we && vw_tgt == 3'd5), .rl_wa(vw_wa[10:0]), .rl_wd(stg_v),
             .r_ra(vra_r), .r_rd(vr_rd), .vx_bar, .vx_dcycles, .vx_draws, .vx_err);
     end else begin : g_lane
-        lane_a u_lane (
+        lane_a #(.NFT(NFT)) u_lane (
+            .cfg_tab(tab_r), .tb_we, .tb_j, .tb_a, .tb_d(72'(stg_d)),
             .cfg_trigger(trigger_r), .cfg_ramp(ramp_r),
             .clk, .run(run_me), .gate, .rf_mode, .rf_x0, .rf_set, .rf_n(stg_n), .rf_left,
             .rec_valid, .rec_slot, .rec_absorbed, .rec_x, .rec_t, .rec_stats,

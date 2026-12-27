@@ -39,21 +39,21 @@ def lane_case(spec: str, l: int, M: int = 16) -> dict:
     kind, name = spec.split(":", 1)
     if kind != "case":
         raise SystemExit(f"unknown lane spec {spec}")
-    from test_tl_bitexact import CASES, W5B_CASES
-    case = (CASES | W5B_CASES)[name]
+    from test_tl_bitexact import CASES, RATE_CASES, W5B_CASES
+    case = (CASES | W5B_CASES | RATE_CASES)[name]
     m, T, tl = case(M) if name == "edge" else case()
     return dict(name=name, m=m, T=T, tl=tl, seed=1 + l, first=64 * l)
 
 
-def c_recs(s: dict, cfg: LaneConfig, counts: list[int], resumes: bool) -> list[str]:
+def c_recs(s: dict, cfg: LaneConfig, counts: list[int], resumes: bool, threads: int = 1) -> list[str]:
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "model.txt").write_text(export_text_tl(s["m"], cfg, s["tl"], s["T"]))
         (Path(d) / "counts.txt").write_text(" ".join(map(str, counts)))
         env = dict(os.environ, PATH=MINGW + os.pathsep + os.environ.get("PATH", ""))
         if resumes:
             env["SSA_RESUMES"] = "1"
-        out = subprocess.run([str(ROOT / "stage1" / "c" / "lane_a.exe"), str(Path(d) / "model.txt"), str(s["seed"]),
-                              str(s["first"]), str(len(counts)), "recs", str(Path(d) / "counts.txt")],
+        out = subprocess.run([os.environ.get("SSA_LANE_EXE") or str(ROOT / "stage1" / "c" / "lane_a.exe"), str(Path(d) / "model.txt"), str(s["seed"]),
+                              str(s["first"]), str(len(counts)), "recs", str(Path(d) / "counts.txt"), str(threads)],
                              capture_output=True, text=True, check=True, env=env).stdout
     return out.strip().splitlines()
 
@@ -144,6 +144,19 @@ def check(specs, g: host.Geometry, cfg: LaneConfig, L: int, refill: int, lines: 
         bad += nbad
     cyc = marks[1] - marks[0]
     print(f"{'PASS' if not bad else 'FAIL'}: {len(specs)} lanes, {ev_all} events in {cyc} cycles")
+    if refill == 0 and not any(s["tl"].ramp or any(s["tl"].pause) or s["tl"].trigger for s in specs):
+        # one trajectory per slot: its attempts are its events and its stops (window ends, grid times, T)
+        att = []
+        for s in specs:
+            rows = [v.split() for v in c_recs(s, cfg, [1] * g.K, False)]
+            T = max(int(v[3]) for v in rows)
+            ends, t = 0, 0
+            for d in s["tl"].D:
+                t += d
+                ends += t <= T
+            att += [int(v[4]) + s["tl"].GN + 1 + ends for v in rows if v[1] == "0"]
+        print(f"CYCLES busiest slot {max(att)} attempts, x 64 = {64 * max(att)}, measured {cyc}, "
+              f"difference {cyc - 64 * max(att)}")
     return 1 if bad else 0
 
 
@@ -155,15 +168,19 @@ def main() -> int:
     ap.add_argument("--bp", type=int, default=2)
     ap.add_argument("--refill", type=int, default=32)
     ap.add_argument("--build", type=Path, default=None)
+    ap.add_argument("--seed", type=int, default=1, help="seed of lane 0 (lane l: seed + l)")
+    ap.add_argument("--tables", type=int, default=0, help="rate tables per lane (cases repressor, laws, totals)")
     a = ap.parse_args()
     cfg = LaneConfig(count_bits=17)
     g = host.Geometry(*a.size)
     specs = [lane_case(s, l, g.M) for l, s in enumerate(a.lane)]
+    for l, s in enumerate(specs):
+        s["seed"] = a.seed + l
     L = a.lanes or len(specs)
     build = (a.build or HERE / "build" / f"tl_{L}x{g.M}x{g.N}").resolve()
     build.mkdir(parents=True, exist_ok=True)
     (build / "lane_model_pkg.sv").write_text(package(specs[0]["m"], cfg, specs[0]["T"], g.K, g.M, g.N))
-    (build / "tb_top_cfg.sv").write_text(cfg_pkg(L, a.bp))
+    (build / "tb_top_cfg.sv").write_text(cfg_pkg(L, a.bp, tables=a.tables))
     (build / "top_prog.txt").write_text(build_program(specs, g, cfg, L, a.refill).text())
     (build / "top_resume.txt").write_text(resume_table(specs, g, cfg, a.refill))
     t0 = time.time()

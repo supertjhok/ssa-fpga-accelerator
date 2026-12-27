@@ -23,7 +23,7 @@ from ssa_model import diffuse as D  # noqa: E402
 from ssa_model import voxel as VX  # noqa: E402
 from ssa_model.lane_a import FINAL, NEVER, CompiledModel, LaneConfig  # noqa: E402
 
-RTL = [ROOT / "stage2" / "rtl" / f for f in ("ssa_common.sv", "lane_a.sv", "diffuse_unit.sv", "voxel_lane.sv")]
+RTL = [ROOT / "stage2" / "rtl" / f for f in ("ssa_common.sv", "rate_table.sv", "lane_a.sv", "diffuse_unit.sv", "voxel_lane.sv")]
 TB = ROOT / "stage2" / "tb" / "tb_voxel.sv"
 MMAX, NMAX, K = 4, 4, 64
 

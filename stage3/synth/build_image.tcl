@@ -16,6 +16,7 @@
 # Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair, 5 HP0, 6 PL DDR3, 7 pipelined PL DDR3, 8 continuous issue, 9 overlapped cold searches with repair spill, 10 concurrent repair prefetch, 11 paired cold selection, 12 four-way cold selection, 13 pipelined repair and eight-way cold selection, 14 two-clock repair with stall counters, 15 32-token repair prefetch, 16 compact records and grouped selection, 17 fault capture and gated memories, 18 full 12-bit species, 19 sparse bounds, 20 overlapped repair with per-block counters, 21 parallel repair with exact zero bypass, 22 thinning, 23 addressed PL DDR writes, 24 incremental selector and population restoration, 25 speculative draw forwarding and early repair reads.
 # Seventh argument 1 enables pairwise descriptor and dependency sharing on W7 x5.
 # Eighth argument 1 enables autonomous service on the paired five-lane array.
+# Ninth argument: rate tables per direct lane (docs/rational_lane.md); the image is then revision 4.
 set design_b [lindex $argv 5]
 if {$design_b eq ""} {set design_b 0}
 if {$design_b ni {0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25}} {error "Unknown W7 architecture"}
@@ -41,6 +42,12 @@ if {$design_b >= 2} {
 }
 # Revision 3 direct lanes add ramp thinning and count-triggered pauses.
 set revision [expr {$vxmask ? 2 : 3}]
+set tables [lindex $argv 8]
+if {$tables eq ""} {set tables 0}
+if {$tables} {
+    if {!$use_net || $design_b || $vxmask} { error "Rate tables need direct lanes and the 10G top" }
+    set revision 4
+}
 set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$design_b} { set image_id "32'h55B30101" }
 if {$design_b == 2} { set image_id "32'h55B70101" }
@@ -167,7 +174,7 @@ if {$design_b} {
         read_verilog -sv $s2/$f
     }
 } else {
-    foreach f {ssa_regs.sv ssa_common.sv diffuse_pkg.sv lane_a.sv diffuse_unit.sv voxel_lane.sv lane_slice.sv rec_dma.sv ssa_top.sv} {
+    foreach f {ssa_regs.sv ssa_common.sv diffuse_pkg.sv rate_table.sv lane_a.sv diffuse_unit.sv voxel_lane.sv lane_slice.sv rec_dma.sv ssa_top.sv} {
         read_verilog -sv $s2/$f
     }
 }
@@ -200,7 +207,7 @@ if {$use_net} {
     if {$design_b < 6} { read_xdc $here/ssa_net_clock.xdc }
     read_xdc $here/ssa_net.xdc
     synth_design -top ssa_zc706_net_top -part xc7z045ffg900-2 -flatten_hierarchy rebuilt -retiming \
-        -generic L=$lanes -generic BP=$bp -generic IMAGE_ID=$image_id -generic MM=$mm -generic NN=$nn -generic VXMASK=$vxmask -generic DESIGN_B=$design_b -generic SHARE_TABLES=$share_tables
+        -generic L=$lanes -generic BP=$bp -generic IMAGE_ID=$image_id -generic MM=$mm -generic NN=$nn -generic VXMASK=$vxmask -generic DESIGN_B=$design_b -generic SHARE_TABLES=$share_tables -generic NFT=$tables
     foreach f {syn/vivado/eth_mac_fifo.tcl lib/axis/syn/vivado/axis_async_fifo.tcl lib/axis/syn/vivado/sync_reset.tcl} {
         source $veth/$f
     }

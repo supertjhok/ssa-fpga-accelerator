@@ -14,6 +14,7 @@ module ssa_zc706_net_top #(
     parameter logic [31:0] IMAGE_ID = 32'h55A00000,
     parameter int MM = 16,
     parameter int NN = 16,
+    parameter int NFT = 0,             // rate tables per direct lane (stage2/rtl/rate_table.sv)
     parameter int VXMASK = 0           // lanes built as voxel-slot lanes (stage2/rtl/voxel_lane.sv)
 ) (
 `ifdef SSA_MIG
@@ -185,7 +186,7 @@ module ssa_zc706_net_top #(
         end
         assign {d_awaddr,d_awlen,d_awsize,d_awburst,d_awcache,d_awprot,d_awvalid,
                 d_wdata,d_wstrb,d_wlast,d_wvalid,d_bready} = '0;
-    end else ssa_top #(.L(L), .BP(BP), .VXMASK(16'(VXMASK))) u_top (
+    end else ssa_top #(.L(L), .BP(BP), .NFT(NFT), .VXMASK(16'(VXMASK))) u_top (
         .clk, .rst, .bus_we(bus_we && !mb_sel), .bus_re(bus_re && !mb_sel), .bus_addr(bus_addr[11:0]),
         .bus_wdata, .bus_rdata(t_rdata), .bus_rvalid(t_rvalid),
         .m_awaddr(d_awaddr), .m_awlen(d_awlen), .m_awsize(d_awsize), .m_awburst(d_awburst),

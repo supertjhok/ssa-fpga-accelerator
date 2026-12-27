@@ -9,7 +9,7 @@
  *   lane_a MODEL.txt SEED FIRST NTRAJ MODE [THREADS]
  *     MODE traj    : one line per trajectory: index events t_final stalls trunc0 neg ovf absorbed gapx x...
  *     MODE moments : JSON with per-species mean, variance, 4th central moment and totals
- *   Timeline mode (LANE_A 4 through 6, export_text_tl; docs/board_tier1.md):
+ *   Timeline mode (LANE_A 4 through 7, export_text_tl; docs/board_tier1.md, docs/rational_lane.md):
  *     MODE moments : one trajectory per stream; moments of counts then observables ("grid", "mom_b"
  *                    grid-major, as study/hybrid.c) and the ARM's actions at pauses (include/ssa_w5.h)
  *     lane_a MODEL.txt SEED FIRST NSTREAMS recs COUNTS.txt [THREADS] : stream i runs counts[i]
@@ -55,7 +55,24 @@ typedef struct {
     uint32_t *obs;                 /* LANE_A 5+: observable count, then length-prefixed codes */
     int trigger, below, ramp, falling; /* LANE_A 6: trigger species and ramp reaction, -1 if off */
     int64_t cut;
+    int ntab;                       /* LANE_A 7: reactions 0 .. ntab - 1 read rate tables */
+    int32_t *tab;                   /* [reaction][entry][c0 c1 c2 s] (ssa_model/rate_table.py) */
 } Model;
+
+#define TAB_DEPTH 768
+/* f(x) = *m * 2^(*s) (rate_table.py RateTable.__call__) */
+static inline uint64_t rate_table(const int32_t *tab, uint64_t x, int *s) {
+    uint32_t a = (uint32_t)x; int64_t t = 0;
+    if (x >= 64) {
+        int u = 57 - __builtin_clzll(x);
+        a = (uint32_t)((u + 1) << 6 | ((x >> u) & 63));
+        t = (int64_t)(x & ((1ull << u) - 1)) << (10 - u);
+    }
+    const int32_t *r = tab + 4 * a;
+    int64_t acc = r[1] + ((r[2] * t) >> 9);
+    *s = r[3];
+    return (uint64_t)(((int64_t)r[0] * 1024 + acc * t) >> 11);
+}
 
 
 static double read_f64(FILE *f) {
@@ -73,7 +90,7 @@ static void load_tl(FILE *f, Model *m, int ver) {
     m->WRAP0 = (int)read_i64(f); m->NW = (int)read_i64(f); m->dseed = (uint64_t)read_i128(f);
     int NW = m->NW, M = m->M;
     m->trigger = m->ramp = -1;
-    if (ver == 6) {
+    if (ver >= 6) {
         i128 trigger = read_i128(f), cut = read_i128(f), below = read_i128(f);
         i128 ramp = read_i128(f), falling = read_i128(f);
         if (NW < 1 || NW > TRIGGER_ACTION) die("invalid timeline window count");
@@ -138,7 +155,7 @@ static void load_tl(FILE *f, Model *m, int ver) {
 
 static void load_observables(FILE *f, Model *m, int ver) {
     int64_t words = read_i64(f);
-    if (ver == 6 && words == 0) return;
+    if (ver >= 6 && words == 0) return;
     if (words < 1 || words > UINT32_MAX || (uint64_t)words > SIZE_MAX / sizeof(uint32_t))
         die("invalid observable program size");
     m->obs = malloc((size_t)words * sizeof(uint32_t));
@@ -151,12 +168,22 @@ static void load_observables(FILE *f, Model *m, int ver) {
     if (!w5_obs_valid(m->obs, (uint32_t)words, m->N)) die("invalid observable program");
 }
 
+static void load_tables(FILE *f, Model *m) {
+    int64_t n = read_i64(f), depth = read_i64(f);
+    if (n < 1 || n > m->M || depth != TAB_DEPTH || m->count_bits != 17) die("invalid rate tables");
+    m->ntab = (int)n;
+    m->tab = malloc(sizeof(int32_t) * 4 * TAB_DEPTH * n);
+    for (int64_t i = 0; i < 4 * TAB_DEPTH * n; ++i) m->tab[i] = (int32_t)read_i64(f);
+    for (int j = 0; j < m->ntab; ++j)
+        if (m->nr[j] != 1 || m->rn[2 * j] != 1) die("a rate table reads one species");
+}
+
 static Model load(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) die("cannot open model");
     char tag[32]; int ver;
-    if (fscanf(f, "%31s %d", tag, &ver) != 2 || strcmp(tag, "LANE_A") || ver < 3 || ver > 6)
-        die("not a LANE_A 3, 4, 5 or 6 file");
+    if (fscanf(f, "%31s %d", tag, &ver) != 2 || strcmp(tag, "LANE_A") || ver < 3 || ver > 7)
+        die("not a LANE_A 3 to 7 file");
     Model m;
     memset(&m, 0, sizeof m);
     m.W = (int)read_i64(f); m.Mc = (int)read_i64(f); m.count_bits = (int)read_i64(f); m.Ft = (int)read_i64(f);
@@ -186,6 +213,7 @@ static Model load(const char *path) {
     }
     if (ver >= 4) load_tl(f, &m, ver);
     if (ver >= 5) load_observables(f, &m, ver);
+    if (ver >= 7) load_tables(f, &m);
     fclose(f);
     if (m.W + (64 - __builtin_clzll((uint64_t)m.M)) > 64) die("A0 could overflow 64 bits (M * 2^W)");
     return m;
@@ -339,16 +367,25 @@ static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out
     memcpy(x, m->x0, sizeof(int64_t) * m->N);
     memset(&st, 0, sizeof st);
     uint64_t t = 0, g = m->GN > 0 ? m->G0 : NEVER, nb = sat_add(0, m->wD[0]);
-    int k = 0, w = 0;
+    int k = 0, w = 0, ce_tab[m->ntab ? M : 1];
     Rng r_att;
     for (;;) {
         r_att = *r;
         const int64_t *C = m->wC + (size_t)w * M;
         const int *ce = m->wce + (size_t)w * M;
         int haveE = 0, E = 0, Emin = 0;
+        if (m->ntab) {
+            memcpy(ce_tab, ce, sizeof(int) * M);
+            ce = ce_tab;                     /* a table's exponent s adds to ce_j */
+        }
         for (int j = 0; j < M; ++j) {
             u128 h;
-            if (m->nr[j] == 0) h = 1;
+            if (j < m->ntab) {
+                int s;
+                h = rate_table(m->tab + (size_t)4 * TAB_DEPTH * j, (uint64_t)x[m->rs[2 * j]] & 0x1FFFF, &s);
+                ce_tab[j] += s;
+            }
+            else if (m->nr[j] == 0) h = 1;
             else if (m->nr[j] == 2) h = (u128)(uint64_t)x[m->rs[2 * j]] * (uint64_t)x[m->rs[2 * j + 1]];
             else {
                 int64_t v = x[m->rs[2 * j]];

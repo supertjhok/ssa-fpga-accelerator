@@ -12,7 +12,7 @@ sys.path.insert(0, str(HERE))
 from ssa_model.lane_a import CompiledModel, LaneConfig, export_text, run_ensemble  # noqa: E402
 
 ROOT = HERE.parent
-EXE = HERE / "c" / "lane_a.exe"
+EXE = Path(os.environ.get("SSA_LANE_EXE") or HERE / "c" / "lane_a.exe")
 MINGW = Path(os.environ.get("SSA_MINGW_BIN", r"C:\msys64\mingw64\bin"))
 CASES = [
     (ROOT / "third_party/converted/tests/birth_death.net", 20.0, 12),

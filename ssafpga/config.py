@@ -44,7 +44,7 @@ def arm_work() -> Path:
 
 def lane_exe() -> Path:
     """The C copy of the lane (build it with `ssafpga build-c`)."""
-    return ROOT / "stage1" / "c" / "lane_a.exe"
+    return Path(os.environ.get("SSA_LANE_EXE") or ROOT / "stage1" / "c" / "lane_a.exe")
 
 
 def tool_env() -> dict:

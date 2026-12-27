@@ -13,7 +13,7 @@ set part xc7z045ffg900-2
 file mkdir reports
 
 read_verilog -sv lane_model_pkg.sv
-foreach f {ssa_regs.sv ssa_common.sv diffuse_pkg.sv lane_a.sv diffuse_unit.sv voxel_lane.sv lane_slice.sv rec_dma.sv ssa_top.sv} {
+foreach f {ssa_regs.sv ssa_common.sv diffuse_pkg.sv rate_table.sv lane_a.sv diffuse_unit.sv voxel_lane.sv lane_slice.sv rec_dma.sv ssa_top.sv} {
     read_verilog -sv $here/rtl/$f
 }
 set fx [open ooc.xdc w]

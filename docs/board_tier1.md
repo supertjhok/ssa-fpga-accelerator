@@ -190,6 +190,8 @@ n ≤ 4. It reuses the lane's 24-bit significand formats and a segmented-polynom
 Its LUT and DSP cost is set against the lane's 0.9 k LUT per reaction slot. The decision follows
 from the number: either a few rational slots per lane, or R3 stays on the CPU and GPU.
 
+**Since 2026-12-26** a lane can read laws of one species count from [rate tables](rational_lane.md) instead of this unit.
+
 ## 7. Checks
 
 1. Python specification ≡ C copy, record for record, on small cases: grid only; windows with

@@ -312,8 +312,8 @@ def main() -> int:
         ap.error("--observables requires ssajob version 5 or later")
     print("board:", {k: (hex(v) if k == "image_id" else v) for k, v in info.items()})
     L, M = info["lanes"], info["M"]
-    if set(a.cases).intersection(W5B_CASES) and info["image_id"] != (0x55A30000 | L << 8 | M):
-        ap.error("ramp and threshold cases require a revision 3 direct-lane image")
+    if set(a.cases).intersection(W5B_CASES) and info["image_id"] not in (0x55A30000 | L << 8 | M, 0x55A40000 | L << 8 | M):
+        ap.error("ramp and threshold cases require a revision 3 or 4 direct-lane image")
     g = host.Geometry(M, 16)
     NW = g.rec_words
     cfg = LaneConfig(count_bits=g.CB)
@@ -327,7 +327,9 @@ def main() -> int:
         fails += bool(bad)
         print("  PASS" if not bad else "  FAIL")
     print(f"{len(a.cases) - fails}/{len(a.cases)} cases pass")
-    if a.observables:
+    if a.observables and info["image_id"] >> 16 == 0x55A4:
+        print("supervisor check skipped: it does not select rate-table images")
+    elif a.observables:
         bad = check_dynamics(info) if a.w5b else check_supervisor(info)
         for b in bad:
             print("  FAIL", b)

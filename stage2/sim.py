@@ -27,7 +27,7 @@ from ssa_model.lane_a import CompiledModel, LaneConfig, export_text  # noqa: E40
 
 VIVADO_BIN = Path(os.environ.get("SSA_VIVADO_BIN", r"C:\AMDDesignTools\2026.1\Vivado\bin"))
 MINGW = os.environ.get("SSA_MINGW_BIN", r"C:\msys64\mingw64\bin")
-RTL = [HERE / "rtl" / "ssa_common.sv", HERE / "rtl" / "lane_a.sv"]
+RTL = [HERE / "rtl" / "ssa_common.sv", HERE / "rtl" / "rate_table.sv", HERE / "rtl" / "lane_a.sv"]
 TB = HERE / "tb" / "tb_lane_a.sv"
 
 

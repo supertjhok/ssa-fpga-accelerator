@@ -16,6 +16,7 @@ module ssa_top
 #(
     parameter int L = 4,               // lanes (<= 16)
     parameter int BP = 2,              // broadcast register stages to the slices (>= 1)
+    parameter int NFT = 0,             // reactions per direct lane that can read a rate table
     parameter logic [15:0] VXMASK = '0, // lanes built as voxel-slot lanes (voxel_lane.sv)
     parameter int VS = 4, VC = 24, VNT = 32   // their diffusion units: samplers, contexts, alias tables
 ) (
@@ -82,7 +83,7 @@ module ssa_top
     logic [3:0]   dma_idx;
     logic [L-1:0] dma_pop;
     for (genvar l = 0; l < L; l++) begin : g_lane
-        lane_slice #(.LANE(l), .VOXEL(VXMASK[l]), .VS(VS), .VC(VC), .VNT(VNT)) u_slice (
+        lane_slice #(.LANE(l), .NFT(NFT), .VOXEL(VXMASK[l]), .VS(VS), .VC(VC), .VNT(VNT)) u_slice (
             .clk, .rst(brst[BP]), .bi_we(bwe[BP]), .bi_addr(ba[BP]), .bi_wdata(bd[BP]),
             .r_word(r_word[l]), .done(l_done[l]), .idle(l_idle[l]), .err(l_err[l]),
             .dma_idx, .dma_pop(dma_pop[l]), .dma_beat(l_beat[l]), .head_vo(l_headv[l]), .empty(l_empty[l]),

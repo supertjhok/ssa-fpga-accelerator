@@ -25,7 +25,10 @@
 
 module lane_a
     import lane_model_pkg::*;
-(
+#(
+    parameter int NFT = 0                     // reactions 0 .. NFT-1 can read a rate table (rate_table.sv,
+                                              // docs/rational_lane.md; CONFIG = 1 only). 0: as without the option
+) (
     input  wire              clk,
     input  wire              run,              // issue slots round-robin while high
     input  wire              gate,             // while low, issue pauses (holds its place): backpressure
@@ -52,6 +55,12 @@ module lane_a
     input  wire  [7:0]       cfg_rb [M],
     input  wire  [6:0]       cfg_ft,
     input  wire  [63:0]      cfg_tint,
+    // NFT > 0 only (tie to 0 otherwise): reaction j reads its table at the count of cfg_ra[j]
+    input  wire  [M-1:0]     cfg_tab,
+    input  wire              tb_we,            // table entry (only while the pipeline is empty)
+    input  wire  [3:0]       tb_j,
+    input  wire  [9:0]       tb_a,
+    input  wire  [71:0]      tb_d,
     // slot load (only while the pipeline is empty): counts, RNG state {s1, s0}; clears t, stats
     input  wire              ld_we,
     input  wire  [5:0]       ld_slot,
@@ -127,7 +136,8 @@ module lane_a
     localparam int T_OP  = CONFIG ? 3 : 2;    // count-product operands (CONFIG: one more stage to select them)
     localparam int T_HP  = T_OP + LM;         // count product
     localparam int T_H   = T_HP + 1;          // h_j
-    localparam int T_HM  = T_H + RL;          // h_j rounded
+    localparam int RX    = NFT > 0 ? 3 : 0;   // a rate table takes 3 cycles more than a count product
+    localparam int T_HM  = T_H + RL + RX;     // h_j rounded
     localparam int T_P   = T_HM + LM;         // P_j = C_j * hm_j
     localparam int T_E1  = T_P + 1;           // e_j
     localparam int T_E   = T_E1 + NTR;        // E, Emin
@@ -153,6 +163,9 @@ module lane_a
     localparam int T_BRK = T_SUM + 1;         // break decision, new counts, new RNG
     localparam int T_WB  = T_BRK;             // write-back at the end of this cycle
     // elaboration-time checks
+    if (NFT > M || NFT > 16 || (NFT > 0 && (!CONFIG || CB != 17))) begin : g_chk_nft
+        $error("NFT=%0d rate tables need a configurable lane with 17-bit counts", NFT);
+    end
     if (K <= T_WB) begin : g_chk_k
         $error("K_SLOTS=%0d must exceed the pipeline depth %0d", K, T_WB);
     end
@@ -318,12 +331,25 @@ module lane_a
             mulp #(.A(CB + 1), .B(CB + 1), .STAGES(LM)) u_h (.clk(clk), .a(opa), .b(opb), .p(hp));
             logic [HW-1:0] h;
             always_ff @(posedge clk) h <= (rt_h == 3) ? HW'(hp >>> 1) : HW'(hp);
-            logic [23:0] hm; logic [6:0] hs;
+            logic [23:0] hm0, hm; logic [6:0] hs0, hs;
             if (HW > 24) begin : g_round
-                round_sig24 #(.IW(HW)) u_rh (.clk(clk), .v(h), .m(hm), .s(hs));
+                round_sig24 #(.IW(HW)) u_rh (.clk(clk), .v(h), .m(hm0), .s(hs0));
             end else begin : g_exact
-                dly #(.W(24), .N(RL)) d_h (.clk(clk), .d(24'(h)), .q(hm));
-                assign hs = 7'd0;
+                dly #(.W(24), .N(RL)) d_h (.clk(clk), .d(24'(h)), .q(hm0));
+                assign hs0 = 7'd0;
+            end
+            if (NFT == 0) begin : g_plain
+                assign hm = hm0;
+                assign hs = hs0;
+            end else if (j >= NFT) begin : g_late                // wait for the tables of the others
+                dly #(.W(31), .N(RX)) d_hm (.clk(clk), .d({hs0, hm0}), .q({hs, hm}));
+            end else begin : g_table
+                // cfg_tab is static while the lane runs
+                logic [23:0] hm1, fm; logic [6:0] hs1, fs;
+                dly #(.W(31), .N(RX)) d_hm (.clk(clk), .d({hs0, hm0}), .q({hs1, hm1}));
+                rate_table u_tab (.clk(clk), .x(xa), .we(tb_we && tb_j == 4'(j)), .wa(tb_a), .wd(tb_d), .m(fm), .s(fs));
+                assign hm = cfg_tab[j] ? fm : hm1;
+                assign hs = cfg_tab[j] ? fs : hs1;
             end
             logic signed [MC+25:0] p;
             mulp #(.A(MC + 1), .B(25), .STAGES(LM)) u_p (.clk(clk), .a($signed({1'b0, c_now[j]})),

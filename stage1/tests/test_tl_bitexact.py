@@ -1,4 +1,4 @@
-"""Timeline mode (docs/board_tier1.md): the C copy (stage1/c/lane_a.c, LANE_A 4–6) must reproduce the
+"""Timeline mode (docs/board_tier1.md): the C copy (stage1/c/lane_a.c, LANE_A 4–7) must reproduce the
 Python specification (ssa_model.lane_a.simulate_tl) record for record: kind, index, time,
 statistics, absorbed flag and counts, over several trajectories back to back on each stream (a
 refilled slot), including the ARM's actions at pauses (ssa_model.arm_w5, include/ssa_w5.h)."""
@@ -17,7 +17,7 @@ from ssa_model.lane_a import (NEVER, CompiledModel, LaneConfig, Timeline, export
                               run_sequence_tl)
 
 ROOT = HERE.parent
-EXE = HERE / "c" / "lane_a.exe"
+EXE = Path(os.environ.get("SSA_LANE_EXE") or HERE / "c" / "lane_a.exe")
 MINGW = Path(os.environ.get("SSA_MINGW_BIN", r"C:\msys64\mingw64\bin"))
 TESTS = ROOT / "third_party/converted/tests"
 
@@ -134,14 +134,70 @@ def case_edge(M=16):
     return m, T, tl
 
 
+def _network(x0, reactions, tables):
+    """CompiledModel of (rate, reactant pattern, net change) rows; the first len(tables) read tables."""
+    from ssa_model import rate_table
+    tabs = [rate_table.fit(f) for f in tables]
+    C, ce = [], []
+    for j, (c, _, _) in enumerate(reactions):
+        mm, e = math.frexp(c)
+        Cj, ej = int(round(mm * (1 << 17))), e - 17
+        if Cj == 1 << 17:
+            Cj, ej = Cj >> 1, ej + 1
+        C.append(Cj)
+        ce.append(ej - (tabs[j].bias if j < len(tabs) else 0))
+    return CompiledModel("tables", [f"s{i}" for i in range(len(x0))], list(x0), C, ce, [r for _, r, _ in reactions],
+                         [sorted(n) for _, _, n in reactions], [0.0] * len(reactions), tabs)
+
+
+def case_repressor():
+    """The repressilator (docs/rational_lane.md): 3 repressed transcriptions through rate tables."""
+    kt, kp, tl = math.log(2) / 2, math.log(2) / 10, 60 * 0.167
+    rx = [(1.0, (((i + 2) % 3 + 3, 1),), [(i, 1)]) for i in range(3)]
+    rx += [(0.03, (), [(i, 1)]) for i in range(3)] + [(tl, ((i, 1),), [(i + 3, 1)]) for i in range(3)]
+    rx += [(kt, ((i, 1),), [(i, -1)]) for i in range(3)] + [(kp, ((i + 3, 1),), [(i + 3, -1)]) for i in range(3)]
+    m = _network([0, 20, 0, 0, 0, 0], rx, [lambda p: 29.97 * 1600 / (1600 + p * p)] * 3)
+    T = 2.0
+    return m, T, Timeline.single(m, G0=_fix(0.5, T), DG=_fix(0.5, T), GN=3)
+
+
+def case_totals():
+    """The repressilator with the exact average over a two-site operator at the total repressor count: 3
+    transcriptions and 3 repressor decays through rate tables, the decays reading the species they consume."""
+    kt, kp, tl = math.log(2) / 2, math.log(2) / 10, 60 * 0.167
+    W = lambda n: 1 + 2 * n / 224 + n * (n - 1) / 2016  # noqa: E731
+    make, decay = lambda n: 29.97 / W(n), lambda n: kp * (n - (2 * n / 224 + 2 * n * (n - 1) / 2016) / W(n))
+    rx = [(1.0, (((i + 2) % 3 + 3, 1),), [(i, 1)]) for i in range(3)] + [(1.0, ((i + 3, 1),), [(i + 3, -1)]) for i in range(3)]
+    rx += [(0.03, (), [(i, 1)]) for i in range(3)] + [(tl, ((i, 1),), [(i + 3, 1)]) for i in range(3)]
+    rx += [(kt, ((i, 1),), [(i, -1)]) for i in range(3)]
+    m = _network([0, 20, 0, 0, 0, 0], rx, [make] * 3 + [decay] * 3)
+    T = 2.0
+    return m, T, Timeline.single(m, G0=_fix(0.5, T), DG=_fix(0.5, T), GN=3)
+
+
+def case_laws():
+    """Four different laws at counts from 0 to 100,000 (every table region), whose rates also step with
+    the window: repression n = 4, activation n = 3.5, Michaelis-Menten, substrate inhibition."""
+    laws = [lambda x: 1 / (1 + (x / 1000) ** 4), lambda x: x ** 3.5 / (5000 ** 3.5 + x ** 3.5), lambda x: x / (777 + x),
+            lambda x: x / (50 + x + x * x / 200)]
+    rx = [(5e3, ((0, 1),), [(0, 1)]), (4e4, ((1, 1),), [(1, -127)]), (9e3, ((2, 1),), [(2, -1), (3, 1)]),
+          (7e3, ((3, 1),), [(3, -1)]), (2e2, (), [(1, 127)]), (1.0, ((0, 1),), [(0, -1)]), (3e3, (), [(0, -1), (0, 1)][1:])]
+    m = _network([900, 100000, 60, 0], rx, laws)
+    T = 0.05
+    C, ce = _scaled(m, [0.5, 1.0, 2.0, 1.5, 1.0, 1.0, 1.0])
+    return m, T, Timeline([list(m.C), C], [list(m.ce), ce], [_fix(0.02, T), NEVER], [False] * 2, [False] * 2,
+                          G0=_fix(0.01, T), DG=_fix(0.01, T), GN=4)
+
+
+RATE_CASES = {"repressor": case_repressor, "laws": case_laws, "totals": case_totals}      # need 3, 4, 6 rate tables
 W5B_CASES = {"rise": case_ramp, "fall": lambda: case_ramp(True), "edge": case_edge,
              "threshold": case_trigger, "below": lambda: case_trigger(True)}
 
 
 @pytest.mark.skipif(not EXE.exists(), reason="build stage1/c/lane_a.exe first")
-@pytest.mark.parametrize("name", [*CASES, *W5B_CASES])
+@pytest.mark.parametrize("name", [*CASES, *W5B_CASES, *RATE_CASES])
 def test_tl_c_matches_python(tmp_path, name):
-    m, T, tl = (CASES | W5B_CASES)[name]()
+    m, T, tl = (CASES | W5B_CASES | RATE_CASES)[name]()
     cfg = LaneConfig(count_bits=17)
     f = tmp_path / "model.txt"
     f.write_text(export_text_tl(m, cfg, tl, T))

@@ -42,6 +42,7 @@ REC_FINAL, REC_GRID, REC_PAUSE = 0, 1, 2
 # voxel-slot lanes (docs/voxel_lane.md; GEOM2 bits 31:16 name them)
 A_STG_V, A_VX_RA, A_VX_ST, A_VX_DCYC, A_VX_DRAWS, A_VX_R = 0x0A0, 0x0A4, 0x090, 0x091, 0x092, 0x094
 OP_VX_CFG, OP_VX_SET = 11, 12
+OP_SET_TAB = 13                                        # rate tables (docs/rational_lane.md)
 VX_NB, VX_LM, VX_SM, VX_TP, VX_TA, VX_RL, VX_WK = range(7)  # VX_CFG targets
 
 
@@ -165,11 +166,29 @@ def load_model(p: Program, g: Geometry, m: CompiledModel, cfg: LaneConfig, T_end
     p.cmd(OP_SET_TIME)
 
 
-def load_timeline(p: Program, g: Geometry, m: CompiledModel, tl, cfg: LaneConfig, T_end: float, lanes: int) -> None:
+def load_tables(p: Program, m: CompiledModel, lanes: int) -> None:
+    """The rate tables of reactions 0, 1, ... (an image whose lanes have as many). STG_D words are written
+    only when they change."""
+    p.w(A_SEL, lanes)
+    last: dict[int, int] = {}
+    for j, tab in enumerate(m.tables):
+        for a, v in enumerate(tab.words()):
+            for i, wd in enumerate(words(v, 3)):
+                if last.get(i) != wd:
+                    p.w(A_STG_D + i, wd)
+                    last[i] = wd
+            p.w(A_CMD, (OP_SET_TAB << 28) | (j << 24) | a)
+
+
+def load_timeline(p: Program, g: Geometry, m: CompiledModel, tl, cfg: LaneConfig, T_end: float, lanes: int,
+                  tables: bool = True) -> None:
     """A timeline-mode model (ssa_model.lane_a.Timeline) to the lanes in the mask: the constants of
     every window (window 0 last, with the reaction structure), the window table, stoichiometry, time
-    and grid. Load before the slots: LOAD_SLOT reads window 0's entry and the grid."""
+    and grid. Load before the slots: LOAD_SLOT reads window 0's entry and the grid. tables=False: the lanes
+    still hold this model's rate tables."""
     t = lane_tables(m, g.M, g.N)
+    if tables:
+        load_tables(p, m, lanes)
     NW = len(tl.D)
     if NW > 512:
         raise ValueError(f"{NW} windows: the lane holds 512")
@@ -181,7 +200,7 @@ def load_timeline(p: Program, g: Geometry, m: CompiledModel, tl, cfg: LaneConfig
             ce = tl.ce[w][j] if j < len(tl.ce[w]) else 0
             p.w(A_STG_C, ((ce & 0x3FF) << g.MC) | C)
             if w == 0:
-                p.w(A_STG_RC, (t["rb"][j] << 10) | (t["ra"][j] << 2) | t["rt"][j])
+                p.w(A_STG_RC, (int(j < len(m.tables)) << 18) | (t["rb"][j] << 10) | (t["ra"][j] << 2) | t["rt"][j])
             p.cmd(OP_SET_REACT, j)
         D = tl.D[w]
         p.w(A_STG_DL, D & 0xFFFFFFFF)

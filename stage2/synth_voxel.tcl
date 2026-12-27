@@ -19,6 +19,7 @@ file mkdir reports_$tag
 read_verilog -sv lane_model_pkg.sv
 read_verilog -sv $here/rtl/diffuse_pkg.sv
 read_verilog -sv $here/rtl/ssa_common.sv
+read_verilog -sv $here/rtl/rate_table.sv
 read_verilog -sv $here/rtl/lane_a.sv
 read_verilog -sv $here/rtl/diffuse_unit.sv
 read_verilog -sv $here/rtl/voxel_lane.sv

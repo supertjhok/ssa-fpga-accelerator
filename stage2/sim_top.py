@@ -31,14 +31,14 @@ from sim import MINGW, run, tool  # noqa: E402
 from ssa_model.lane_a import CompiledModel, LaneConfig, export_text  # noqa: E402
 
 RTL = [HERE / "rtl" / f for f in ("ssa_regs.sv", "ssa_common.sv", "diffuse_pkg.sv", "lane_a.sv", "diffuse_unit.sv",
-                                  "voxel_lane.sv", "lane_slice.sv", "rec_dma.sv", "ssa_top.sv")]
+                                  "rate_table.sv", "voxel_lane.sv", "lane_slice.sv", "rec_dma.sv", "ssa_top.sv")]
 TB = HERE / "tb" / "tb_top.sv"
 
 
-def cfg_pkg(L: int, bp: int, vxmask: int = 0) -> str:
-    """tb_top's configuration package: lanes, broadcast stages, voxel-slot lanes (a mask)."""
+def cfg_pkg(L: int, bp: int, vxmask: int = 0, tables: int = 0) -> str:
+    """tb_top's configuration package: lanes, broadcast stages, voxel-slot lanes (a mask), rate tables per lane."""
     return (f"package tb_top_cfg;\n  localparam int L = {L};\n  localparam int BP = {bp};\n"
-            f"  localparam logic [15:0] VXMASK = 16'h{vxmask:x};\nendpackage\n")
+            f"  localparam logic [15:0] VXMASK = 16'h{vxmask:x};\n  localparam int NFT = {tables};\nendpackage\n")
 
 
 def c_reference(m: CompiledModel, cfg: LaneConfig, T: float, seed: int, first: int, n: int) -> list[str]:

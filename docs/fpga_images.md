@@ -7,6 +7,7 @@ guarantee faster simulation.
 | Workload | Start here | Why |
 |---|---|---|
 | Small, well-mixed model | [Direct W5 or W5b](#direct-and-spatial-images) | Multiple independent lanes. Use W5b for supported affine sources or count thresholds. |
+| Small model with Hill, Michaelis-Menten or other laws of one species count | [Rate-table image](rational_lane.md) | Up to six such laws. Run from `study/rational_lane.py`. The supervisor does not select it yet. |
 | Local reactions on a voxel grid | [Voxel or refined voxel](#direct-and-spatial-images) | Four spatial lanes. The refined image can subdivide the first step. |
 | Static model beyond direct geometry, up to 4,096 reactions and 512 species | [W7 v10](#resident-w7-images) | Five autonomous lanes keep the whole model on chip. Up to 320 trajectories can run concurrently. |
 | Larger static model, up to 61,440 reactions and 4,096 species | [W7 v27 or v28](#ddr-capacity-and-selection) | Let the supervisor choose between the higher clock and tighter low-copy bounds. |
@@ -26,7 +27,7 @@ capacity of a single coupled model.
 
 A **bundle** pairs the FPGA bitstream with PS7 startup Tcl, an ARM
 server executable, its version, the image ID and a SHA-256 manifest.
-The [release registry](../ssafpga/images.py) lists **44 bundles and 38
+The [release registry](../ssafpga/images.py) lists **45 bundles and 39
 distinct FPGA IDs**. The W7 version below is the ARM server version.
 System roadmap numbers such as [system v19](v19_board.md) are separate.
 
@@ -84,6 +85,7 @@ the current 10G interface.
 | `img_8x16x16_w5b_net` | `55A30810` | v5 | 8 × 16 × 16, W5b |
 | `img_6x24x16_w5b_net` | `55A30618` | v5 | 6 × 24 × 16, W5b |
 | `img_5x32x16_w5b_net` | `55A30520` | v5 | 5 × 32 × 16, W5b |
+| `img_8x16x16_rt6_net` | `55A40810` | v5 | 8 × 16 × 16, W5b with six [rate tables](rational_lane.md) per lane |
 | `img_vx4x16x16_net` | `55A10410` | v4 | 4 × 16 × 16, original voxel ensemble |
 | `img_vx4x16x16_refined_net` | `55A20410` | v4 | 4 × 16 × 16, first-step refinement |
 

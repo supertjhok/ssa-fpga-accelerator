@@ -30,7 +30,8 @@
 //   STG_RNG  0x020..0x023  RNG state {s1, s0}, s0 in words 0-1
 //   STG_D    0x024..0x02B  one stoichiometry row, N signed bytes packed from bit 0
 //   STG_C    0x02C  {ce (10 bits, signed) at MC+9:MC, C mantissa at MC-1:0}
-//   STG_RC   0x02D  {rb at 17:10, ra at 9:2, rt at 1:0}
+//   STG_RC   0x02D  {tab at 18, rb at 17:10, ra at 9:2, rt at 1:0}; tab: the propensity comes from the
+//                   reaction's rate table at the count of ra (images with rate tables, docs/rational_lane.md)
 //   STG_FT   0x02E  time fraction bits Ft (7 bits)
 //   STG_TL   0x030, STG_TH 0x031  T_end as a fixed-point integer (64 bits)
 //   STG_N    0x032  refill count
@@ -61,6 +62,7 @@
 //                               loading STG_X first if ld. Allowed while running; one per lane at a
 //                               time (a second one while RSP is set is skipped, with ERR)
 //              op 9 SET_WIN     window STG_W <- {STG_WF, STG_D}
+//              op 13 SET_TAB    {reaction at 27:24, entry at 9:0}: that reaction's rate-table entry <- STG_D[71:0]
 //              op 10 SET_GRID   G0, grid step, grid times, wrap window <- staging
 // Readout
 //   RDSEL    0x048  WO  {lane at 15:8, slot at 5:0}; RDST.0 rises when the buffers below hold it
@@ -114,5 +116,5 @@ package ssa_regs;
     localparam logic [3:0] OP_LOAD_SLOT = 4'd1, OP_LOAD_STOICH = 4'd2, OP_SET_REACT = 4'd3,
                            OP_SET_TIME = 4'd4, OP_SET_X0 = 4'd5, OP_SET_REFILL = 4'd6,
                            OP_SET_MODE = 4'd7, OP_RESUME = 4'd8, OP_SET_WIN = 4'd9, OP_SET_GRID = 4'd10,
-                           OP_VX_CFG = 4'd11, OP_VX_SET = 4'd12;
+                           OP_VX_CFG = 4'd11, OP_VX_SET = 4'd12, OP_SET_TAB = 4'd13;
 endpackage

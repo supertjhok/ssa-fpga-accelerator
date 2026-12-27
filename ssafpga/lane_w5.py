@@ -12,6 +12,9 @@ What it covers (anything else is refused, with the reason):
   and species (an ARM action, whitelist codes; parameters, volumes and t folded in as constants).
 - grid observables of counts, fixed parameters and constant volumes.
 - one nonnegative affine-in-time source and one count threshold with species assignments.
+- with `tables` > 0 (an image whose lanes have that many rate-table slots, docs/rational_lane.md): as many
+  reactions whose law is a function of ONE species count (Hill, Michaelis-Menten, ...) and of constants.
+  They become reactions 0, 1, ... of the lane.
 
 Windows end at every division and time event and split each growth segment into steps of at most
 `eps` relative volume change. A window's constant for reaction j is c_j times the window average
@@ -223,6 +226,44 @@ def _affine(code):
     return st[0]
 
 
+def _table_law(ir, r):
+    """(species, f) of a law that reads one count and only constants, else None."""
+    if isinstance(r.prop, I.MassAction) or r.prop.kind == "time":
+        return None
+    rd = I.reads(r.prop.code)
+    fixed = {c.id: c.size for c in ir.compartments if not c.varies}
+    changing = {a.id for e in ir.events for a in e.assignments if a.target == "parameter"}
+    if (len(rd["n"]) != 1 or rd["t"] or rd["draw"] or rd["V"] - fixed.keys() or rd["p"] & changing
+            or rd["p"] - ir.parameters.keys()):
+        return None
+    i = next(iter(rd["n"]))
+    return i, lambda x: I.run(r.prop.code, {i: x}, 0.0, fixed, ir.parameters)
+
+
+def split_tables(ir, tables: int):
+    """(the IR with its tabulated reactions first, as unit-rate first-order placeholders; their tables)."""
+    if not tables:
+        return ir, []
+    from ssa_model import rate_table
+    laws = [(r, _table_law(ir, r)) for r in ir.reactions]
+    hit = [(r, w) for r, w in laws if w]
+    if not hit:
+        return ir, []
+    if len(hit) > tables:
+        raise Refused(f"{len(hit)} nonlinear rate laws: the lane has {tables} rate tables")
+    tabs = []
+    for r, (i, f) in hit:
+        try:
+            tab = rate_table.fit(f)
+        except (ValueError, ArithmeticError) as e:
+            raise Refused(f"reaction {r.id}: {e}") from e
+        if r.net.get(i, 0) < 0 and f(0) != 0:
+            raise Refused(f"reaction {r.id} consumes a species at count zero")
+        tabs.append(tab)
+    rs = [replace(r, prop=I.MassAction(1.0, {i: 1})) for r, (i, _) in hit] + [r for r, w in laws if not w]
+    return replace(ir, reactions=rs), tabs
+
+
 def lane_reactions(ir, T):
     """Lower a + bt to a constant channel and a thinned zero-based ramp.
     The optional extra channel counts against the physical reaction capacity."""
@@ -313,8 +354,9 @@ def _threshold(ir):
 
 
 # ---- the compiler -------------------------------------------------------------------------------
-def refuse(ir: I.ModelIR, times, max_size=(32, 16)) -> str | None:
+def refuse(ir: I.ModelIR, times, max_size=(32, 16), tables: int = 0) -> str | None:
     try:
+        ir, _ = split_tables(ir, tables)
         _check(ir, times, max_size)
     except Refused as e:
         return str(e)
@@ -361,11 +403,13 @@ def _check(ir: I.ModelIR, times, max_size):
 
 
 def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: LaneConfig | None = None,
-               dseed: int = 0, max_size=(32, 16), barriers=None) -> tuple[CompiledModel, Timeline, Grid]:
+               dseed: int = 0, max_size=(32, 16), barriers=None, tables: int = 0) -> tuple[CompiledModel, Timeline, Grid]:
     """barriers (the voxel-slot lane, ssafpga/lane_vx.py): times in (0, T] where every slot must pause with
     no ARM action (the lane's diffusion runs there), plus a pause at 0: window 0 then has length 0."""
     cfg = cfg or LaneConfig(count_bits=17)
     times = tuple(times or (T,))
+    source = ir
+    ir, tabs = split_tables(ir, tables)
     codes, initial, reactions, ramp, trigger, action = _check(ir, times, max_size)
     if (ramp or trigger) and barriers is not None:
         raise Refused("forcing and state events require a direct timeline lane")
@@ -479,7 +523,7 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
     NW = len(edges)
     if NW > WMAX:
         if eps < 0.05:
-            return compile_tl(ir, T, times, min(0.05, eps * 2), cfg, dseed, max_size, barriers)
+            return compile_tl(source, T, times, min(0.05, eps * 2), cfg, dseed, max_size, barriers, tables)
         raise Refused(f"{NW} windows (divisions, events and volume steps) exceed the lane's {WMAX}")
 
     psteps = [(0 if ts <= 0 else snap.get(fix(ts), fix(ts)), p) for ts, p in par_steps]
@@ -522,6 +566,10 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
         for r in reactions:
             c = r.prop.c * factor(r, a, max(a, b), edges[w])
             Cj, ej = _mantissa(c, cfg.Mc)
+            if len(C) < len(tabs):
+                ej -= tabs[len(C)].bias
+                if Cj and not -512 <= ej <= 511:
+                    raise Refused(f"reaction {r.id}: rate exponent out of range")
             C.append(Cj)
             ce.append(ej)
         Cw.append(C)
@@ -539,7 +587,7 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
         acts[STATE_PAUSE] = [action]
     reac = [tuple(sorted(r.prop.pattern.items())) for r in reactions]
     net = [sorted((i, d) for i, d in r.net.items() if d) for r in reactions]
-    cm = CompiledModel(ir.name, list(ir.species), x0, Cw[0], cew[0], reac, net, [0.0] * len(reactions))
+    cm = CompiledModel(ir.name, list(ir.species), x0, Cw[0], cew[0], reac, net, [0.0] * len(reactions), tabs)
     tl = Timeline(Cw, cew, D, pause, [False] * NW, G0=G0, DG=DG, GN=len(inner), WRAP0=0, actions=acts,
                   dseed=dseed, observables=codes, trigger=trigger, ramp=ramp)
     return cm, tl, Grid(bool(times) and times[0] <= 0, len(inner), initial)
