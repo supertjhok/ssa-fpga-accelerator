@@ -850,19 +850,17 @@ def _volume_laws(reactions, comps, segs, spans) -> str | None:
     codes = []
     for j, r in reactions:
         if isinstance(r.prop, I.MassAction):
-            code = [["c", r.prop.c]]
-            for i, k in r.prop.pattern.items():
-                code += [["n", i], ["*"]] if k == 1 else [["n", i], ["*"], ["n", i], ["c", 1.0], ["-"], ["*"], ["c", 0.5], ["*"]]
+            code = [["c", r.prop.c]]                        # times the lane's own count factor: marked by a negative length
             for key, e in r.prop.scales.items():
                 code += [["V" if key[0] == "V" else "p", key[2:]], ["c", float(e)], ["^"], ["*"]]
         else:
             code = r.prop.code
         if I.reads(code)["V"] & moving:
-            codes.append((j, code))
+            codes.append((j, code, isinstance(r.prop, I.MassAction)))
     if not codes:
         return None
-    cs = sorted(set().union(*(I.reads(c)["V"] for _, c in codes)))
-    ps = sorted(set().union(*(I.reads(c)["p"] for _, c in codes)))
+    cs = sorted(set().union(*(I.reads(c)["V"] for _, c, _ in codes)))
+    ps = sorted(set().union(*(I.reads(c)["p"] for _, c, _ in codes)))
     out = [f"{len(cs)} {len(ps)} {len(codes)} {len(spans)}"]
     for a, b, par in spans:
         row = []
@@ -872,9 +870,9 @@ def _volume_laws(reactions, comps, segs, spans) -> str | None:
                 [0, _vol(c, a - base), c.law.rate if c.law.kind == "linear" else 0]
         out.append(" ".join(float(v).hex() for v in [*row, *(par[k] for k in ps)]))
     where = {"n": lambda v: v, "c": lambda v: v, "p": ps.index, "V": cs.index}
-    for j, code in codes:
+    for j, code, plain in codes:
         ops = [f"{_LAW_OPS.index(o[0])} {float(where[o[0]](o[1]) if len(o) > 1 else 0).hex()}" for o in code]
-        out.append(f"{j} {len(code)} " + " ".join(ops))
+        out.append(f"{j} {-len(code) if plain else len(code)} " + " ".join(ops))
     return "\n".join(out) + "\n"
 
 

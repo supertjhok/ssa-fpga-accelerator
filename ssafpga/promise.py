@@ -9,7 +9,8 @@ Two kinds of promise:
 observed    Any plan. From m earlier runs of the same job the k-th smallest time, k = ceil((m + 1) p), is met
             by the next run with probability p or more, if conditions have not changed. With k > m there is
             no promise: 99 % needs 99 runs, 99.9 % needs 999.
-calculated  One refill job on the board's direct lanes, of mass action or with rate tables. A slot starts one event every 64 clocks and a lane
+calculated  One refill job on the board's direct lanes, of mass action or with rate tables. (With output times before T,
+            events or a changing volume, job_time.py does the same for the pieces between a trajectory's records.) A slot starts one event every 64 clocks and a lane
             stops with its last slot; the ARM then folds the records still waiting. So the engine's time follows
             from the events of every trajectory. A pilot of single trajectories (the lane's C copy) gives their
             distribution, and simulating the lanes' refill and the record queue gives the job's. The PC's and
@@ -38,6 +39,7 @@ TAIL = 0.05                  # share of the pilot replaced by the fitted tail
 SHAPE_GUARD = 0.05           # added to the fitted tail's shape: without it thin tails were missed up to 8 times
                              # as often as promised (study/promise_tail.py)
 IMAGES = {0x55A10910, 0x55A40810, 0x55A50710}        # images whose time was checked against the model
+TIMELINE_IMAGES = IMAGES | {0x55A10520}              # and against job_time.py, for timeline mode
 MAX_LOAD = 0.75              # largest record rate / drain rate accepted; near 1 the model was 80 us short
 MIN_PILOT, PILOT = 4000, 16000
 ENGINE_MISS = 0.1            # share of the allowed misses given to the lanes; the rest to the PC and network
@@ -292,35 +294,42 @@ class Book:
         if plan.engines != ["board"] or type(self.engines["board"]) is not E.Board:
             return no("only a job on the board's direct lanes alone can be calculated")
         b = self.engines["board"]
-        if not b._old(self.p) and not E.one_stop(self.p):
-            return no("timeline mode changes when a slot stops")
-        if sig["image"] not in IMAGES:
+        timeline = not b._old(self.p) and not E.one_stop(self.p)
+        if sig["image"] not in (TIMELINE_IMAGES if timeline else IMAGES):
             return no(f"image {sig['image']:08X} has not been checked against the timing model")
         from .supervise import chunk_s
         r = self.rates["board"]
         if self.n > max(r.traj_per_s * chunk_s(r), b.streams(self.p)):
             return no("the job takes more than one board call")
-        times, pilot, why = self._engine_times(b)
+        times, pilot, why = self._timeline_times(b) if timeline else self._engine_times(b)
         if why:
             return no(why)
-        engine_s = float(np.quantile(times, p)) + GUARD_S
+        if timeline:
+            from .job_time import quantile
+        else:
+            quantile = np.quantile
+        engine_s = float(quantile(times, p)) + GUARD_S
         p_lanes, p_rest = 1 - ENGINE_MISS * (1 - p), 1 - (1 - ENGINE_MISS) * (1 - p)
-        rest = self._overheads(sig, float(np.median(times)))
+        rest = self._overheads(sig, float(np.median(times)), timeline)
         late, need = drifted(rest, p_rest), runs_needed(p_rest)
         t = None if late else observed(_window(rest, p_rest), p_rest)
         if t is None:
             return no(late or f"the PC and network share needs {need} earlier board jobs like this one, "
                               f"{len(rest)} logged", engine_s=engine_s, samples=pilot)
-        return Promise(p, float(np.quantile(times, p_lanes)) + GUARD_S + t, "calculated", pilot,
+        return Promise(p, float(quantile(times, p_lanes)) + GUARD_S + t, "calculated", pilot,
                        len(_window(rest, p_rest)), engine_s)
 
-    def _overheads(self, sig, engine_s: float) -> list[float]:
+    def _overheads(self, sig, engine_s: float, timeline=False) -> list[float]:
         """wall_s - drain_s of earlier single board jobs, of any network, on this image and server. It grows
         with the values read back, the rate tables sent and the wait between status reads, so only jobs with at
-        least as much of each count (up to 10 % less waiting)."""
+        least as much of each count (up to 10 % less waiting). In timeline mode the PC also compiles and sends the time
+        windows, so only jobs of the same model and output times count, of any size."""
         from .engines import Board
         tables = Board._laws(self.p)
-        same = {k: sig[k] for k in ("image", "server", "session", "first")}
+        same = {k: sig[k] for k in ("image", "server", "session", "first", *(["key"] if timeline else []))}
+        if timeline:
+            return [r["wall_s"] - r["engine_s"] for r in self.past() if r.get("windows") == self._windows
+                    and all(r["job"].get(k) == v for k, v in same.items()) and _lag(r["engine_s"]) >= 0.9 * _lag(engine_s)]
         return [r["wall_s"] - r["engine_s"] for r in self.past()
                 if r.get("direct") and all(r["job"].get(k) == v for k, v in same.items())
                 and r["values"] >= len(self.p.values) and r.get("tables", 0) >= tables and _lag(r["engine_s"]) >= 0.9 * _lag(engine_s)]
@@ -350,6 +359,28 @@ class Book:
                 _CALCULATED.popitem(last=False)
         return *_CALCULATED[job], ""
 
+    def _timeline_times(self, b) -> tuple[np.ndarray | None, int, str]:
+        """The same in timeline mode."""
+        from . import engines as E, job_time as J
+        L = b.lanes(self.p)
+        per = max(SLOTS + 1, -(-self.n // L))
+        need = max(MIN_PILOT, L * per + 1)
+        base = _PILOT_SEED + (self.seed == _PILOT_SEED)
+        job = (self.prof["key"], L, per, base, E.window_eps(self.p, 0.0))
+        if job not in _CALCULATED:
+            pilot, why = J.pilot(self.p, need, max(PILOT, need), self.prefs.pilot_s, base, self.prefs.threads)
+            if why:
+                return None, 0, why
+            t, why = J.simulate(pilot, self.p.N, [len(o.code) for o in self.p.ir.observables], L, per, threads=self.prefs.threads,
+                                kb=J.moments_kb(b, self.p))
+            if why:
+                return None, 0, why
+            _CALCULATED[job] = t, len(pilot), pilot.windows
+            while len(_CALCULATED) > 32:
+                _CALCULATED.popitem(last=False)
+        t, n, self._windows = _CALCULATED[job]
+        return t, n, ""
+
     # -- after the run
 
     def record(self, sig: dict | None, plan, chunks: list, wall_s: float) -> dict | None:
@@ -362,6 +393,8 @@ class Book:
             i = chunks[0].info
             out.update(engine_s=i["drain_s"], values=len(self.p.values),
                        direct=i.get("path") == "10G" and "refill" in i and (i.get("mode") != "timeline" or bool(i.get("one_stop"))))
+            if i.get("mode") == "timeline" and not out["direct"]:
+                out["windows"] = i["windows"]
             if i.get("tables"):
                 from .engines import Board
                 out["tables"] = Board._laws(self.p)

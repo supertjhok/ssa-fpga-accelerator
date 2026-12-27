@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "study"), str(ROOT / "stage1"), str(ROOT / "compiler")]
 from ssafpga import engines as E  # noqa: E402
 from ssafpga import supervise as S  # noqa: E402
+from ssafpga.moments import STATS, jackknife_se  # noqa: E402
 
 OUT = ROOT / "study" / "results" / "growing_board.json"
 
@@ -40,15 +41,14 @@ def main() -> None:
     for name in sys.argv[1:] or cases:
         model, T, size = cases[name]
         p = E.Problem(model, T)
-        prefs = S.Preferences(accuracy=0.05, order=2, n=size, metering="off", pilot_s=1.0)
+        prefs = S.Preferences(accuracy=0.05, n=size, metering="off", pilot_s=1.0)         # all four statistics
         E.Board().run(p, 2000, 1)                                            # loads the image
         r = S.run(model, T, prefs, seed=11, verbose=False, force="board")
         first = S.run(model, T, prefs, seed=11, verbose=False, plan_only=True).plan
         assert {c["engine"] for c in r.chunks} == {"board"} and r.bias_check is None
         ex = E.RssaCpu().run(p, size, 12)
-        m = ex.mom
-        z = (r.stats["mean"] - m.mean) / np.sqrt(r.stats["var"] / r.n + m.var / m.n)
-        zv = (r.stats["var"] - m.var) / np.sqrt((m.mu4 - m.mu2 ** 2) * (1 / r.n + 1 / m.n))
+        se = jackknife_se(ex.parts)
+        z = {k: float(np.abs((r.stats[k] - ex.mom.stat(k)) / np.hypot(r.se[k], se[k])).max()) for k in STATS}
         rate = {}
         for k in range(3):
             for e in (E.Board(), E.DmGpu(), E.RssaCpu(), E.LaneC()):
@@ -56,7 +56,7 @@ def main() -> None:
                 c = e.run(p, size, 50 + k)
                 rate.setdefault(e.name, []).append(c.n / (time.perf_counter() - t0))
         we = r.profile["window_error"]
-        out[name] = dict(T=T, trajectories=r.n, first_choice=first.label(), events=ex.work / ex.n, z_mean=np.abs(z).max(), z_var=np.abs(zv).max(),
+        out[name] = dict(T=T, trajectories=r.n, first_choice=first.label(), events=ex.work / ex.n, z=z,
                          window_error={k: we[k] for k in ("status", "n", "gap", "upper", "seconds")}, traj_per_s=rate)
         print(name, json.dumps(out[name], default=float), flush=True)
     OUT.write_text(json.dumps(out, indent=1, default=float) + "\n")

@@ -90,6 +90,16 @@ def windows_refused(p) -> str | None:
     return known["why"]
 
 
+def ring_log2(lanes: int, rec_words: int, tl) -> int:
+    """Size of the record ring (2^k bytes) of a timeline job. The ARM frees the ring only after a batch of records, and in a
+    batch it waits for a lane to take each answer to a pause. A lane that finds the ring full cannot take it: both would wait
+    for ever. So the ring must hold all that the slots can add in one batch: each has at most one pause in it, so what it wrote
+    up to that pause and up to the next one, at most every grid time, T and the pause itself, twice."""
+    if not any(tl.pause) and tl.trigger is None:
+        return 20
+    return max(20, (2 * 64 * lanes * (tl.GN + 2) * ((rec_words + 1) // 2) * 8 - 1).bit_length())
+
+
 def one_stop(p) -> bool:
     """A model with rate tables whose slots stop only at T, as in plain refill mode: one output time, fixed
     volumes, no events, forcing or observables."""
@@ -1383,7 +1393,7 @@ class Board(Engine):
                 host.set_refill(prog, g, list(cm.x0), l, refill)
             prog.w(host.A_SEL, used)
             prog.cmd(host.OP_SET_MODE, host.MODE_REFILL | host.MODE_TL)
-            host.dma_setup(prog, 0x10000000, 20)
+            host.dma_setup(prog, 0x10000000, ring_log2(L, g.rec_words, tl))
             prog.w(host.A_RUN, used)
             prog.arm_tl_drain(used, g.rec_words, 2, tl.GN, tl.dseed, [first + 64 * l for l in range(L)], aoff, blob,
                               observable_blob(tl))

@@ -704,7 +704,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
             from . import window_error
             names = p.values
             cache[want] = window_error.measure(p, prefs.accuracy, prefs.stats, None if idx is None else [names.index(x) for x in outputs],
-                                               max(prefs.pilot_s, 2.0), prefs.threads)
+                                               max(prefs.pilot_s, 2.0), prefs.threads,
+                                               worth=(1.0 if hasattr(p, "_session_cache") else 0.3) * _n_for(prefs, prof))
         prof["window_error"] = we = cache[want]
         p.window_eps = we["eps"]                                    # the lanes run the windows that were measured
         if we["status"] == "fail":

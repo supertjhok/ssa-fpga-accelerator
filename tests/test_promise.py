@@ -255,7 +255,11 @@ def test_rate_table_models_with_one_stop_are_calculated(tmp_path, monkeypatch):
     assert 64 * ev.max() / 200e6 < q.engine_s < 2 * 64 * 1.2 * ev.max() / 200e6            # 585 on 512 slots: up to two rounds
     for p in (E.Problem(nonlinear(), .5, times=(.25, .5)), ):
         b.p = p
-        assert not E.one_stop(p) and "timeline mode changes" in b(one("board")).reason
+        assert not E.one_stop(p)
+        monkeypatch.setattr(P, "TIMELINE_IMAGES", {0x55A40810})
+        assert b(one("board")).engine_s == pytest.approx(q.engine_s, rel=.15)            # an output time more changes little
+        monkeypatch.setattr(P, "TIMELINE_IMAGES", set())
+        assert "has not been checked" in b(one("board")).reason
     b.p = E.Problem(nonlinear(), .5)
     rec = lambda **k: dict(direct=True, values=2, wall_s=.2, engine_s=.001, job=dict(image=1, server=5, session=False, first=False), **k)
     sig = dict(image=1, server=5, session=False, first=False)

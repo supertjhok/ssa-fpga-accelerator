@@ -152,3 +152,23 @@ def test_job_round_trip(board):
 
 def test_encode():
     assert net.encode(["W 1 ff", "M", "S 3ff 12"]) == [1, 1, 0xFF, 5, 9, 0x3FF, 0x12]
+
+
+def test_a_network_port_that_is_down_is_a_board_that_does_not_answer():
+    """Without an image the 10G port is down, and Windows refuses to send at all."""
+    link = net.Link("127.0.0.1", timeout=0.02, tries=3)
+    sent = []
+
+    class Down:
+        def sendto(self, *a):
+            sent.append(a)
+            raise OSError(10051, "unreachable network")
+
+        def close(self):
+            pass
+
+    link.sock.close()
+    link.sock = Down()
+    assert not net.serving(link) and len(sent) >= 2
+    with pytest.raises(net.NetError, match="no reply.*unreachable network"):
+        link.info()

@@ -22,7 +22,7 @@ import numpy as np
 from . import config
 from .moments import STATS
 
-LOOKS = (1024, 4096, 16384, 65536)      # trajectories in all, fixed before any is seen; each look has its share of the error rate
+LOOKS = (1024, 4096, 8192, 16384, 32768, 65536)      # trajectories in all, fixed before any is seen; each look has its share of the error rate
 GROUPS = 32                             # jackknife groups
 MAX_SD = 0.5                            # of L: beyond it a few paths carry the weighted side
 MAX_BYTES = 1 << 29
@@ -158,8 +158,11 @@ def _finest(p, seed, texts):
     return None
 
 
-def measure(p, limit: float, stats=STATS, columns=None, budget_s: float = 3.0, threads: int = 20, seed: int = 990_000_007) -> dict:
+def measure(p, limit: float, stats=STATS, columns=None, budget_s: float = 3.0, threads: int = 20, seed: int = 990_000_007,
+            worth: float = 0.0) -> dict:
     """compare() on growing samples until it passes, fails or the time is up. columns: the outputs that count.
+    worth: the time may also be what this many trajectories take here; without the lanes the CPU has to simulate the
+    whole ensemble, so a large request justifies a longer measurement.
 
     A few paths first show how far the weights spread. If they spread widely (many events), or if the lane's usual windows
     fail, the narrowest windows are used; "eps" is the choice, for engines.window_eps."""
@@ -176,7 +179,7 @@ def measure(p, limit: float, stats=STATS, columns=None, budget_s: float = 3.0, t
             tries = [_finest(p, seed, texts) or tries[0]]
         while tries:
             eps, now = tries.pop()
-            out = dict(_looks(now, limit, stats, columns, budget_s, threads, seed, still), eps=eps, windows=now[2])
+            out = dict(_looks(now, limit, stats, columns, budget_s, threads, seed, still, worth), eps=eps, windows=now[2])
             if out["status"] == "fail" and eps == E.LaneC.eps and (finer := _finest(p, seed, texts)):
                 tries.append(finer)
     except subprocess.TimeoutExpired:
@@ -184,14 +187,15 @@ def measure(p, limit: float, stats=STATS, columns=None, budget_s: float = 3.0, t
     return dict(out, seconds=spent())
 
 
-def _looks(texts, limit, stats, columns, budget_s, threads, seed, still) -> dict:
+def _looks(texts, limit, stats, columns, budget_s, threads, seed, still, worth) -> dict:
     t0, logw, x, out = time.perf_counter(), [], [], None
     done, sim, rest = 0, 0.0, 0.0                       # simulation time per trajectory; the rest of a look
     for target in LOOKS:
-        left = budget_s - (time.perf_counter() - t0)
+        allowed = max(budget_s, worth * sim)
+        left = allowed - (time.perf_counter() - t0)
         if done and (rest + sim * (target - done) > left or x[0].nbytes / len(x[0]) * target > MAX_BYTES):
             break
-        w, v, sim, rest = _sample(texts, columns, target - done, done, seed, threads, None if done else 4 * budget_s)
+        w, v, sim, rest = _sample(texts, columns, target - done, done, seed, threads, 4 * allowed)
         logw.append(w)
         x.append(v)
         done = target

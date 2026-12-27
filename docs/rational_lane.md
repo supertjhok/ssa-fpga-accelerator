@@ -293,7 +293,8 @@ python study/rational_lane.py timing            # board: seeds 100000 to 100999 
 ```
 
 The supervisor does this itself for a deadline with a probability ([calculated completion
-times](supervisor_scope.md)), if the model has one output time, fixed volumes and no events. A pilot predicts the longest of many
+times](supervisor_scope.md)), if the model has one output time, fixed volumes and no events. For the others it uses [a fuller
+calculation](supervisor_scope.md#88-completion-times-for-growing-cells-2026-12-27). A pilot predicts the longest of many
 trajectories poorly: with known distributions, times quoted at 99 % were missed in up to 4.7% of jobs, and at 99.9 % in up to 0.8%. The
 fitted tail therefore has a margin, which brings both within their limits in every case tried
 ([promise_tail.py](../study/promise_tail.py)). The price is a time above the exact one: by 1% to 59% at 99 % and 1% to 101% at 99.9 %,

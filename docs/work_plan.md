@@ -138,6 +138,10 @@ through the supervisor).
 
 ## 5. Log
 
+- 2026-12-27. **Completion times for growing cells** ([scope, 8.8](supervisor_scope.md#88-completion-times-for-growing-cells-2026-12-27)).
+  The time of a board job with growth, division, events or output times is calculated in advance, on four images. 1 of 4,000 jobs exceeded the board's own
+  time at 99 %, and 30 of 3,622 whole calls theirs. Skewness and kurtosis of very busy growing cells are now settled as well. Fixed: a job with divisions and many
+  output times could hang the board's job server.
 - 2026-12-27. **The supervisor uses the board for growing cells** ([scope, 8.7](supervisor_scope.md#87-growing-cells-on-the-direct-lanes-2026-12-27)).
   The effect of averaging the volume over time windows is measured with path weights on one set of trajectories, for mass action and for
   nonlinear laws. Within the limit, no second ensemble is needed. A growing cell with 26,700 events per trajectory runs 6 times faster on the

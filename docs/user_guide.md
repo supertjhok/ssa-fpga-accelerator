@@ -186,7 +186,8 @@ The time covers the job as the PC sees it, without the analysis at the start. Th
 
 - **Calculated**, for small networks on the FPGA's direct lanes. A short pilot in software gives the distribution of the
   numbers of events, and from it follows the run time. The job itself need not have run before. Only the share of the
-  PC and the network is taken from earlier board jobs (111 of them for 99%).
+  PC and the network is taken from earlier board jobs (111 of them for 99%). For growing cells, events or several output
+  times those must be jobs of the same model and output times.
 - **Observed**, for any engine: from the times of earlier runs of the same job. 90% needs at least 9 runs, 99% needs 99 and
   99.9% needs 999.
 

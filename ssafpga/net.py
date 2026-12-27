@@ -75,13 +75,20 @@ class Link:
         self.seq = (self.seq + 1) & 0xFFFFFFFF
         pkt = struct.pack("<HBBIII", MAGIC, op, 0, self.seq, addr, length) + data
         give_up = time.perf_counter() + self.tries * self.timeout
-        wait, k, refused = min(self.FIRST_WAIT, self.timeout), 0, 0
+        wait, k, refused, down = min(self.FIRST_WAIT, self.timeout), 0, 0, None
         while k == 0 or (time.perf_counter() < give_up and refused < self.tries):
             self.requests += 1
             self.retries += k > 0
-            self.sock.sendto(pkt, self.addr)
+            try:
+                self.sock.sendto(pkt, self.addr)
+                down = None
+            except OSError as e:                     # no route: the port is down until an image is loaded
+                down = e
             deadline = min(time.perf_counter() + wait, give_up)
             wait, k = min(2 * wait, self.timeout), k + 1
+            if down:
+                time.sleep(max(0.0, deadline - time.perf_counter()))
+                continue
             while True:
                 left = deadline - time.perf_counter()
                 if left <= 0:
@@ -102,7 +109,7 @@ class Link:
                 if status:
                     raise NetError(f"board refused op {op} at {addr:#x} len {length} (status {status})")
                 return rep[16:]
-        raise NetError(f"no reply from {self.addr[0]} (op {op}, {k} tries)")
+        raise NetError(f"no reply from {self.addr[0]} (op {op}, {k} tries)" + (f": {down}" if down else ""))
 
     def info(self) -> dict:
         d = self._req(OP_INFO, 0, 0)

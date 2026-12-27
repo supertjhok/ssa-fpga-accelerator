@@ -169,3 +169,20 @@ def test_windows_sent_in_parts_are_the_windows_of_one_program():
     select = rest.ops[0]
     sent = [select] + [op for q in parts for op in q.ops[q.ops.index(select) + 1:]] + rest.ops[1:]
     assert sent == whole.ops
+
+
+def test_a_large_request_is_worth_a_longer_measurement(monkeypatch):
+    """The busiest cells need more paths for the kurtosis than the plain time limit allows."""
+    looks, clock = [], [0.0]
+
+    def sample(texts, columns, n, first, seed, threads, timeout):
+        looks.append(first + n)
+        clock[0] += n * 1e-3                                             # 1 ms per trajectory
+        rng = np.random.default_rng(first)
+        return np.zeros((n, 1)), rng.normal(size=(n, 1, 1)), 1e-3, 0.0
+    monkeypatch.setattr(W, "_sample", sample)
+    monkeypatch.setattr(W.time, "perf_counter", lambda: clock[0])
+    monkeypatch.setattr(W, "compare", lambda *a, **k: dict(status="unresolved", sd_weight=0.0))
+    run = lambda worth: (looks.clear(), W._looks((), .05, ["exkurt"], None, 2.0, 4, 1, None, worth), looks[-1])[-1]
+    assert run(0) == run(500) == 1024                                    # 4,096 would take 4 s
+    assert run(5000) == 4096 and run(20_000) == 16_384

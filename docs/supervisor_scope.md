@@ -651,15 +651,18 @@ next run with probability p or more if conditions have not changed. 99 % needs 9
   fitted tail with a margin ([why](rational_lane.md#completion-time)). Simulated jobs, 20,000 at ordinary sizes, then give the time at p, plus 25 µs.
 - The PC's and network's share is observed on earlier board jobs, of any network. It gets 90 % of the allowed misses,
   so 99 % needs 111 logged board jobs.
+- Growing or dividing cells, events and several output times need [a fuller calculation](#88-completion-times-for-growing-cells-2026-12-27).
 
 | Requirement | Observed | Calculated |
 |---|---|---|
 | Plain mass action, one output time | yes | yes, on image 55A10910 |
-| Growth, division and time-varying volumes (R2) | yes | no: timeline mode changes when a slot stops |
-| Nonlinear rate laws (R3) | yes, on every engine that runs them, the board's [rate tables](rational_lane.md#in-the-supervisor) included | yes, for one output time, fixed volumes and no events, on images 55A40810 and 55A50710 |
+| Growth, division and time-varying volumes (R2) | yes | yes, for requests with an error limit, on all four direct-lane images that were checked (8.8) |
+| Events, several output times | yes | yes, as R2 |
+| Nonlinear rate laws (R3) | yes, on every engine that runs them, the board's [rate tables](rational_lane.md#in-the-supervisor) included | yes, on images 55A40810 and 55A50710 |
+| Events triggered by a count, rates that depend on time | yes | no: their images (55A3…) were not checked |
 | Spatial models (R6) | yes | no |
 | Accuracy check, stopping rule, several devices or calls | yes | no |
-| Records above 0.75 of the ARM's drain rate | yes | no |
+| Records above 0.75 of the ARM's drain rate | yes | only by the calculation of 8.8 |
 
 Measured on the board (2026-12-24, [study/board_timing_check.py](../study/board_timing_check.py), results in
 study/results/board_timing.json):
@@ -694,7 +697,7 @@ difference between the two sides has little noise.
 |---|---|
 | Upper bounds of all requested statistics within the accuracy limit | The lanes join the plans without a second ensemble, alone or together with exact engines. The report states the bounds. |
 | A statistic certainly beyond the limit | The lanes are left out, with the reason. |
-| Not settled in the time allowed (2 s or `pilot_s`), or an output that never moved in the sample | As before: a separate exact ensemble must confirm the result. |
+| Not settled in the time allowed (2 s or `pilot_s`; more for a large request, up to 30 % of the time the C copy would need for it), or an output that never moved in the sample | As before: a separate exact ensemble must confirm the result. |
 
 - Requests without an error limit are exact requests. They never use the lanes for such a model.
 - The result stays marked as not exact, and the lanes are never the reference that checks another approximate method.
@@ -716,18 +719,24 @@ difference between the two sides has little noise.
 The unweighted gaps are large on purpose: they show that the test can see the error it corrects. The 1 % windows of the lanes keep the
 error of every mean below 0.01 standard deviations in these five models.
 
-**On the board** ([growing_board_check.py](../study/growing_board_check.py)), limit 5 % on means and variances. The default weighs time
+**On the board** ([growing_board_check.py](../study/growing_board_check.py)), limit 5 % on all four statistics. The default weighs time
 and energy equally, and the supervisor then chose the board first in all three cases, also where another engine is faster. Trajectories per second, whole engine calls, median of three:
 
 | Cell | Events per trajectory | Board | GPU | Exact CPU (rssa) | C copy of the lane | Largest gap to rssa, SE |
 |---|---:|---:|---:|---:|---:|---:|
-| Dimerisation, growth and division | 34 | 223,000 | 477,000 | 190,000 | 637,000 | 1.2 |
-| Three nonlinear laws, growth and division | 72 | 241,000 | 190,000 | 126,000 | 420,000 | 1.4 |
-| Feed, loss and pairing, about 100 times more molecules | 26,698 | 61,400 | 10,100 | 6,800 | 5,700 | 1.1 |
+| Dimerisation, growth and division | 34 | 224,000 | 484,000 | 202,000 | 719,000 | 2.8 |
+| Three nonlinear laws, growth and division | 72 | 246,000 | 192,000 | 139,000 | 448,000 | 1.9 |
+| Feed, loss and pairing, about 100 times more molecules | 26,698 | 62,900 | 10,300 | 10,700 | 7,400 | 1.1 |
 
-The board returns at most 220,000 to 240,000 of these trajectories per second, because its ARM processor handles every record. So it gains when a
-trajectory has many events; for short ones the C copy or the GPU is faster. In the busy cell the skewness and kurtosis could not be
-settled within 5 %, so a request for all four statistics still falls back on a separate exact ensemble.
+The 2.8 is a kurtosis. A repeat with new seeds and 2 million trajectories gave at most 1.9 for any statistic, and 1.3 for the kurtosis.
+
+The board returns at most about 250,000 of these trajectories per second, because its ARM processor handles every record. So it gains when a
+trajectory has many events; for short ones the C copy or the GPU is faster.
+
+**Skewness and kurtosis of the busy cell** are now settled within 5 %, with 8,192 trajectories in 2.3 s (upper bounds: mean 0.010, variance 0.013,
+skewness 0.021, kurtosis 0.042). Before, the time ran out first and a separate exact ensemble was needed. The path weights are computed about four
+times faster: a mass-action law is a function of the volume times a function of the counts, so its integral over a window is tabulated once.
+A busier cell, or a limit much below 5 %, can still end unsettled.
 
 **A bug fixed here.** If the growing volume appeared only inside a nonlinear law, and in no mass-action rate, commit `a580e7a` treated the
 lanes as exact. Such a model could get averaged rates even for an exact request.
@@ -737,4 +746,49 @@ lanes as exact. Such a model could get averaged rates even for an exact request.
 | R2 growth, division | yes with an error limit, for mass action and laws; no for exact requests; volume laws given as programs not supported |
 | R3 nonlinear laws | yes for the [covered forms](rational_lane.md#laws-of-several-counts), fixed or growing volume |
 | R6 lattices | separate voxel lanes; their splitting error still needs a separate exact ensemble |
-| Completion time known in advance | not for growing cells |
+| Completion time known in advance | yes, for requests with an error limit (8.8) |
+
+### 8.8 Completion times for growing cells (2026-12-27)
+
+With growth, division, events or several output times, a trajectory gives several records, and at a division or an event its slot waits for the ARM's
+answer. For small cells the ARM is then busy all the time, and the time of a job depends on how slots, lanes and the ARM wait for each other.
+
+**The calculation** ([job_time.py](../ssafpga/job_time.py), [job_time.h](../stage1/c/job_time.h)):
+1. The C copy of the lane runs single trajectories and counts the turns between their records. A turn is an event, a candidate that thinning
+   rejects, or a stop (the end of a time window, an output time, T).
+2. A simulation then follows whole jobs, record by record: the slots take a turn every 64 clocks, the ARM handles records in the order they arrive,
+   and a slot that waits goes on once the ARM has answered. The tail of the trajectory lengths is treated as in 8.6.
+3. The ARM's times per record and per division were fitted to 32 kinds of jobs. 8 % of the ARM's work is added as a margin.
+4. The PC's and network's share is observed only on earlier jobs of the same model and output times, because the PC also compiles and sends the time windows.
+   So here a new model needs 111 logged jobs for 99 %; the board's own time is given from the first.
+
+**Is the calculation right?** [timeline_timing_check.py](../study/timeline_timing_check.py) runs jobs on the board and calculates each with the board's own trajectories:
+
+| Image | Kinds of jobs | Longest beyond the calculation, of the ARM's work |
+|---|---:|---:|
+| 55A10910 | 47 | 4.8 % |
+| 55A10520 | 6 | 0.8 % |
+| 55A40810 | 5 | 0.8 % |
+| 55A50710 | 5 | 0.6 % |
+
+They cover 1 to 15 species, up to 80 output times, 25 to 250,000 events per trajectory, divisions, doses and observables. Most agree within 2 %; the calculated time was
+up to 6 % too long for some jobs with many output times. Records get up to 8 % slower when the statistics outgrow the ARM's 32 KB cache, which the calculation includes.
+
+**Are the times kept?** 1,000 jobs with new seeds per model, through a supervisor Session, 99 %:
+
+| | Dimerisation, dividing | Busy cell | Three laws, dividing | Three laws, growing |
+|---|---:|---:|---:|---:|
+| Trajectories per job | 2,007 | 585 | 1,001 | 5,005 |
+| Board's own time, calculated / longest seen (ms) | 9.44 / 8.72 | 17.40 / 17.41 | 3.83 / 3.51 | 3.62 / 3.30 |
+| Jobs over the board's own time | 0 | 1 | 0 | 0 |
+| Whole call, median / longest (ms) | 51 / 133 | 98 / 208 | 214 / 289 | 270 / 337 |
+| Whole calls over their time | 9 of 1,000 | 5 of 925 | 10 of 912 | 6 of 785 |
+
+Together 30 of 3,622 whole calls were late (0.83 %). The other 378 got no time, because the PC had become slower and the check withdrew it.
+Another program was using one to two of the PC's 20 threads during these runs.
+
+**A job that could hang, fixed.** With divisions and many output times (seen with 8 species and 20 times) the ring for the records could fill up while the ARM waited
+for a lane to take an answer, and that lane waited for room in the ring. Neither went on. The PC now sizes the ring so that it holds all that the lanes can write
+in one batch (`engines.ring_log2`). Earlier results are not affected: such a job never returned anything.
+
+**Also fixed:** without an image the board's network port is down and Windows reports an error instead of no answer. A run then failed instead of loading the image.
