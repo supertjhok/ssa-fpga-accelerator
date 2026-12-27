@@ -141,8 +141,8 @@ through the supervisor).
 - 2026-12-26. **Nonlinear laws of one species count on direct lanes** through [rate tables](rational_lane.md), loaded as data.
   8 lanes at 200 MHz (WNS +0.100 ns), bit-exact with the C copy. Example: the stochastic repressilator with its fast operator
   binding averaged at the total repressor count, checked against explicit binding (mean 1.0%, SD 1.5%, sampling 1.8%). A Hill law
-  with K = 40 is 35% off there, so agreement between simulators of one law does not show that the law is right. Open: a
-  supervisor engine, energy per trajectory.
+  with K = 40 is 35% off there, so agreement between simulators of one law does not show that the law is right. On this model the board is 5.2 times faster than `dm_gpu` with
+  16 times less gross device energy per trajectory. Open: a supervisor engine.
 - 2026-12-24. **The GPU direct method was wrong on large plain networks** (float32 sums lost small propensities;
   EGFR at T = 10: one mean 0.11 instead of 0.84). Now exact 64-bit integer sums (602ba0f). Earlier dm_gpu results on
   EGFR are invalid. All engines measured again on six networks: [device_comparison.md](device_comparison.md).

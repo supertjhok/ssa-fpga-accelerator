@@ -191,3 +191,16 @@ Image `img_8x16x16_rt6_net`, 8 lanes. The checks ran with job servers v4 and v5,
 None failed, and the C copy gives the same number of events for every job. The time was the formula above plus 1,971 to 2,133 clocks
 (9.9 to 10.7 µs), a constant to within 0.8 µs. It does not follow the job's total number of events (correlation 0.17), because
 the busiest slot sets it. 1,000 repeats of one job gave one result, in 62.072 ms with a range of 0.8 µs.
+
+**Speed and energy** (`devices board dm_gpu`). Whole jobs called from Python, three rounds in random order that agree within about 3%:
+
+| | Board, 8 lanes | GPU (`dm_gpu`) |
+|---|---:|---:|
+| Trajectories per job | 100,000 | 40,000 |
+| Trajectories per second | 13,707 | 2,642 |
+| Events per second | 1.54 × 10⁹ | 0.30 × 10⁹ |
+| Gross energy per trajectory | 1.49 mJ | 23.5 mJ |
+| Energy above idle per trajectory | 0.59 mJ | 21.9 mJ |
+
+The board's energy is its whole 12 V input (20.4 W running, 12.3 W idle), the GPU's is the card's own meter. Neither includes the
+host PC. This is one model with one job size per device. The CPU engines were not measured.

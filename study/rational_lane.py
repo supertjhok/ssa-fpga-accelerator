@@ -9,7 +9,7 @@
     python study/rational_lane.py load [IMAGE]     put the saved image (or a build of that name) on the board (JTAG; shared board)
     python study/rational_lane.py exact            board records against the C copy, and moments against rssa_cpu
     python study/rational_lane.py timing           PL cycles of 1,000 seeds (100000 up) against the C copy; 1,000 repeats
-    python study/rational_lane.py devices          time and energy: the board, rssa_cpu, jump_cpu, dm_gpu (quiet PC)
+    python study/rational_lane.py devices [NAME..] time and energy: the board, rssa_cpu, jump_cpu, dm_gpu (quiet PC)
 """
 from __future__ import annotations
 
@@ -465,14 +465,17 @@ def timing(seeds=1000, repeats=1000):
     return out
 
 
-def devices(rounds=3):
-    """Whole jobs from Python on each device, in random order, with the CPU's, GPU's and board's own meters."""
+def devices(*only, rounds=3):
+    """Whole jobs from Python on each device, in random order, with the CPU's, GPU's and board's own meters.
+    only: a subset of the engines (the board and the GPU have meters of their own, so they tolerate a busy CPU)."""
     import random
 
     import device_comparison as D
     b, p = Board(), problem()
     refill, nb = 12500 - 64, 12500 * b.L
     eng = {"rssa_cpu": (E.RssaCpu(), 40000, "cpu"), "jump_cpu": (E.JumpCpu(), 20000, "cpu"), "dm_gpu": (E.DmGpu(), 40000, "gpu")}
+    names = list(only) or [*eng, "board"]
+    eng = {k: v for k, v in eng.items() if k in names}
     seed, rows, rng = [5000], [], random.Random(5)
 
     def once(x):
@@ -486,11 +489,11 @@ def devices(rounds=3):
     for e, n, _ in eng.values():
         e.prepare(p, 20)
     with D.Bench() as bench:
-        for x in [*eng, "board"]:
+        for x in names:
             once(x)                                    # caches, compilers, tables, clocks
         before = bench.rest()
         for k in range(rounds):
-            order = [*eng, "board"]
+            order = list(names)
             rng.shuffle(order)
             for x in order:
                 jobs, w = bench.window(lambda: once(x), 4.0)
@@ -500,7 +503,7 @@ def devices(rounds=3):
                 rows.append(row)
                 before = after
     out = {}
-    for x in [*eng, "board"]:
+    for x in names:
         dev = "board" if x == "board" else eng[x][2]
         R = [r for r in rows if r["engine"] == x]
         n = sum(r["n"] for r in R)
@@ -514,7 +517,7 @@ def devices(rounds=3):
                           idle_W=float(np.mean([r["after"]["board"] for r in R])),
                           running_W=float(np.mean([r["board_J"] / r["seconds"] for r in R])))
         print(x, {k: (round(v, 4) if isinstance(v, float) else v) for k, v in out[x].items()}, flush=True)
-    return dict(summary=out, rows=rows)
+    return dict(image_id=f"{b.info['image_id']:08X}", server=b.server, summary=out, rows=rows)
 
 
 if __name__ == "__main__":
@@ -532,8 +535,10 @@ if __name__ == "__main__":
             raise SystemExit("JTAG tools are running: the board may be in use")
         img = images.installed(ROOT / "stage3" / "build" / (sys.argv[2] if len(sys.argv) > 2 else IMAGE))
         print(net.bring_up(img, net.Link()))
-    if sys.argv[1] in ("exact", "timing", "devices"):
-        save({"exact": "board_exact", "timing": "board_timing", "devices": "devices"}[sys.argv[1]], globals()[sys.argv[1]]())
+    if sys.argv[1] in ("exact", "timing"):
+        save(f"board_{sys.argv[1]}", globals()[sys.argv[1]]())
+    if sys.argv[1] == "devices":
+        save("_".join(["devices", *sys.argv[2:]]), devices(*sys.argv[2:]))
     if sys.argv[1] == "stats":
         r = stats(int(sys.argv[2]) if len(sys.argv) > 2 else 20000)
         if len(sys.argv) <= 2 or int(sys.argv[2]) >= 20000:
