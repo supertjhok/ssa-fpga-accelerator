@@ -7,7 +7,7 @@ guarantee faster simulation.
 | Workload | Start here | Why |
 |---|---|---|
 | Small, well-mixed model | [Direct W5 or W5b](#direct-and-spatial-images) | Multiple independent lanes. Use W5b for supported affine sources or count thresholds. |
-| Small model with Hill, Michaelis-Menten or other laws of one species count | [Rate-table image](rational_lane.md) | Up to six such laws. Run from `study/rational_lane.py`. The supervisor does not select it yet. |
+| Small model with Hill, Michaelis-Menten or other laws of one species count | [Rate-table image](rational_lane.md) | Up to six such laws. The supervisor selects it for a model that has them ([what qualifies](rational_lane.md#in-the-supervisor)). |
 | Local reactions on a voxel grid | [Voxel or refined voxel](#direct-and-spatial-images) | Four spatial lanes. The refined image can subdivide the first step. |
 | Static model beyond direct geometry, up to 4,096 reactions and 512 species | [W7 v10](#resident-w7-images) | Five autonomous lanes keep the whole model on chip. Up to 320 trajectories can run concurrently. |
 | Larger static model, up to 61,440 reactions and 4,096 species | [W7 v27 or v28](#ddr-capacity-and-selection) | Let the supervisor choose between the higher clock and tighter low-copy bounds. |

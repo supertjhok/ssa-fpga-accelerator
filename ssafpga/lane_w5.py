@@ -14,7 +14,9 @@ What it covers (anything else is refused, with the reason):
 - one nonnegative affine-in-time source and one count threshold with species assignments.
 - with `tables` > 0 (an image whose lanes have that many rate-table slots, docs/rational_lane.md): as many
   reactions whose law is a function of ONE species count (Hill, Michaelis-Menten, ...) and of constants.
-  They become reactions 0, 1, ... of the lane.
+  They become reactions 0, 1, ... of the lane. Counts that never change are constants. Every table is checked
+  against its law at all 2^17 counts, and a reaction may only consume what its law reads (else a count could
+  pass zero).
 
 Windows end at every division and time event and split each growth segment into steps of at most
 `eps` relative volume change. A window's constant for reaction j is c_j times the window average
@@ -25,9 +27,11 @@ are applied to the initial counts here).
 """
 from __future__ import annotations
 
+import json
 import math
 import sys
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 import numpy as np
 
@@ -44,6 +48,8 @@ from ssa_model.lane_a import NEVER, STATE_PAUSE, CompiledModel, LaneConfig, Time
 WMAX = 512                     # windows per lane (the table depth)
 OK_FEATURES = {"mass_action", "parameter_scales", "volume_exponential", "volume_linear", "division", "time_event",
                "observables", "state_event", "time_dependent"}
+TABLES, TABLE_LAWS = 6, frozenset({"rational", "general_law"})   # rate tables per lane of a 55A4 image; what they hold
+TABLE_TOL = 1e-5               # largest relative error of a table at any count (an ordinary constant is rounded by 3.8e-6)
 _GL_X, _GL_W = np.polynomial.legendre.leggauss(8)
 _WHITE = {"+": OP["+"], "-": OP["-"], "*": OP["*"], "/": OP["/"], "neg": OP["neg"], "abs": OP["abs"],
           "floor": OP["floor"], "ceil": OP["ceil"], "<": OP["<"], "<=": OP["<="], ">": OP[">"], ">=": OP[">="],
@@ -226,42 +232,129 @@ def _affine(code):
     return st[0]
 
 
-def _table_law(ir, r):
-    """(species, f) of a law that reads one count and only constants, else None."""
-    if isinstance(r.prop, I.MassAction) or r.prop.kind == "time":
-        return None
+def _constant_species(ir) -> dict[int, float]:
+    """Species whose count never changes: no reaction, event or division touches them."""
+    moved = {i for r in ir.reactions for i, d in r.net.items() if d}
+    moved |= {int(a.id) for e in ir.events for a in e.assignments if a.target == "species"}
+    for c in ir.compartments:
+        if c.division:
+            moved |= {i for i, s in enumerate(ir.species_compartment) if s == c.id and i not in c.division.keep}
+    return {i: float(x) for i, x in enumerate(ir.x0) if i not in moved}
+
+
+def _one_count_law(ir, r):
+    """(species, code) of a law of one changing count, everything else folded into constants; species is None
+    when the law is a constant. Refused, with the reason, if a table cannot hold it."""
     rd = I.reads(r.prop.code)
     fixed = {c.id: c.size for c in ir.compartments if not c.varies}
     changing = {a.id for e in ir.events for a in e.assignments if a.target == "parameter"}
-    if (len(rd["n"]) != 1 or rd["t"] or rd["draw"] or rd["V"] - fixed.keys() or rd["p"] & changing
-            or rd["p"] - ir.parameters.keys()):
-        return None
-    i = next(iter(rd["n"]))
-    return i, lambda x: I.run(r.prop.code, {i: x}, 0.0, fixed, ir.parameters)
+    still = _constant_species(ir)
+    free = sorted(rd["n"] - still.keys())
+    who = f"reaction {r.id}: its rate law "
+    if rd["t"] or rd["draw"]:
+        raise Refused(who + "reads the time or a random draw besides counts")
+    if rd["V"] - fixed.keys():
+        raise Refused(who + "reads a volume that changes")
+    if rd["p"] & changing or rd["p"] - ir.parameters.keys():
+        raise Refused(who + "reads a parameter that an event changes")
+    if len(free) > 1:
+        raise Refused(who + "reads several changing counts (" + ", ".join(ir.species[i] for i in free)
+                      + "); a rate table holds a law of one")
+    code = [["c", still[o[1]]] if o[0] == "n" and o[1] in still else ["c", float(fixed[o[1]])] if o[0] == "V"
+            else ["c", float(ir.parameters[o[1]])] if o[0] == "p" else ["n", 0] if o[0] == "n" else list(o)
+            for o in r.prop.code]
+    return (free[0] if free else None), code
+
+
+_NP = {"+": np.add, "-": np.subtract, "*": np.multiply, "/": np.divide, "^": np.power, "<": np.less, "<=": np.less_equal,
+       ">": np.greater, ">=": np.greater_equal, "==": np.equal, "!=": np.not_equal, "neg": np.negative, "exp": np.exp,
+       "log": np.log, "sin": np.sin, "cos": np.cos, "tan": np.tan, "tanh": np.tanh, "abs": np.abs, "floor": np.floor,
+       "ceil": np.ceil, "not": lambda a: a == 0}
+
+
+def _all_counts(code) -> np.ndarray:
+    """The law at every count a lane can hold (ir.run, vectorized)."""
+    x, st = np.arange(1 << 17, dtype=float), []
+    with np.errstate(all="ignore"):
+        for op in code:
+            o = op[0]
+            if o in ("n", "c"):
+                st.append(x if o == "n" else np.float64(op[1]))
+            elif o in ("and", "or"):
+                a = [st.pop() != 0 for _ in range(op[1])]
+                st.append(np.asarray((np.logical_and if o == "and" else np.logical_or).reduce(np.broadcast_arrays(*a)), float))
+            elif o == "pw":
+                v = st[-(2 * op[1] + 1):]
+                del st[-(2 * op[1] + 1):]
+                out = v[-1]
+                for k in reversed(range(op[1])):
+                    out = np.where(v[2 * k + 1] != 0, v[2 * k], out)
+                st.append(out)
+            elif o in I._BIN:
+                b = st.pop()
+                st.append(np.asarray(_NP[o](st.pop(), b), float))
+            else:
+                st.append(np.asarray(_NP[o](st.pop()), float))
+    return np.broadcast_to(st[0], x.shape)
+
+
+@lru_cache(maxsize=256)
+def _fitted(code_json: str):
+    """(rate table, its largest relative error over every count, the law at counts 0 to 127), or the reason why not."""
+    from ssa_model import rate_table
+    code = json.loads(code_json)
+    try:
+        tab = rate_table.fit(lambda n: I.run(code, [n], 0.0, {}, {}))
+    except (ValueError, ArithmeticError, TypeError) as e:
+        return str(e)
+    # fit() looks at a few counts of each segment: a jump or a spike between them must not pass unseen
+    want, got = _all_counts(code), tab.values()
+    err = np.abs(got - want)
+    ok = err <= np.maximum(TABLE_TOL * want, 1e-30 * want.max())        # false for NaN
+    if not ok.all():
+        return f"a rate table does not follow the law near count {int(np.argmin(ok))}"
+    live = want > 1e-30 * want.max()
+    return tab, float((err[live] / want[live]).max()), want[:128].copy()
 
 
 def split_tables(ir, tables: int):
     """(the IR with its tabulated reactions first, as unit-rate first-order placeholders; their tables)."""
     if not tables:
         return ir, []
-    from ssa_model import rate_table
-    laws = [(r, _table_law(ir, r)) for r in ir.reactions]
-    hit = [(r, w) for r, w in laws if w]
-    if not hit:
-        return ir, []
+    hit, tabs, rest = [], [], []
+    for r in ir.reactions:
+        if isinstance(r.prop, I.MassAction) or r.prop.kind == "time":
+            rest.append(r)
+            continue
+        i, code = _one_count_law(ir, r)
+        eats = {s: -d for s, d in r.net.items() if d < 0}
+        for s in eats:
+            if s != i:                                    # nothing would stop its count at zero
+                raise Refused(f"reaction {r.id} consumes {ir.species[s]}, which its rate law does not read")
+        if i is None:
+            c = float(I.run(code, [], 0.0, {}, {}))
+            if not (math.isfinite(c) and c >= 0):
+                raise Refused(f"reaction {r.id}: its rate is negative or not finite")
+            rest.append(replace(r, prop=I.MassAction(c, {})))
+            continue
+        fit = _fitted(json.dumps(code))
+        if isinstance(fit, str):
+            raise Refused(f"reaction {r.id}: {fit}")
+        tab, _, low = fit
+        for x in range(min(eats.get(i, 0), 128)):
+            if low[x] != 0:
+                raise Refused(f"reaction {r.id} consumes {ir.species[i]} at count {x or 'zero'}")
+        hit.append(replace(r, prop=I.MassAction(1.0, {i: 1})))
+        tabs.append(tab)
     if len(hit) > tables:
         raise Refused(f"{len(hit)} nonlinear rate laws: the lane has {tables} rate tables")
-    tabs = []
-    for r, (i, f) in hit:
-        try:
-            tab = rate_table.fit(f)
-        except (ValueError, ArithmeticError) as e:
-            raise Refused(f"reaction {r.id}: {e}") from e
-        if r.net.get(i, 0) < 0 and f(0) != 0:
-            raise Refused(f"reaction {r.id} consumes a species at count zero")
-        tabs.append(tab)
-    rs = [replace(r, prop=I.MassAction(1.0, {i: 1})) for r, (i, _) in hit] + [r for r, w in laws if not w]
-    return replace(ir, reactions=rs), tabs
+    return replace(ir, reactions=hit + rest), tabs
+
+
+def table_error(ir) -> float:
+    """The largest relative error of the model's rate tables over all counts."""
+    laws = [_one_count_law(ir, r) for r in ir.reactions if not isinstance(r.prop, I.MassAction) and r.prop.kind != "time"]
+    return max((_fitted(json.dumps(code))[1] for i, code in laws if i is not None), default=0.0)
 
 
 def lane_reactions(ir, T):

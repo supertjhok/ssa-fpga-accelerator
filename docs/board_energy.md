@@ -29,7 +29,7 @@ mJ per trajectory. Two values are two job sizes. "GPU" is its best size.
 | EGFR, 3,749 reactions, T = 1 | R1 | 5-lane array | 7.8, 7.9 | 64, 76 | 210 | 8 to 10 | 26 |
 | EGFR, T = 10 | R1 | 5-lane array | 65 | 1,200 | not run | 19 | |
 | Dimerisation in a growing, dividing cell | R2 | 9 direct lanes | 0.080 | 0.25 | 0.089 | 3.1 | 1.1 |
-| Hill law in a growing cell | R2, R3 | none: rational laws run on CPU and GPU | | 0.55 | 0.17 | | |
+| Hill law in a growing cell | R2, R3 | none: this law reads the growing volume, which a [rate table](rational_lane.md) cannot | | 0.55 | 0.17 | | |
 | 4³ lattice, 10³ copies | R6 | 4 voxel lanes | 6.5 | 115 | 21 | 18 | 3.3 |
 | 4³ lattice, 10⁵ copies | R6 | 4 voxel lanes | 12.8 | 364 | 40 | 29 | 3.1 |
 

@@ -9,6 +9,7 @@ Each case (stage1/tests/test_tl_bitexact.py) runs as two jobs, every lane on the
   pause, final: kind, index, time, statistics, counts) must equal the C copy's `recs` output for
   its slot, so the RTL, the RESUME path and the ARM's actions (include/ssa_w5.h built for the A9)
   are bit-exact;
+- (rate-table images, 55A4: --cases repressor laws totals laws_dose laws_ramp laws_threshold laws_division)
 - moments (mode 2, or mode 4 with --observables), on every lane with refill: the moments per grid time and output must equal
   those of the C copy's records for the per-slot trajectory counts the board reports, to rounding
   (relative 1e-9), and the job's event count must equal theirs.
@@ -32,12 +33,43 @@ import host  # noqa: E402
 import sim_tl  # noqa: E402
 from ssa_model.arm_w5 import OP  # noqa: E402
 from ssa_model.lane_a import LaneConfig, action_blob, observable_blob  # noqa: E402
-from test_tl_bitexact import CASES, W5B_CASES  # noqa: E402
+from test_tl_bitexact import CASES, RATE_CASES, W5B_CASES  # noqa: E402
 
 from ssafpga import net  # noqa: E402
 from ssafpga.moments import Moments  # noqa: E402
 
 RING = 0x10000000
+
+
+def _with_laws(kind):
+    """Six rate tables together with what else a direct lane does, from the model IR as the supervisor compiles it."""
+    from ssafpga.lane_w5 import TABLES, I, compile_tl
+
+    mm = lambda i, v, k: I.Program("rational", [["c", v], ["n", i], ["*"], ["c", k], ["n", i], ["+"], ["/"]])  # noqa: E731
+    hill = lambda i, v, k: I.Program("rational", [["c", v * k * k], ["c", k * k], ["n", i], ["c", 2.0], ["^"], ["+"], ["/"]])  # noqa: E731
+    rx = [I.Reaction("feed", {0: 1}, I.MassAction(40.0, {}, {"P:k": 1.0}), "c")]
+    rx += [I.Reaction(f"make{i}", {(i + 1) % 3: 1}, hill(i, 60.0, 30.0 + 200 * i), "c") for i in range(3)]
+    rx += [I.Reaction(f"use{i}", {i: -1}, mm(i, 90.0, 50.0), "c") for i in range(3)]
+    rx += [I.Reaction("pair", {0: -1, 1: -1, 3: 1}, I.MassAction(0.002, {0: 1, 1: 1}), "c")]
+    comp = I.Compartment("c", 1.0)
+    ev = []
+    if kind == "dose":
+        ev = [I.Event("e", {"time": 0.8}, [I.Assignment("parameter", "k", [["c", 3.0]]),
+                                           I.Assignment("species", "2", [["n", 2], ["c", 500.0], ["+"]])])]
+    if kind == "ramp":
+        rx.append(I.Reaction("ramp", {2: 1}, I.Program("time", [["c", 5.0], ["t"], ["c", 30.0], ["*"], ["+"]]), "c"))
+    if kind == "threshold":
+        ev = [I.Event("e", {"state": [["n", 1], ["c", 44.0], [">="]]}, [I.Assignment("species", "1", [["c", 3.0]])])]
+    if kind == "division":
+        comp = I.Compartment("c", 1.0, I.VolumeLaw("exponential", 0.9), I.Division(2.0, 1.0))
+        rx[-1].prop.scales = {"V:c": -1.0}
+    ir = I.ModelIR(kind, ["a", "b", "d", "e"], [20, 40, 300, 0], rx, ["c"] * 4, [comp], {"k": 1.0}, ev)
+    cm, tl, _ = compile_tl(ir, 2.0, (0.5, 1.0, 1.5, 2.0), cfg=LaneConfig(count_bits=17), tables=TABLES)
+    assert len(cm.tables) == 6
+    return cm, 2.0, tl
+
+
+LAW_CASES = RATE_CASES | {f"laws_{k}": (lambda k=k: _with_laws(k)) for k in ("dose", "ramp", "threshold", "division")}
 
 
 def parse_out(words: list[int]):
@@ -63,7 +95,7 @@ NW = 0
 
 def program(name: str, g: host.Geometry, cfg: LaneConfig, L: int, used: int, refill: int, mode: int,
             observables=False):
-    case = (CASES | W5B_CASES)[name]
+    case = (CASES | W5B_CASES | LAW_CASES)[name]
     m, T, tl = case(g.M) if name == "edge" else case()
     if observables:
         # A joint moment (square for single-species cases) and a signed fractional value.
@@ -74,7 +106,7 @@ def program(name: str, g: host.Geometry, cfg: LaneConfig, L: int, used: int, ref
     p.r(host.A_ID)
     p.poll(host.A_IDLE, (1 << L) - 1, (1 << L) - 1)
     lanes = (1 << used) - 1
-    host.load_timeline(p, g, m, tl, cfg, T, lanes)
+    host.load_timeline(p, g, m, tl, cfg, T, lanes, tables=False)
     for l in range(used):
         host.load_slots(p, g, list(m.x0), l, 1, 64 * l)
         host.set_refill(p, g, list(m.x0), l, refill)
@@ -96,8 +128,21 @@ def program(name: str, g: host.Geometry, cfg: LaneConfig, L: int, used: int, ref
     return p, specs
 
 
+def send_tables(m, L, link):
+    """The model's rate tables, in jobs of their own (six can exceed one program)."""
+    for j in range(0, len(m.tables), 5):
+        p = host.Program()
+        p.w(host.A_RUN, 0)
+        p.poll(host.A_IDLE, (1 << L) - 1, (1 << L) - 1)
+        host.load_tables(p, m, (1 << L) - 1, range(j, j + 5))
+        r = net.run_job(link, net.encode(p.ops))
+        if r.status != net.ST_DONE:
+            raise RuntimeError(f"loading the rate tables failed: {r.err}")
+
+
 def check_copy(name, g, cfg, L, link, used) -> list[str]:
     p, specs = program(name, g, cfg, L, used, 0, 0)
+    send_tables(specs[0]["m"], L, link)
     r = net.run_job(link, net.encode(p.ops), nsp=len(specs[0]["m"].x0), cb=g.CB, batches=1)
     if r.status != net.ST_DONE:
         return [f"copy job error {r.err}"]
@@ -134,6 +179,7 @@ def check_copy(name, g, cfg, L, link, used) -> list[str]:
 
 def check_moments(name, g, cfg, L, link, refill, batches, observables=False) -> list[str]:
     p, specs = program(name, g, cfg, L, L, refill, 2, observables)
+    send_tables(specs[0]["m"], L, link)
     m, tl = specs[0]["m"], specs[0]["tl"]
     nsp = len(m.x0)
     width = nsp + len(tl.observables)
@@ -289,12 +335,50 @@ def check_supervisor(info):
     return [] if worst < 6 else ["observable means exceed six analytic standard errors"]
 
 
+def check_laws(info):
+    """Six Michaelis-Menten laws and a birth in ten parts, through the supervisor, against the master equation of the
+    one species itself (a tridiagonal generator, solved numerically)."""
+    from scipy.sparse import diags
+    from scipy.sparse.linalg import expm_multiply
+
+    from ssafpga import Model, engines as E, supervise as S
+    from ssafpga.lane_w5 import I
+
+    law = I.Program("rational", [["c", 25.0], ["n", 0], ["*"], ["c", 30.0], ["n", 0], ["+"], ["/"]])
+    rx = [I.Reaction(f"use{j}", {0: -1}, law, "cell") for j in range(6)]
+    rx += [I.Reaction(f"make{j}", {0: 1}, I.MassAction(9.0, {}), "cell") for j in range(10)]
+    ir = I.ModelIR("rate_table_check", ["X"], [5], rx, ["cell"], [I.Compartment("cell", 1.)],
+                   observables=[I.Observable("square", [["n", 0], ["n", 0], ["*"]])])
+    model, grid = Model(None, ROOT / "rate_table_check.xml", ir), (0., 1., 2., 3., 4.)
+    p, board = E.Problem(model, grid[-1], times=grid), E.Board()
+    if info["image_id"] != board.image_id(p) or not board.probe(p):
+        return ["could not confirm the rate-table image and v5 job server"]
+    prefs = S.Preferences(devices=("board",), n=16384 * info["lanes"], pilot_s=.25)
+    res = S.run(model, p.T, prefs, seed=73, times=grid, force="board", verbose=False)
+    if res.n < prefs.n or res.species != ["X", "square"] or list(res.stats["mean"][:2]) != [5., 25.]:
+        return ["unexpected ensemble size, outputs or initial record"]
+    n = np.arange(700.)
+    up, down = np.full(699, 90.), 150. * n[1:] / (30. + n[1:])
+    out = np.append(up, 0.) + np.append(0., down)
+    gen = diags([up, -out, down], [-1, 0, 1], format="csc")
+    prob, worst = (n == 5).astype(float), 0.
+    values = np.column_stack([n, n * n])
+    for t in grid[1:]:
+        prob = expm_multiply(gen, prob)
+        mu = prob @ values
+        se = np.sqrt((prob @ ((values - mu)**2)) / res.n)
+        worst = max(worst, float(np.nan_to_num(np.abs(res.at(t)["stats"]["mean"] - mu) / se, nan=np.inf).max()))
+    print(f"rate laws through the supervisor: {res.n} trajectories, mean and mean square at four times, "
+          f"worst gap {worst:.2f} SE from the master equation")
+    return [] if worst < 5 and abs(prob.sum() - 1) < 1e-9 else ["the means do not follow the master equation"]
+
+
 def main() -> int:
     global NW
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--image", type=Path, required=True)
     ap.add_argument("--program", action="store_true")
-    ap.add_argument("--cases", nargs="+", choices=list(CASES | W5B_CASES), default=list(CASES))
+    ap.add_argument("--cases", nargs="+", choices=list(CASES | W5B_CASES | LAW_CASES), default=list(CASES))
     ap.add_argument("--w5b", action="store_true", help="include revision 3 ramp and count threshold cases")
     ap.add_argument("--copy-lanes", type=int, default=2)
     ap.add_argument("--refill", type=int, default=200)
@@ -328,7 +412,10 @@ def main() -> int:
         print("  PASS" if not bad else "  FAIL")
     print(f"{len(a.cases) - fails}/{len(a.cases)} cases pass")
     if a.observables and info["image_id"] >> 16 == 0x55A4:
-        print("supervisor check skipped: it does not select rate-table images")
+        bad = check_laws(info)
+        for b in bad:
+            print("  FAIL", b)
+        fails += bool(bad)
     elif a.observables:
         bad = check_dynamics(info) if a.w5b else check_supervisor(info)
         for b in bad:

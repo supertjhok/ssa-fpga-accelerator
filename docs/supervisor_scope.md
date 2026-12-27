@@ -656,7 +656,7 @@ next run with probability p or more if conditions have not changed. 99 % needs 9
 |---|---|---|
 | Plain mass action, one output time | yes | yes, on image 55A10910 |
 | Growth, division and time-varying volumes (R2) | yes | no: timeline mode changes when a slot stops |
-| Nonlinear rate laws (R3) | yes, on the engines that run them | no |
+| Nonlinear rate laws (R3) | yes, on every engine that runs them, the board's [rate tables](rational_lane.md#in-the-supervisor) included | no |
 | Spatial models (R6) | yes | no |
 | Accuracy check, stopping rule, several devices or calls | yes | no |
 | Records above 0.75 of the ARM's drain rate | yes | no |

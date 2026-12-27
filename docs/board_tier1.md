@@ -96,7 +96,7 @@ last window wraps to WRAP0. Otherwise windows are absolute in time:
 - species assignments evaluated by a whitelist evaluator: n c p V t + − × / neg abs floor ceil,
   comparisons, and/or/not, pw. These are IEEE basic operations only, so the ARM and the PC agree
   bit for bit. Parameter assignments must not read species;
-- no state events, no random draws, no compartment assignments, no rate-law programs (R3 is §6).
+- no state events, no random draws, no compartment assignments, no rate-law programs except laws of one species count on the [rate-table image](rational_lane.md) (R3, §6).
 
 ## 3. Randomness of the ARM actions
 

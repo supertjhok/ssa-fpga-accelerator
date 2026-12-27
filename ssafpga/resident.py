@@ -54,10 +54,11 @@ def verify_idle(link, name):
 
 def switch(link, old, target):
     """Only invoked on dispatch. Bootstrap verified bundles and roll back failed loads."""
-    from .engines import Board, foreign_board_tools
+    from .engines import Board, await_own_tools, foreign_board_tools
     verify_idle(link, old)
     if old == target:
         return 0.
+    await_own_tools()
     if foreign_board_tools():
         raise net.NetError("board programming tools in use")
     for name in (old, target):

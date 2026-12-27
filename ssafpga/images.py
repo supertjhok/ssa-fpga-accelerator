@@ -86,7 +86,7 @@ RELEASES = {
     W7_DDR_INCREMENTAL: 0x55CA0101, W7_DDR_THIN: 0x55CB0101, W7_DDR_ENVELOPE: 0x55CB0101, W7_DDR_GROUPS: 0x55CB0101, W7_DDR_COMPILED: 0x55CB0101, W7_DDR_RESIDENT: 0x55CB0101, W7_DDR_OFFSET: 0x55CC0101, W7_DDR_RESTORE: 0x55CD0101, W7_DDR_RAPID: 0x55CE0101,
     "img_9x16x16_net": 0x55A10910, "img_7x24x16_net": 0x55A10718, "img_5x32x16_net": 0x55A10520,
     "img_8x16x16_w5b_net": 0x55A30810, "img_6x24x16_w5b_net": 0x55A30618, "img_5x32x16_w5b_net": 0x55A30520,
-    # Rate tables for nonlinear laws (docs/rational_lane.md). Run by study/rational_lane.py, not chosen by the supervisor.
+    # Rate tables for nonlinear laws (docs/rational_lane.md). The supervisor picks it for models that need them.
     "img_8x16x16_rt6_net": 0x55A40810,
     "img_vx4x16x16_net": 0x55A10410, "img_vx4x16x16_refined_net": 0x55A20410,
 }

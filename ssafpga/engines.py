@@ -61,6 +61,15 @@ GPU_ODE_EXE = config.ROOT / "stage0" / "cuda" / "ssa_ode.exe"
 BOARD_IMAGES = {(16, 16): 9, (24, 16): 7, (32, 16): 5}         # lane size -> lanes in the image (W5: 16 x 16 went 10 -> 9)
 
 
+TABLE_IMAGE = ("img_8x16x16_rt6_net", 0x55A40810, 8, (16, 16))       # lanes with rate tables (docs/rational_lane.md)
+
+
+def rate_tables(p) -> int:
+    """Rate tables per lane that p's nonlinear laws need the lane to have (0: mass action only)."""
+    from .lane_w5 import TABLE_LAWS, TABLES
+    return TABLES if p.ir is not None and TABLE_LAWS & p.features else 0
+
+
 BATCHES = 32                   # jackknife groups per chunk (SSA_MOMENT_BATCHES): >= 20 keeps the
                                # standard errors of the 3rd and 4th moments trustworthy from one chunk
 
@@ -249,7 +258,8 @@ class Engine:
 class LaneC(Engine):
     """The lane's bit-exact C copy (stage1/c/lane_a.c). Plain models at one time run as before;
     everything else in timeline mode (docs/board_tier1.md, ssafpga/lane_w5.py): the output grid,
-    growth and division, time events, parameter changes, exactly what the board's lanes run."""
+    growth and division, time events, parameter changes, nonlinear laws of one count (rate tables), exactly
+    what the board's lanes run."""
     name, device, method, exact, uses_streams = "lane_c", "cpu", "direct method (lane C copy)", True, True
     fixed_s = 0.1
     grid = True
@@ -257,8 +267,8 @@ class LaneC(Engine):
 
     @property
     def supports(self):
-        from .lane_w5 import OK_FEATURES
-        return frozenset(OK_FEATURES)
+        from .lane_w5 import OK_FEATURES, TABLE_LAWS
+        return frozenset(OK_FEATURES) | TABLE_LAWS
 
     @staticmethod
     def _old(p) -> bool:
@@ -269,7 +279,7 @@ class LaneC(Engine):
         if why or self._old(p) or p.ir is None:
             return why
         from .lane_w5 import refuse
-        return refuse(p.ir, p.times)
+        return refuse(p.ir, p.times, tables=rate_tables(p))
 
     def eligible(self, p):
         if p.lattice is not None:
@@ -295,7 +305,7 @@ class LaneC(Engine):
         from .lane_w5 import compile_tl
         from ssa_model.lane_a import LaneConfig, export_text_tl
         cfg = LaneConfig(count_bits=17)
-        cm, tl, grid = compile_tl(p.ir, p.T, p.times, eps=self.eps, cfg=cfg, dseed=seed)
+        cm, tl, grid = compile_tl(p.ir, p.T, p.times, eps=self.eps, cfg=cfg, dseed=seed, tables=rate_tables(p))
         path = _tmp(export_text_tl(cm, cfg, tl, p.T))
         t0 = time.perf_counter()
         try:
@@ -948,6 +958,22 @@ class TauLeapGpu(DmGpu):
         return float(d.get("leaps", 0)) + float(d.get("ssa_steps", 0))
 
 
+LINGER_S = 45.0                # hw_server and cs_server stop after 20 idle seconds
+
+
+def own_tools_linger() -> bool:
+    """Did this process load an image so recently that the JTAG tools still running can be its own?"""
+    from . import net
+    return time.monotonic() - net.jtag_done < LINGER_S
+
+
+def await_own_tools() -> None:
+    """Before loading an image: let the tools of this process's last load stop, so that any tool found then is
+    another user's."""
+    while own_tools_linger() and foreign_board_tools():
+        time.sleep(1.0)
+
+
 def foreign_board_tools() -> list[str]:
     """JTAG tools that are running (another project may be using the board): hw_server, xsdb,
     Vitis' java server. Empty when the board is free."""
@@ -989,14 +1015,15 @@ class Board(Engine):
     net_program_s = 100.0
     loaded: tuple | None = None    # lane size of the image this session loaded
     link = None                    # net.Link of the session (10G path)
+    table_load_s = 0.006           # per rate table and call: compiling, upload (six: 35 ms, 2026-12-26)
     grid = True
     eps = LaneC.eps
     MOM_W = (0x40000 - 0x10000) // 4       # the job server's largest moment area (ssajob.c MOM_BIG_W)
 
     @property
     def supports(self):
-        from .lane_w5 import OK_FEATURES
-        return frozenset(OK_FEATURES)
+        from .lane_w5 import OK_FEATURES, TABLE_LAWS
+        return frozenset(OK_FEATURES) | TABLE_LAWS
 
     @staticmethod
     def _old(p) -> bool:
@@ -1007,6 +1034,10 @@ class Board(Engine):
         if self._old(p) or p.ir is None:
             return p.lane_size
         from .model import IMAGES
+        if rate_tables(p):
+            from .lane_w5 import refuse
+            size = TABLE_IMAGE[3]
+            return None if refuse(p.ir, p.times, size, rate_tables(p)) else size
         M, N = len(p.ir.reactions), len(p.ir.species)
         if "time_dependent" in p.features:
             from .lane_w5 import Refused, lane_reactions
@@ -1026,7 +1057,7 @@ class Board(Engine):
         if why or self._old(p) or p.ir is None:
             return why
         from .lane_w5 import refuse
-        why = refuse(p.ir, p.times)
+        why = refuse(p.ir, p.times, TABLE_IMAGE[3], rate_tables(p)) if rate_tables(p) else refuse(p.ir, p.times)
         if why:
             return why
         if self.tl_batches(p) < 8:
@@ -1046,6 +1077,15 @@ class Board(Engine):
         m, n = size = self.size(p)
         root = config.ROOT / "stage3" / "build"
         full = BOARD_IMAGES[size]
+        if rate_tables(p):
+            name, code, lanes, _ = TABLE_IMAGE
+            try:
+                img = images.installed(root / name)
+                ok = (img / "ssa_zc706_ps7_init.tcl").is_file() and (img / "ssa_zc706.bit").is_file() and \
+                    int((img / "image_id.txt").read_text().strip(), 16) == code
+            except (ValueError, OSError):
+                ok = False
+            return (img, code, lanes) if ok else (None, 0, lanes)
         rev3 = self._needs_rev3(p)
         legacy = root / f"img_{full}x{m}x{n}_net"
         current = root / f"img_{full}x{m}x{n}_w5b_net"
@@ -1109,6 +1149,11 @@ class Board(Engine):
         0.302 + 0.106 us per value, in timeline mode with an output grid 0.304 + 0.117 us per value."""
         return 0.304e-6 + 0.117e-6 * values if timeline else 0.302e-6 + 0.106e-6 * values
 
+    @staticmethod
+    def _laws(p) -> int:
+        from .lane_w5 import I, TABLE_LAWS
+        return sum(not isinstance(r.prop, I.MassAction) and r.prop.kind != "time" for r in p.ir.reactions) if rate_tables(p) else 0
+
     def drain_rate(self, p) -> float:
         """Records per second the ARM can take from the record DMA."""
         if self.size(p) is not None and self.net_image(p):
@@ -1118,7 +1163,7 @@ class Board(Engine):
     def costs(self, p) -> tuple[float, float, float]:
         """(fixed per call, extra for loading the image, per record) in seconds."""
         if self.size(p) is not None and self.net_image(p):
-            return Board.net_fixed_s, Board.net_program_s, 0.0
+            return Board.net_fixed_s + self.table_load_s * self._laws(p), Board.net_program_s, 0.0
         return Board.fixed_s, Board.program_s, Board.readback_s
 
     def __init__(self, allow: bool = True):
@@ -1138,6 +1183,8 @@ class Board(Engine):
         size = self.size(p)
         img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}".format(BOARD_IMAGES[size], *size)
         if not self._old(p) and not self.net_image(p):
+            if rate_tables(p):
+                return f"nonlinear rate laws need the rate-table image {TABLE_IMAGE[0]} (docs/fpga_images.md)"
             if self._needs_rev3(p):
                 return f"ramps and thresholds require a revision 3 direct image ({img.name}_net) and ssajob.elf"
             return f"timeline mode runs over the 10G path: no image {img.name}_net (or no ssajob.elf)"
@@ -1152,10 +1199,10 @@ class Board(Engine):
             if installed < 5 and not self.probe(p):
                 return "timeline observables require ssajob version 5 or later (rebuild with mk_ssarun.py)"
         busy = foreign_board_tools()
-        if busy and not self.probe(p):
+        if busy and not own_tools_linger() and not self.probe(p):
             # JTAG is needed only to load an image. With this lane size's 10G image already serving,
             # jobs go over UDP; and a JTAG server our own image load started lingers for a while
-            # (paper E7: Vilar's analysis right after its load excluded the board)
+            # (paper E7: Vilar's analysis right after its load excluded the board); run() waits for it
             return "JTAG tools already running (" + ", ".join(busy) + "): the board may be in use"
         return None
 
@@ -1214,13 +1261,14 @@ class Board(Engine):
         except net.NetError:
             ok = restart = False
         if not ok or restart:
+            await_own_tools()
             busy = foreign_board_tools()
             if busy:
                 raise RuntimeError("JTAG tools already running (" + ", ".join(busy) + ")")
             net.bring_up(img, Board.link, program=not ok)
             programmed = not ok
         if not want or Board.link.info()["image_id"] != want:
-            kind = "revision 3 timeline" if self._needs_rev3(p) else "direct-lane"
+            kind = "rate-table" if rate_tables(p) else "revision 3 timeline" if self._needs_rev3(p) else "direct-lane"
             raise RuntimeError(f"running FPGA image does not match the {kind} image")
         Board.loaded = self.size(p)
         per_lane = -(-n // L)
@@ -1257,12 +1305,23 @@ class Board(Engine):
         if p.ir.observables and Board.link.words(net.A_VERSION, 1)[0] < 5:
             raise RuntimeError("timeline observables require ssajob version 5 or later")
         cfg = LaneConfig(count_bits=g.CB)
-        cm, tl, grid = compile_tl(p.ir, p.T, p.times, eps=self.eps, cfg=cfg, dseed=seed)
+        cm, tl, grid = compile_tl(p.ir, p.T, p.times, eps=self.eps, cfg=cfg, dseed=seed, tables=rate_tables(p))
+        used = (1 << L) - 1
+        # rate tables first, in jobs of their own and on every call: nothing tells whether the lanes still hold them
+        t1 = time.perf_counter()
+        for j in range(0, len(cm.tables), 5):
+            q = host.Program()
+            q.w(host.A_RUN, 0)
+            q.poll(host.A_IDLE, used, used)
+            host.load_tables(q, cm, used, range(j, j + 5))
+            r = net.run_job(Board.link, net.encode(q.ops), timeout=timeout or 3600.0)
+            if r.status != net.ST_DONE:
+                raise RuntimeError(f"loading the rate tables failed: error {r.err[0]} at program word {r.err[1]}")
+        tables_s = time.perf_counter() - t1
         prog = host.Program()
         prog.w(host.A_RUN, 0)
-        prog.poll(host.A_IDLE, (1 << L) - 1, (1 << L) - 1)
-        used = (1 << L) - 1
-        host.load_timeline(prog, g, cm, tl, cfg, p.T, used)
+        prog.poll(host.A_IDLE, used, used)
+        host.load_timeline(prog, g, cm, tl, cfg, p.T, used, tables=False)
         for l in range(L):
             host.load_slots(prog, g, list(cm.x0), l, seed, first + 64 * l)
             host.set_refill(prog, g, list(cm.x0), l, refill)
@@ -1293,7 +1352,8 @@ class Board(Engine):
         return Chunk(self.name, int(fin), seed, first, parts, float(r.events), time.perf_counter() - t0,
                      dict(path="10G", mode="timeline", programmed=programmed, streams=64 * L, refill=refill,
                           windows=len(tl.D), batches=B, drain_s=r.drain_s, job_s=r.job_s, wall_s=r.wall_s,
-                          flagged=r.flagged, udp=r.udp))
+                          flagged=r.flagged, udp=r.udp,
+                          **(dict(tables=len(cm.tables), tables_s=tables_s) if cm.tables else {})))
 
     def streams(self, p) -> int:
         return 64 * self.lanes(p)
@@ -1409,7 +1469,7 @@ class BoardB(Engine):
         # w7.activate checks availability again at the point of dispatch.
         if self.variant in images.AUTO_DDR_IMAGES and self.probe(p):
             return None
-        if foreign_board_tools() and not self.probe(p):
+        if foreign_board_tools() and not own_tools_linger() and not self.probe(p):
             return "board tools in use"
         return None
 
@@ -1623,7 +1683,7 @@ class BoardVx(_SplitSchedule, Engine):
                 return None if self.probe(p) else "startup refinement requires a 55A20410 voxel image and job server"
             return f"no image {self.image.name} (or no ssajob.elf)"
         busy = foreign_board_tools()
-        if busy and not self.probe(p):
+        if busy and not own_tools_linger() and not self.probe(p):
             return "JTAG tools already running (" + ", ".join(busy) + "): the board may be in use"
         return None
 
@@ -1670,6 +1730,7 @@ class BoardVx(_SplitSchedule, Engine):
             image = self.local_image()
             if image is None:
                 raise RuntimeError("no compatible voxel image available")
+            await_own_tools()
             busy = foreign_board_tools()
             if busy:
                 raise RuntimeError("JTAG tools already running (" + ", ".join(busy) + ")")

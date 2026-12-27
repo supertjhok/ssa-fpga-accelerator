@@ -166,12 +166,14 @@ def load_model(p: Program, g: Geometry, m: CompiledModel, cfg: LaneConfig, T_end
     p.cmd(OP_SET_TIME)
 
 
-def load_tables(p: Program, m: CompiledModel, lanes: int) -> None:
+def load_tables(p: Program, m: CompiledModel, lanes: int, which=None) -> None:
     """The rate tables of reactions 0, 1, ... (an image whose lanes have as many). STG_D words are written
-    only when they change."""
+    only when they change. which: these tables only (all of them can exceed one 10G job program)."""
     p.w(A_SEL, lanes)
     last: dict[int, int] = {}
     for j, tab in enumerate(m.tables):
+        if which is not None and j not in which:
+            continue
         for a, v in enumerate(tab.words()):
             for i, wd in enumerate(words(v, 3)):
                 if last.get(i) != wd:

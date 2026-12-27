@@ -7,7 +7,7 @@ of one species count. The lane still makes one attempt per clock.
 - **What it covers:** any nonnegative law f(x) of **one** count, times a rate that may change in time. Examples are
   Hill activation and repression (the exponent need not be an integer), Michaelis-Menten and substrate inhibition.
 - **What it does not cover:**
-  - laws of two or more counts, such as k E S / (K + S) with E variable, or competitive inhibition;
+  - laws of two or more changing counts, such as k E S / (K + S) with E variable, or competitive inhibition;
   - laws whose shape changes in time (a growing volume inside the law, or a constant that an event changes);
   - more nonlinear laws than the image has tables per lane;
   - very steep laws above 127 counts (see Limits).
@@ -56,7 +56,7 @@ and names the count. Repression with n = 5 was accepted, n = 8 was refused.
 
 ## Use
 
-`compile_tl(ir, T, times, tables=4)` in [lane_w5.py](../ssafpga/lane_w5.py) finds the laws that qualify, fits their tables and
+`compile_tl(ir, T, times, tables=6)` in [lane_w5.py](../ssafpga/lane_w5.py) finds the laws that qualify, fits their tables and
 moves those reactions to slots 0, 1, … The host loads entries with command 13 ([ssa_regs.sv](../stage2/rtl/ssa_regs.sv)).
 Build an image with a fourth field, the tables per lane:
 
@@ -75,7 +75,44 @@ python study/rational_lane.py load        # JTAG; the board is shared
 |---|---:|---:|---:|---:|---:|
 | 8 lanes, 6 tables each | 190,606 (87%) | 175,650 (40%) | 552 (61%) | 408 (75%) | +0.100 ns |
 | One table (difference of 4- and 6-table lanes) | about 260 | about 250 | 2 | 2 | | Lanes built without tables are unchanged.
-**The supervisor does not use these images yet.** It still sends rational laws to the CPU and the GPU.
+
+## In the supervisor
+
+A model with nonlinear laws needs no option. The supervisor lists the board next to the CPU and GPU engines, prices it (with the time
+to load the image, if another one is running) and picks by time and energy as for any model. `force="board"` asks for it.
+
+**A model qualifies if** it fits 16 reactions and 16 species and has at most six nonlinear laws, each of which
+
+- reads **one count that changes**. Counts that never change, such as a fixed amount of enzyme, are constants;
+- does not read the time, a growing volume, or a parameter that an event changes;
+- belongs to a reaction that consumes nothing but that species, and is zero when there is too little of it. Otherwise a count could
+  pass zero;
+- is followed by its table to within 10⁻⁵ at **every** count from 0 to 131,071. A law that jumps above 127 counts fails this.
+
+Everything else a direct lane does can be in the same model: an output grid, observables, doses and parameter steps in the other
+reactions, one linear ramp, one count threshold, growth and division. A model that does not qualify runs on the CPU or the GPU, and
+the report gives the reason, with the reaction's name.
+
+**What the report says about noise.** Every engine samples a law as written, so their agreement does not test the law. A result with
+nonlinear laws carries a note that points to the section below.
+
+**Checks on the board** (`net_tl_check.py`, job server v5):
+
+| Check | Result |
+|---|---|
+| Six tables with a dose, a ramp, a threshold, growth and division; the three earlier models | 7 of 7 cases: records identical to the C copy's, moments equal to rounding |
+| Six Michaelis-Menten laws through the supervisor, 131,072 trajectories, against the master equation | largest gap 1.72 standard errors of 8 |
+| An SBML file with a Michaelis-Menten law, 400,000 trajectories, against the CPU's | largest \|z\| 1.58 of 6 means, 1.20 of 6 variances |
+| Plain model, then the example, in one process | the supervisor loaded each model's image itself |
+| The example, engine against the study's own path, same seed | equal event counts and moments, bit for bit |
+
+```
+python stage3/net_tl_check.py --image <image folder> --observables \
+    --cases repressor laws totals laws_dose laws_ramp laws_threshold laws_division
+```
+
+Six tables add about 35 ms to a board call. They are sent every time, because nothing tells whether the lanes still hold them.
+
 
 ## Is the noise of such a law right?
 

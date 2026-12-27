@@ -12,6 +12,7 @@ few UDP round trips plus the lanes' own run time.
 """
 from __future__ import annotations
 
+import math
 import os
 import socket
 import struct
@@ -208,6 +209,9 @@ def run_job(link: Link, prog_words: list[int], nsp: int = 0, cb: int = 17, batch
 
 # ---- bring-up over JTAG (once per board session) -----------------------------------------------------
 
+jtag_done = -math.inf              # when this process last finished a bring-up (time.monotonic)
+
+
 def bring_up(image: Path, link: Link | None = None, program: bool = True, wait_s: float = 30.0) -> dict:
     """Load the image (program=True) and start the job server on ARM core 0, then wait until it
     answers over UDP. The 10G link needs about a second after the image loads (Si5324, GT reset)."""
@@ -249,7 +253,9 @@ puts SSAJOB_STARTED
 disconnect
 """
     (work / "start_ssajob.tcl").write_text(tcl)
+    global jtag_done
     r = subprocess.run([xsdb, str(work / "start_ssajob.tcl")], capture_output=True, text=True)
+    jtag_done = time.monotonic()
     if "SSAJOB_STARTED" not in r.stdout:
         raise NetError("starting the job server failed:\n" + (r.stdout + r.stderr)[-3000:])
     t1 = time.perf_counter()

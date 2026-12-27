@@ -60,6 +60,16 @@ class RateTable:
         m, s = self(x)
         return math.ldexp(m, s - self.bias)
 
+    def values(self) -> np.ndarray:
+        """The value at every count, 0 .. XMAX."""
+        c0, c1, c2, s = (np.array(v, dtype=np.int64) for v in zip(*self.rows))
+        x = np.arange(XMAX + 1, dtype=np.int64)
+        u = np.maximum(np.frexp(np.maximum(x, 1).astype(float))[1] - 1 - SUB, 0)
+        a = np.where(x < 1 << SUB, x, (u + 1 << SUB) | (x >> u & (1 << SUB) - 1))
+        t = np.where(x < 1 << SUB, 0, (x & (1 << u) - 1) << TB - u)
+        m = (c0[a] << TB) + (c1[a] + (c2[a] * t >> TB - 1)) * t >> TB + 1
+        return np.ldexp(m.astype(float), (s[a] - self.bias).astype(int))
+
     def words(self) -> list[int]:
         """The 72-bit memory words."""
         return [c0 | (c1 & ((1 << W1) - 1)) << W0 | (c2 & ((1 << W2) - 1)) << (W0 + W1) | s << (W0 + W1 + W2)

@@ -54,24 +54,26 @@ EXACT = ("lane_c", "rssa_cpu", "jump_cpu", "dm_gpu", "board", "board_b", "ir_ref
 # ---- cost and bias tables (seeds; measured values replace them, see _learned) ----------------
 # Power, W: (marginal while busy, idle of the device), before a metered run of the model replaces it. CPU (RAPL)
 # and GPU (NVML): docs/device_comparison.md; every CPU thread busy drew 85 to 154 W above idle. Board: its whole
-# 12 V input per image family, without the host's share. direct, array and voxel: docs/board_energy.md.
-BOARD_POWER = {"direct": (6.0, 12.3), "array": (2.5, 10.9), "voxel": (3.9, 12.4), "ddr": (0.5, 14.5)}
+# 12 V input per image family, without the host's share. direct, array and voxel: docs/board_energy.md; tables:
+# docs/rational_lane.md.
+BOARD_POWER = {"direct": (6.0, 12.3), "tables": (8.0, 12.3), "array": (2.5, 10.9), "voxel": (3.9, 12.4), "ddr": (0.5, 14.5)}
 POWER = {"cpu": (125.0, 8.0), "gpu": (85.0, 4.0), "board": BOARD_POWER["direct"]}
 GPU_LOW_W = 35.0           # the GPU's marginal power while a program starts, and with few trajectories
 
 
-def board_power(eng) -> tuple[float, float]:
+def board_power(eng, p=None) -> tuple[float, float]:
     """(marginal, idle) W of the image a board engine would run on."""
     if eng.name == "board_vx":
         return BOARD_POWER["voxel"]
     if eng.name == "board_b":
         from . import w7
         return BOARD_POWER["ddr" if getattr(eng, "variant", None) in w7.DDR_IMAGES else "array"]
-    return BOARD_POWER["direct"]
+    return BOARD_POWER["tables" if p is not None and E.rate_tables(p) else "direct"]
 
 
 # GPU direct method, integer sums, full occupancy: reactions -> events/s (RTX 4060 Ti, 2026-12-24). EGFR (3,749):
 # 4.2e8 to T = 0.5, and about 5.5e7 to T = 10, where an event costs nine times as much (from its smallest job's time)
+GPU_IR_RATE = 3e8          # the general engine's order of magnitude, only to size its pilot
 GPU_RATE = [(16, 1.96e9), (18, 2.30e9), (288, 1.72e8), (3749, 5.5e7)]
 # Board, Design A: lane size -> events/s with every lane busy (stage 3); records drain at 2.8e6/s
 BOARD_RATE = {size: lanes * 200e6 for size, lanes in E.BOARD_IMAGES.items()}
@@ -84,6 +86,9 @@ BIAS_PRIOR = {"hybrid_cpu": dict(mean=0.03, var=0.05, skew=0.05, exkurt=0.10),
 BIAS_PRIOR["tauleap_gpu"] = BIAS_PRIOR["tauleap_cpu"]      # W6: the same methods on the GPU
 BIAS_PRIOR["split_gpu"] = BIAS_PRIOR["split_cpu"]
 BIAS_PRIOR["board_vx"] = BIAS_PRIOR["split_cpu"]      # the voxel-slot lanes: the same splitting (W6)
+# Every engine samples a rate law as written, so agreement between engines says nothing about the law itself.
+LAW_NOTE = ("The nonlinear rate laws were used as written. If a law stands for faster steps that the model leaves out "
+            "(Hill, Michaelis-Menten), its noise can be wrong on every engine: docs/rational_lane.md")
 SE_FACTOR = dict(mean=1.0, var=2.0, skew=6.0, exkurt=24.0)    # n * SE^2 for a normal distribution
 
 
@@ -436,11 +441,17 @@ GPU_FLOOR_UP = 1.15       # a job of thousands waits for a slower slowest trajec
 GPU_CACHE = 45e6          # bytes of trajectory state up to which the full rate holds (RTX 4060 Ti, 32 MB L2)
 
 
-def _gpu_ir_rate(eng: E.Engine, p: E.Problem, prefs: Preferences) -> float | None:
+def _gpu_ir_rate(eng: E.Engine, p: E.Problem, prefs: Preferences, ev: float | None = None) -> float | None:
     """Trajectories/s of the general GPU engine, from one large job. GPU_RATE describes the plain one only:
-    it priced 100,000 dividing cells at 2 ms, and they take 150."""
+    it priced 100,000 dividing cells at 2 ms, and they take 150. When a full job would outlast the pilot
+    (ev events per trajectory), the job runs over the first part of the time span and gives events/s: the table
+    put a repressilator with nonlinear laws at 17,000 trajectories/s, and it runs 2,600."""
     n = min(131072, _gpu_most(p))
+    part = 0.5 * prefs.pilot_s * GPU_IR_RATE / (n * ev) if ev else 1.0
     try:
+        if part < 1:
+            c = eng.run(E.Problem(p.model, p.T * part), n, 7_000_124, timeout=2 * prefs.pilot_s)
+            return c.work / max(c.wall_s - eng.fixed_s, 1e-3) / ev if c.work > 0 else None
         return n / max(eng.run(p, n, 7_000_124, timeout=prefs.pilot_s).wall_s - eng.fixed_s, 1e-3)
     except Exception:                          # too slow or too large: the table
         return None
@@ -905,8 +916,8 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
     if "dm_gpu" in rates:
         rates["dm_gpu"] = replace(rates["dm_gpu"], min_s=_gpu_min_s(elig["dm_gpu"], p, prefs, ev,
                                                                     learned.get("dm_gpu", {}).get("min_s")))
-        if rates["dm_gpu"].source == "table" and rates["dm_gpu"].min_s < 0.25 and not E.DmGpu._old(p):
-            tps = _gpu_ir_rate(elig["dm_gpu"], p, prefs)
+        if rates["dm_gpu"].source == "table" and p.lattice is None and not E.DmGpu._old(p):
+            tps = _gpu_ir_rate(elig["dm_gpu"], p, prefs, ev)
             if tps:
                 rates["dm_gpu"] = replace(rates["dm_gpu"], traj_per_s=tps, source="pilot")
         prof["gpu_min_s"] = rates["dm_gpu"].min_s
@@ -927,9 +938,11 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
             prof["excluded"]["board"] = "no events-per-trajectory estimate to cost it"
     for name, r in rates.items():
         if r.device == "board":
-            busy_w, idle_w = board_power(elig[name])
+            busy_w, idle_w = board_power(elig[name], p)
             rates[name] = replace(r, idle_w=idle_w, power_w=busy_w if r.power_w is None else r.power_w,
-                                  host=DIRECT_HOST_S / chunk_s(r) if name == "board" else r.host)
+                                  host=(DIRECT_HOST_S + elig[name].costs(p)[0] - elig[name].net_fixed_s) / chunk_s(r)
+                                  if name == "board" and elig[name].net_image(p) else DIRECT_HOST_S / chunk_s(r)
+                                  if name == "board" else r.host)
     # kurtosis, for sizing n from a precision target
     if any(pilot_moms.values()):
         allm = Moments.merge_all([q for v in pilot_moms.values() for q in v])
@@ -1941,9 +1954,9 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
         if energy["board_coarse"]:
             notes.append("Short or sparsely sampled board energy window. Use a longer ensemble for nJ/event.")
     elif board_chunks:
-        energy["board_predicted_J"] = sum(board_power(engines[c.engine])[0] * c.wall_s for c in board_chunks)
+        energy["board_predicted_J"] = sum(board_power(engines[c.engine], p)[0] * c.wall_s for c in board_chunks)
         if prefs.energy_basis == "gross":
-            energy["board_predicted_J"] += max(board_power(engines[c.engine])[1] for c in board_chunks) * wall
+            energy["board_predicted_J"] += max(board_power(engines[c.engine], p)[1] for c in board_chunks) * wall
     resources.close()
     parts = regroup([q for c in chunks for q in c.parts])
     allm = Moments.merge_all(parts)
@@ -1978,6 +1991,8 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
     if kept and kept["kept"] is False:
         notes.append("The job took longer than promised. It was not cut short: unfinished trajectories tend to be "
                      "those with the most events, and leaving them out would bias the result.")
+    if E.rate_tables(p):
+        notes.append(LAW_NOTE)
     prov = _provenance(p, chunks, engines)
     positions = range(len(outputs)) if idx is None else idx[:len(outputs)]
     prov.update(seed=int(seed), time_unit="model time",

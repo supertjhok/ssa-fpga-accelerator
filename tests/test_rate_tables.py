@@ -69,3 +69,134 @@ def test_refusals():
         compile_tl(model(extra=extra), 1.0, tables=4)
     eats = I.Reaction("eats", {1: -1}, model().reactions[2].prop, "c")                  # rate > 0 at count 0
     assert "count zero" in refuse(model(extra=[eats]), (1.0,), tables=4)
+
+
+# ---- what the supervisor may send to the board ------------------------------------------------------------
+def problem(ir, T=2.0, times=None):
+    from ssafpga import Model, config
+    from ssafpga import engines as E
+    return E.Problem(Model(None, config.ROOT / f"{ir.name}.net", ir), T, times=times)
+
+
+def one(law, net, extra=(), **k):
+    """Species a, b; a made at a constant rate; one reaction with the law."""
+    rx = [I.Reaction("in", {0: 1}, I.MassAction(20.0, {}), "c"), I.Reaction("law", net, I.Program("rational", law), "c"), *extra]
+    return I.ModelIR("one", ["a", "b"], [3, 5], rx, ["c", "c"], [I.Compartment("c", 1.0)], **k)
+
+
+MM = [["c", 30.0], ["n", 0], ["*"], ["c", 40.0], ["n", 0], ["+"], ["/"]]
+
+
+def test_vectorized_law_is_the_ir_law():
+    from ssafpga.lane_w5 import _all_counts
+    step = [["c", 7.0], ["n", 0], ["c", 300.0], [">"], ["n", 0], ["c", 2.0], ["^"], ["c", 9.0], ["+"], ["pw", 1]]
+    both = [["n", 0], ["c", 5.0], [">="], ["n", 0], ["c", 90.0], ["<"], ["and", 2], ["n", 0], ["neg"], ["exp"], ["*"]]
+    for code in (MM, step, both):
+        got = _all_counts(code)
+        assert all(got[x] == pytest.approx(I.run(code, [x], 0, {}, {}), rel=1e-14) for x in [*range(400), 5000, R.XMAX])
+    t = R.fit(hill(1000, 4))
+    assert all(t.values()[x] == t.value(x) for x in [*range(300), 1023, 1024, 65535, 65536, R.XMAX])
+
+
+def test_a_table_must_follow_the_law_at_every_count():
+    jump = [["c", 1.0], ["n", 0], ["c", 5003.0], [">"], ["c", 2.0], ["pw", 1]]
+    spike = [["c", 9.0], ["n", 0], ["c", 70001.0], ["=="], ["c", 2.0], ["pw", 1]]       # between the counts fit() looks at
+    assert "near count" in refuse(one(jump, {1: 1}), (1.0,), tables=6)
+    assert "does not follow the law near count 70001" in refuse(one(spike, {1: 1}), (1.0,), tables=6)
+    low = [["c", 1.0], ["n", 0], ["c", 50.0], [">"], ["c", 2.0], ["pw", 1]]              # counts to 127 have entries of their own
+    assert refuse(one(low, {1: 1}), (1.0,), tables=6) is None
+
+
+def test_a_reaction_consumes_only_what_its_law_reads():
+    assert refuse(one(MM, {0: -1, 1: 1}), (1.0,), tables=6) is None
+    assert "consumes b, which its rate law does not read" in refuse(one(MM, {1: -1}), (1.0,), tables=6)
+    assert "at count 1" in refuse(one(MM, {0: -2}), (1.0,), tables=6)                    # rate > 0 with one molecule
+
+
+def test_constant_counts_are_constants():
+    es = [["c", 6.0], ["n", 1], ["*"], ["n", 0], ["*"], ["c", 40.0], ["n", 0], ["+"], ["/"]]    # k E S / (K + S), E = 5
+    a, b = (compile_tl(one(x, {0: -1}), 1.0, tables=6)[0].tables[0] for x in (es, MM))
+    assert (a.values() == b.values()).all()
+    moves = I.Reaction("e", {1: 1}, I.MassAction(1.0, {}), "c")
+    assert "several changing counts (a, b)" in refuse(one(es, {0: -1}, [moves]), (1.0,), tables=6)
+    fixed = compile_tl(one([["n", 1], ["c", 2.0], ["/"]], {0: 1}), 1.0, tables=6)[0]             # reads only the constant count
+    assert not fixed.tables and fixed.C[1] * 2.0 ** fixed.ce[1] == pytest.approx(2.5, rel=1e-5)
+
+
+def test_refusals_name_the_reason():
+    par = [["p", "k"], *MM[1:]]
+    ev = [I.Event("e", {"time": 0.5}, [I.Assignment("parameter", "k", [["c", 2.0]])])]
+    m = one(par, {0: -1}, parameters={"k": 30.0})
+    assert refuse(m, (1.0,), tables=6) is None
+    m.events = ev
+    assert "a parameter that an event changes" in refuse(m, (1.0,), tables=6)
+    vol = one([*MM, ["V", "c"], ["*"]], {0: -1})
+    vol.compartments[0].law = I.VolumeLaw("exponential", 0.3)
+    assert "a volume that changes" in refuse(vol, (1.0,), tables=6)
+    m = one([*MM, ["t"], ["*"]], {0: -1})
+    assert "reads the time" in refuse(m, (1.0,), tables=6)
+
+
+def test_board_uses_the_rate_table_image(monkeypatch, tmp_path):
+    from ssafpga import engines as E
+    from ssafpga import images
+    name, code, lanes, size = E.TABLE_IMAGE
+    assert images.RELEASES[name] == code
+    d = tmp_path / name
+    d.mkdir()
+    for f in ("ssa_zc706.bit", "ssa_zc706_ps7_init.tcl"):
+        (d / f).write_text("")
+    (d / "image_id.txt").write_text(f"{code:08X}")
+    monkeypatch.setattr(images, "installed", lambda b: tmp_path / Path(b).name)
+    p, b = problem(one(MM, {0: -1, 1: 1}), times=(1.0, 2.0)), E.Board()
+    assert b.capable(p) is None and E.LaneC().capable(p) is None and b.size(p) == size
+    assert b._direct_image(p) == (d, code, lanes) and b.streams(p) == 64 * lanes
+    (d / "image_id.txt").write_text("55A30810")                                         # not a rate-table image
+    assert b._direct_image(p)[0] is None and TABLE_ERROR in b.eligible(p)
+    plain = problem(model(code=None).__class__("m", ["a"], [1], [model().reactions[1]], ["c"], [I.Compartment("c", 1.0)]))
+    plain.ir.reactions[0] = I.Reaction("in", {0: 1}, I.MassAction(1.0, {}), "c")
+    assert E.rate_tables(plain) == 0                                                     # keeps the 9-lane image
+    many = [I.Reaction(f"l{k}", {1: 1}, I.Program("rational", MM), "c") for k in range(6)]
+    assert "7 nonlinear rate laws" in b.capable(problem(one(MM, {0: -1}, many)))
+    wide = [I.Reaction(f"l{k}", {1: 1}, I.MassAction(1.0, {}), "c") for k in range(15)]
+    assert "16 x 16" in b.capable(problem(one(MM, {0: -1}, wide)))
+
+
+TABLE_ERROR = "nonlinear rate laws need the rate-table image"
+
+
+def test_lane_copy_agrees_with_rssa():
+    import numpy as np
+
+    from ssafpga import config
+    from ssafpga import engines as E
+    if not (config.lane_exe().exists() and (E.STUDY / "hybrid.exe").exists()):
+        pytest.skip("build lane_a.exe and hybrid.exe")
+    out = I.Reaction("out", {1: -1}, I.MassAction(0.7, {1: 1}), "c")
+    p, n = problem(one(MM, {0: -1, 1: 1}, [out]), 8.0, (2.0, 5.0, 8.0)), 40000
+    a, b = E.LaneC().run(p, n, 5, threads=4).mom, E.RssaCpu().run(p, n, 6, threads=4).mom
+    va, vb = a.M2 / n, b.M2 / n
+    assert np.all(np.abs(a.mean - b.mean) < 4.5 * np.sqrt((va + vb) / n))
+    assert np.all(np.abs(va - vb) < 4.5 * np.sqrt((a.M4 / n - va ** 2 + b.M4 / n - vb ** 2) / n))
+
+
+def test_own_jtag_tools_do_not_exclude_the_board(monkeypatch, tmp_path):
+    """hw_server outlives an image load by 20 s: the next model may need another image."""
+    import time
+
+    from ssafpga import engines as E
+    from ssafpga import net
+    p, b, tools = problem(one(MM, {0: -1, 1: 1})), E.Board(), ["hw_server.exe"]
+    monkeypatch.setattr(E, "foreign_board_tools", lambda: list(tools))
+    monkeypatch.setattr(E.Board, "net_image", lambda self, p: tmp_path)
+    monkeypatch.setattr(E.Board, "probe", lambda self, p: False)
+    assert "may be in use" in b.eligible(p)                                              # another user's
+    monkeypatch.setattr(net, "jtag_done", time.monotonic())
+    assert b.eligible(p) is None
+    monkeypatch.setattr(E.time, "sleep", lambda s: tools.clear())
+    E.await_own_tools()
+    assert not tools                                                                     # waited until they had stopped
+    tools.append("xsdb.exe")
+    monkeypatch.setattr(net, "jtag_done", time.monotonic() - 60)
+    E.await_own_tools()
+    assert tools and "may be in use" in b.eligible(p)                                    # does not wait for others

@@ -127,7 +127,7 @@ def idle(link):
 
 def activate(link, width=1, private=False, *, validate=None, variant=None):
     """Switch once from an idle release, rolling back if startup or validation fails."""
-    from .engines import Board, foreign_board_tools
+    from .engines import Board, await_own_tools, foreign_board_tools
     if serving(link, width, private, variant):
         if not idle(link):
             raise net.NetError("W7 board is busy")
@@ -139,6 +139,7 @@ def activate(link, width=1, private=False, *, validate=None, variant=None):
         raise net.NetError("expected an active SSA release or a matching W7 server")
     previous = images.store() / name
     images.verify(previous)
+    await_own_tools()
     if (foreign_board_tools() or not net.serving(link)
             or link.words(net.A_VERSION, 1) != [int((previous / "ssajob.version").read_text())]
             or not idle(link)):
