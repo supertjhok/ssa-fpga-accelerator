@@ -71,6 +71,25 @@ def rate_tables(p) -> int:
     return TABLES if p.ir is not None and TABLE_LAWS & p.features else 0
 
 
+def window_eps(p, usual: float) -> float:
+    """Relative volume change per time window: the lane's usual one, or what window_error.measure chose for p."""
+    return getattr(p, "window_eps", None) or usual
+
+
+def windows_refused(p) -> str | None:
+    """Why the lane compiler refuses p once every time window is worked out (too many of them, or a law that its table does
+    not follow in one of them); compiled once per problem."""
+    known = p.__dict__.setdefault("_windows_refused", {})
+    if "why" not in known:
+        from .lane_w5 import Refused, compile_tl
+        try:
+            compile_tl(p.ir, p.T, p.times, eps=LaneC.eps, tables=rate_tables(p))
+            known["why"] = None
+        except Refused as e:
+            known["why"] = str(e)
+    return known["why"]
+
+
 def one_stop(p) -> bool:
     """A model with rate tables whose slots stop only at T, as in plain refill mode: one output time, fixed
     volumes, no events, forcing or observables."""
@@ -293,7 +312,7 @@ class LaneC(Engine):
         if why or self._old(p) or p.ir is None:
             return why
         from .lane_w5 import refuse
-        return refuse(p.ir, p.times, tables=rate_tables(p))
+        return refuse(p.ir, p.times, tables=rate_tables(p)) or windows_refused(p)
 
     def eligible(self, p):
         if p.lattice is not None:
@@ -324,7 +343,7 @@ class LaneC(Engine):
         from .lane_w5 import compile_tl
         from ssa_model.lane_a import LaneConfig, export_text_tl
         cfg = LaneConfig(count_bits=17)
-        cm, tl, _ = compile_tl(p.ir, p.T, p.times, eps=self.eps, cfg=cfg, tables=rate_tables(p))
+        cm, tl, _ = compile_tl(p.ir, p.T, p.times, eps=window_eps(p, self.eps), cfg=cfg, tables=rate_tables(p))
         path, counts = _tmp(export_text_tl(cm, cfg, tl, p.T)), _tmp("1 " * n)
         try:
             r = subprocess.run([str(config.lane_exe()), path, str(seed), str(first), str(n), "recs", counts, str(threads)],
@@ -341,7 +360,7 @@ class LaneC(Engine):
         from .lane_w5 import compile_tl
         from ssa_model.lane_a import LaneConfig, export_text_tl
         cfg = LaneConfig(count_bits=17)
-        cm, tl, grid = compile_tl(p.ir, p.T, p.times, eps=self.eps, cfg=cfg, dseed=seed, tables=rate_tables(p))
+        cm, tl, grid = compile_tl(p.ir, p.T, p.times, eps=window_eps(p, self.eps), cfg=cfg, dseed=seed, tables=rate_tables(p))
         path = _tmp(export_text_tl(cm, cfg, tl, p.T))
         t0 = time.perf_counter()
         try:
@@ -1096,6 +1115,8 @@ class Board(Engine):
         why = refuse(p.ir, p.times, table_image(p)[3], rate_tables(p)) if rate_tables(p) else refuse(p.ir, p.times)
         if why:
             return why
+        if (why := windows_refused(p)):
+            return why
         if self.tl_batches(p) < 8:
             return "grid times x outputs too many for the job server's moment memory"
         return None
@@ -1341,7 +1362,7 @@ class Board(Engine):
         if p.ir.observables and Board.link.words(net.A_VERSION, 1)[0] < 5:
             raise RuntimeError("timeline observables require ssajob version 5 or later")
         cfg = LaneConfig(count_bits=g.CB)
-        cm, tl, grid = compile_tl(p.ir, p.T, p.times, eps=self.eps, cfg=cfg, dseed=seed, tables=rate_tables(p))
+        cm, tl, grid = compile_tl(p.ir, p.T, p.times, eps=window_eps(p, self.eps), cfg=cfg, dseed=seed, tables=rate_tables(p))
         used = (1 << L) - 1
         # rate tables first, in jobs of their own and on every call: nothing tells whether the lanes still hold them
         t1 = time.perf_counter()
@@ -1350,26 +1371,36 @@ class Board(Engine):
             if r.status != net.ST_DONE:
                 raise RuntimeError(f"loading the rate tables failed: error {r.err[0]} at program word {r.err[1]}")
         tables_s = time.perf_counter() - t1
-        prog = host.Program()
-        prog.w(host.A_RUN, 0)
-        prog.poll(host.A_IDLE, used, used)
-        host.load_timeline(prog, g, cm, tl, cfg, p.T, used, tables=False)
-        for l in range(L):
-            host.load_slots(prog, g, list(cm.x0), l, seed, first + 64 * l)
-            host.set_refill(prog, g, list(cm.x0), l, refill)
-        prog.w(host.A_SEL, used)
-        prog.cmd(host.OP_SET_MODE, host.MODE_REFILL | host.MODE_TL)
-        host.dma_setup(prog, 0x10000000, 20)
-        prog.w(host.A_RUN, used)
         aoff, blob = action_blob(tl)
-        prog.arm_tl_drain(used, g.rec_words, 2, tl.GN, tl.dseed, [first + 64 * l for l in range(L)], aoff, blob,
-                          observable_blob(tl))
-        prog.w(host.A_RUN, 0)
-        prog.poll(host.A_IDLE, used, used)
-        prog.w(host.A_DMA_CTL, 0)
+
+        def program(windows):
+            prog = host.Program()
+            prog.w(host.A_RUN, 0)
+            prog.poll(host.A_IDLE, used, used)
+            host.load_timeline(prog, g, cm, tl, cfg, p.T, used, tables=False, windows=windows)
+            for l in range(L):
+                host.load_slots(prog, g, list(cm.x0), l, seed, first + 64 * l)
+                host.set_refill(prog, g, list(cm.x0), l, refill)
+            prog.w(host.A_SEL, used)
+            prog.cmd(host.OP_SET_MODE, host.MODE_REFILL | host.MODE_TL)
+            host.dma_setup(prog, 0x10000000, 20)
+            prog.w(host.A_RUN, used)
+            prog.arm_tl_drain(used, g.rec_words, 2, tl.GN, tl.dseed, [first + 64 * l for l in range(L)], aoff, blob,
+                              observable_blob(tl))
+            prog.w(host.A_RUN, 0)
+            prog.poll(host.A_IDLE, used, used)
+            prog.w(host.A_DMA_CTL, 0)
+            return net.encode(prog.ops)
+        words = program(True)
+        if len(words) > net.PROG_MAX_W:                  # many windows: load them first, in jobs of their own
+            for q in host.window_programs(g, cm, tl, used, net.encode, net.PROG_MAX_W):
+                r = net.run_job(Board.link, net.encode(q.ops), timeout=timeout or 3600.0)
+                if r.status != net.ST_DONE:
+                    raise RuntimeError(f"loading the time windows failed: error {r.err[0]} at program word {r.err[1]}")
+            words = program(False)
         B = self.tl_batches(p)
         nval = (tl.GN + 1) * len(p.values)
-        r = net.run_job(Board.link, net.encode(prog.ops), nsp=p.N, cb=g.CB, batches=B, nval=nval,
+        r = net.run_job(Board.link, words, nsp=p.N, cb=g.CB, batches=B, nval=nval,
                         timeout=timeout or 3600.0)
         if r.status != net.ST_DONE:
             raise RuntimeError(f"board job failed: error {r.err[0]} at program word {r.err[1]}")

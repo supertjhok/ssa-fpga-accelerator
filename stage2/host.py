@@ -224,12 +224,52 @@ def table_programs(m: CompiledModel, tl, lanes: int, weights: bool, encode, limi
     return out
 
 
+def _load_window(p: Program, g: Geometry, m: CompiledModel, tl, t: dict, w: int) -> None:
+    p.w(A_STG_W, w)
+    for j in range(g.M):
+        C = tl.C[w][j] if j < len(tl.C[w]) else 0
+        ce = tl.ce[w][j] if j < len(tl.ce[w]) else 0
+        p.w(A_STG_C, ((ce & 0x3FF) << g.MC) | C)
+        if w == 0:
+            rc = (int(j < len(m.tables)) << 18) | (t["rb"][j] << 10) | (t["ra"][j] << 2) | t["rt"][j]
+            if j < len(m.args):
+                q = m.args[j]
+                rc = q.mode << 27 | max(q.m, 0) << 19 | 1 << 18 | max(q.b, 0) << 10 | q.a << 2 | t["rt"][j]
+            p.w(A_STG_RC, rc)
+        p.cmd(OP_SET_REACT, j)
+    D = tl.D[w]
+    p.w(A_STG_DL, D & 0xFFFFFFFF)
+    p.w(A_STG_DH, D >> 32)
+    p.w(A_STG_WF, (int(tl.wrap[w]) << 1) | int(tl.pause[w]))
+    p.cmd(OP_SET_WIN)
+
+
+def window_programs(g: Geometry, m: CompiledModel, tl, lanes: int, encode, limit: int) -> list[Program]:
+    """Programs that load every window but window 0, each at most `limit` words long, for a timeline too long for one
+    program. They wait for the lanes to be idle first. load_timeline(..., windows=False) then loads the rest."""
+    t, out, p, size = lane_tables(m, g.M, g.N), [], None, 0
+    for w in reversed(range(1, len(tl.D))):
+        one = Program()
+        _load_window(one, g, m, tl, t, w)
+        n = len(encode(one.ops))
+        if p is None or size + n > limit:
+            p = Program()
+            p.w(A_RUN, 0)
+            p.poll(A_IDLE, lanes, lanes)
+            p.w(A_SEL, lanes)
+            size = len(encode(p.ops))
+            out.append(p)
+        p.ops += one.ops
+        size += n
+    return out
+
+
 def load_timeline(p: Program, g: Geometry, m: CompiledModel, tl, cfg: LaneConfig, T_end: float, lanes: int,
-                  tables: bool = True) -> None:
+                  tables: bool = True, windows: bool = True) -> None:
     """A timeline-mode model (ssa_model.lane_a.Timeline) to the lanes in the mask: the constants of
     every window (window 0 last, with the reaction structure), the window table, stoichiometry, time
     and grid. Load before the slots: LOAD_SLOT reads window 0's entry and the grid. tables=False: the lanes
-    still hold this model's rate tables."""
+    still hold this model's rate tables. windows=False: they hold all windows but window 0 (window_programs)."""
     t = lane_tables(m, g.M, g.N)
     if tables:
         load_tables(p, m, lanes)
@@ -239,24 +279,8 @@ def load_timeline(p: Program, g: Geometry, m: CompiledModel, tl, cfg: LaneConfig
     if NW > 512:
         raise ValueError(f"{NW} windows: the lane holds 512")
     p.w(A_SEL, lanes)
-    for w in reversed(range(NW)):
-        p.w(A_STG_W, w)
-        for j in range(g.M):
-            C = tl.C[w][j] if j < len(tl.C[w]) else 0
-            ce = tl.ce[w][j] if j < len(tl.ce[w]) else 0
-            p.w(A_STG_C, ((ce & 0x3FF) << g.MC) | C)
-            if w == 0:
-                rc = (int(j < len(m.tables)) << 18) | (t["rb"][j] << 10) | (t["ra"][j] << 2) | t["rt"][j]
-                if j < len(m.args):
-                    q = m.args[j]
-                    rc = q.mode << 27 | max(q.m, 0) << 19 | 1 << 18 | max(q.b, 0) << 10 | q.a << 2 | t["rt"][j]
-                p.w(A_STG_RC, rc)
-            p.cmd(OP_SET_REACT, j)
-        D = tl.D[w]
-        p.w(A_STG_DL, D & 0xFFFFFFFF)
-        p.w(A_STG_DH, D >> 32)
-        p.w(A_STG_WF, (int(tl.wrap[w]) << 1) | int(tl.pause[w]))
-        p.cmd(OP_SET_WIN)
+    for w in reversed(range(NW if windows else 1)):
+        _load_window(p, g, m, tl, t, w)
     for j in range(g.M):
         for i, wd in enumerate(words(pack(t["delta"][j], 8), g.ndw)):
             p.w(A_STG_D + i, wd)

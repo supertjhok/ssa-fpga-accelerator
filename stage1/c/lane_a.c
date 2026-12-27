@@ -17,6 +17,9 @@
  *                    index kind k t events stalls trunc0 neg ovf gapx absorbed x...
  *                    (with SSA_RESUMES set, each pause is followed by a kind-3 line: the counts the
  *                    ARM's actions give, which the slot resumes with)
+ *     lane_a MODEL.txt SEED FIRST NTRAJ weigh LAWS.txt OUT.bin [THREADS] : as moments, but every
+ *                    trajectory's values with its path weight against the laws of LAWS.txt, which
+ *                    hold the volume at each instant (ssafpga/window_error.py)
  * Build: gcc -O2 -fopenmp -o lane_a.exe lane_a.c
  */
 #include <stdint.h>
@@ -59,6 +62,7 @@ typedef struct {
     int32_t *tab;                   /* [reaction][entry][c0 c1 c2 s] (ssa_model/rate_table.py) */
     int *targ;                      /* LANE_A 8: a b mode m of each table (rate_table.Arg), else NULL */
     uint32_t *wwt;                  /* LANE_A 8: [w][table][wa wb] */
+    struct Laws *laws;              /* MODE weigh: the laws the windows stand for, else NULL */
 } Model;
 
 #define TAB_DEPTH 1024
@@ -236,12 +240,109 @@ static Model load(const char *path) {
     return m;
 }
 
+/* ---- path weights (MODE weigh) -------------------------------------------------------------------
+ * In window w the lane gives reaction j the propensity b_j(x), constant in time. The law itself is a_j(x, t).
+ * The likelihood ratio of a path of the lane, law against lane, is
+ *     exp( sum over firings of ln(a_j / b_j)  -  integral of sum_j (a_j - b_j) dt )
+ * over the reactions whose law reads a changing volume; the others contribute nothing. */
+enum { L_N, L_C, L_P, L_V, L_ADD, L_SUB, L_MUL, L_DIV, L_POW, L_NEG, L_EXP, L_LOG, L_SIN, L_COS, L_TAN, L_TANH, L_OPS };
+#define L_STACK 64
+typedef struct { int op; double arg; } LawOp;
+typedef struct Laws {
+    int nc, np, na;                 /* compartments, parameters, reactions */
+    int *of;                        /* reaction -> law or -1 */
+    int *j, *len; LawOp **code;
+    double *vol;                    /* [w][c][kind v0 k]: v0 exp(k s) or v0 + k s, s since the window's start */
+    double *par;                    /* [w][p] */
+} Laws;
+
+static Laws *load_laws(const char *path, const Model *m) {
+    FILE *f = fopen(path, "r");
+    if (!f) die("cannot open the laws");
+    Laws *l = calloc(1, sizeof *l);
+    l->nc = (int)read_i64(f); l->np = (int)read_i64(f); l->na = (int)read_i64(f);
+    if (l->nc < 0 || l->np < 0 || l->na < 0 || l->na > m->M || read_i64(f) != m->NW) die("invalid laws");
+    l->vol = malloc(sizeof(double) * (3 * (size_t)l->nc * m->NW + 1));
+    l->par = malloc(sizeof(double) * ((size_t)l->np * m->NW + 1));
+    for (int w = 0; w < m->NW; ++w) {
+        for (int i = 0; i < 3 * l->nc; ++i) l->vol[(size_t)3 * l->nc * w + i] = read_f64(f);
+        for (int i = 0; i < l->np; ++i) l->par[(size_t)l->np * w + i] = read_f64(f);
+    }
+    l->of = malloc(sizeof(int) * m->M);
+    for (int j = 0; j < m->M; ++j) l->of[j] = -1;
+    l->j = malloc(sizeof(int) * (l->na + 1)); l->len = malloc(sizeof(int) * (l->na + 1));
+    l->code = malloc(sizeof(LawOp *) * (l->na + 1));
+    for (int k = 0; k < l->na; ++k) {
+        int j = (int)read_i64(f), len = (int)read_i64(f), depth = 0;
+        if (j < 0 || j >= m->M || l->of[j] >= 0 || j == m->ramp || len < 1 || len > 100000) die("invalid law");
+        l->j[k] = j; l->of[j] = k; l->len[k] = len;
+        l->code[k] = malloc(sizeof(LawOp) * len);
+        for (int o = 0; o < len; ++o) {
+            int op = (int)read_i64(f);
+            double v = read_f64(f);
+            int lim = op == L_N ? m->N : op == L_P ? l->np : op == L_V ? l->nc : 0;
+            if (op < 0 || op >= L_OPS || (lim && !(v >= 0 && v < lim)) || (!lim && op != L_C && op <= L_V)) die("invalid law");
+            depth += op <= L_V ? 1 : op <= L_POW ? -1 : 0;
+            if (depth < 1 || depth > L_STACK) die("invalid law");
+            l->code[k][o] = (LawOp){op, v};
+        }
+        if (depth != 1) die("invalid law");
+    }
+    fclose(f);
+    return l;
+}
+
+/* law k at counts x, `s` time units into window w; 0 where it is undefined (0 / 0 at an empty count) */
+static double law_at(const Laws *l, int k, int w, const int64_t *x, double s) {
+    double st[L_STACK + 1];
+    const double *vol = l->vol + (size_t)3 * l->nc * w, *par = l->par + (size_t)l->np * w;
+    int n = 0;
+    for (int o = 0; o < l->len[k]; ++o) {
+        const LawOp *q = &l->code[k][o];
+        const double *v;
+        switch (q->op) {
+        case L_N: st[n++] = (double)x[(int)q->arg]; break;
+        case L_C: st[n++] = q->arg; break;
+        case L_P: st[n++] = par[(int)q->arg]; break;
+        case L_V: v = vol + 3 * (int)q->arg; st[n++] = v[0] == 1 ? v[1] * exp(v[2] * s) : v[1] + v[2] * s; break;
+        case L_ADD: --n; st[n - 1] += st[n]; break;
+        case L_SUB: --n; st[n - 1] -= st[n]; break;
+        case L_MUL: --n; st[n - 1] *= st[n]; break;
+        case L_DIV: --n; st[n - 1] /= st[n]; break;
+        case L_POW: --n; st[n - 1] = pow(st[n - 1], st[n]); break;
+        case L_NEG: st[n - 1] = -st[n - 1]; break;
+        case L_EXP: st[n - 1] = exp(st[n - 1]); break;
+        case L_LOG: st[n - 1] = log(st[n - 1]); break;
+        case L_SIN: st[n - 1] = sin(st[n - 1]); break;
+        case L_COS: st[n - 1] = cos(st[n - 1]); break;
+        case L_TAN: st[n - 1] = tan(st[n - 1]); break;
+        default: st[n - 1] = tanh(st[n - 1]);
+        }
+    }
+    return isnan(st[0]) ? 0.0 : st[0];
+}
+
+/* - integral of sum_j (a_j - b_j) from s1 to s2, both in window w: 3-point Gauss-Legendre, whose error is of order
+   (relative change of the volume)^6 */
+static double law_dwell(const Laws *l, int w, const int64_t *x, const u128 *P, const int *ce, double s1, double s2) {
+    static const double at[3] = {0.1127016653792583, 0.5, 0.8872983346207417}, wt[3] = {5.0 / 18, 8.0 / 18, 5.0 / 18};
+    double sum = 0;
+    if (s2 <= s1) return 0;
+    for (int k = 0; k < l->na; ++k) {
+        double a = 0;
+        for (int q = 0; q < 3; ++q) a += wt[q] * law_at(l, k, w, x, s1 + (s2 - s1) * at[q]);
+        sum += a - ldexp((double)P[l->j[k]], ce[l->j[k]]);
+    }
+    return -sum * (s2 - s1);
+}
+
 typedef struct {
     int64_t events, stalls, trunc0, neg, ovf, t_final;
     int absorbed;
     int64_t maxcount;   /* largest species count reached (summary only) */
     int maxgap;         /* max over events of (largest - smallest) nonzero propensity binade */
     int64_t gapx;       /* events with a nonzero propensity below 20 kept bits: E - Emin > W - 20 */
+    double logw;        /* MODE weigh: ln of the path's weight so far */
 } Stats;
 
 static void simulate(const Model *m, Rng *r, int64_t *x, Stats *st, u128 *P, uint64_t *A) {
@@ -341,6 +442,7 @@ typedef struct {                    /* records of one stream, in order */
     uint64_t *t;
     int64_t *st;                    /* events stalls trunc0 neg ovf gapx */
     int64_t *x;
+    double *logw;
 } Recs;
 
 static void recs_push(Recs *b, int kind, int k, uint64_t t, const Stats *s, int absorbed, const int64_t *x) {
@@ -349,9 +451,10 @@ static void recs_push(Recs *b, int kind, int k, uint64_t t, const Stats *s, int 
         b->kind = realloc(b->kind, sizeof(int) * b->cap); b->k = realloc(b->k, sizeof(int) * b->cap);
         b->absorbed = realloc(b->absorbed, sizeof(int) * b->cap); b->t = realloc(b->t, sizeof(uint64_t) * b->cap);
         b->st = realloc(b->st, sizeof(int64_t) * 6 * b->cap); b->x = realloc(b->x, sizeof(int64_t) * b->N * b->cap);
+        b->logw = realloc(b->logw, sizeof(double) * b->cap);
     }
     long i = b->n++;
-    b->kind[i] = kind; b->k[i] = k; b->absorbed[i] = absorbed; b->t[i] = t;
+    b->kind[i] = kind; b->k[i] = k; b->absorbed[i] = absorbed; b->t[i] = t; b->logw[i] = s->logw;
     int64_t *q = b->st + 6 * i;
     q[0] = s->events; q[1] = s->stalls; q[2] = s->trunc0; q[3] = s->neg; q[4] = s->ovf; q[5] = s->gapx;
     memcpy(b->x + (size_t)b->N * i, x, sizeof(int64_t) * b->N);
@@ -394,6 +497,9 @@ static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out
     memset(&st, 0, sizeof st);
     uint64_t t = 0, g = m->GN > 0 ? m->G0 : NEVER, nb = sat_add(0, m->wD[0]);
     int k = 0, w = 0, ce_tab[m->ntab ? M : 1];
+    const Laws *laws = m->laws;
+    const double unit = ldexp(1.0, -m->Ft);
+    uint64_t ws = 0;                         /* start of window w */
     Rng r_att;
     for (;;) {
         r_att = *r;
@@ -469,6 +575,7 @@ static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out
             }
             if (!cross && (i128)t + tau >= (i128)stop) cross = 1;
         }
+        if (laws) st.logw += law_dwell(laws, w, x, P, ce, (double)(t - ws) * unit, (double)((cross ? stop : t + (uint64_t)tau) - ws) * unit);
         if (cross) {
             *r = r_att; next64(r); next64(r);
             t = stop;
@@ -480,6 +587,7 @@ static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out
                 if (m->wpause[w]) pause_tl(m, ds, x, out, w, t, &st, !haveE, cmax);
                 w = m->wwrap[w] ? m->WRAP0 : w + 1;
                 if (w >= m->NW) die("timeline: ran past the last window");
+                ws = nb;
                 nb = sat_add(nb, m->wD[w]);
             } else {
                 recs_push(out, R_FINAL, k, t, &st, !haveE, x);
@@ -506,6 +614,8 @@ static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out
             int rising = ((u128)t << 17) >= (u128)T * (2 * (r2 & 65535) + 1);
             if (!(rising ^ m->falling)) continue;
         }
+        if (laws && laws->of[mu] >= 0)
+            st.logw += log(law_at(laws, laws->of[mu], w, x, (double)(t - ws) * unit)) - log(ldexp((double)P[mu], ce[mu]));
         int before = trigger_true(m, x);
         for (int q = m->net_off[mu]; q < m->net_off[mu + 1]; ++q) {
             int64_t v = x[m->net_s[q]] + m->net_d[q];
@@ -587,6 +697,57 @@ int main(int argc, char **argv) {
         }
         for (long i = 0; i < ntraj; ++i)
             for (long q = 0; q < RB[i].n; ++q) print_rec(first + i, &RB[i], q);
+        return 0;
+    }
+    if (m.tl && strcmp(argv[5], "weigh") == 0) {
+        /* OUT.bin: per trajectory and output time, ln weight then counts and observables, as doubles */
+        if (argc < 8) die("weigh mode needs the laws and an output file");
+#ifdef _OPENMP
+        if (argc > 8) omp_set_num_threads(atoi(argv[8]));
+#endif
+        m.laws = load_laws(argv[6], &m);
+        int K = grid_points(&m), G = K + 1, nobs = m.obs ? (int)m.obs[0] : 0, row = 1 + m.N + nobs;
+        double *out = malloc(sizeof(double) * (size_t)ntraj * G * row + 1);
+        if (!out) die("cannot allocate the weighted values");
+        long long ev = 0;
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        #pragma omp parallel reduction(+:ev)
+        {
+            u128 *P = malloc(sizeof(u128) * m.M);
+            uint64_t *A = malloc(sizeof(uint64_t) * m.M);
+            int64_t *x = malloc(sizeof(int64_t) * m.N);
+            Recs b; memset(&b, 0, sizeof b); b.N = m.N;
+            #pragma omp for schedule(dynamic, 16)
+            for (long i = 0; i < ntraj; ++i) {
+                Rng rr = starts[i];
+                W5Rng ds = w5_dstream(m.dseed, (uint64_t)(first + i));
+                b.n = 0;
+                simulate_tl(&m, &rr, &ds, x, &b, P, A);
+                for (long q = 0; q < b.n; ++q) {
+                    if (b.kind[q] == R_PAUSE) continue;
+                    int gi = b.kind[q] == R_FINAL ? K : b.k[q];
+                    if (gi > K) die("grid index out of range");
+                    double *o = out + ((size_t)i * G + gi) * row;
+                    const int64_t *counts = b.x + (size_t)m.N * q;
+                    *o++ = b.logw[q];
+                    for (int s = 0; s < m.N; ++s) *o++ = (double)counts[s];
+                    const uint32_t *code = m.obs ? m.obs + 1 : NULL;
+                    for (int j = 0; j < nobs; ++j) {
+                        int len = (int)*code++;
+                        *o++ = w5_eval(code, len, counts);
+                        code += 3u * len;
+                    }
+                    if (b.kind[q] == R_FINAL) ev += b.st[6 * q];
+                }
+            }
+            free(P); free(A); free(x);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        FILE *fo = fopen(argv[7], "wb");
+        if (!fo || fwrite(out, sizeof(double) * G * row, ntraj, fo) != (size_t)ntraj || fclose(fo)) die("cannot write the weighted values");
+        printf("{\"trajectories\":%ld,\"events\":%lld,\"grid\":%d,\"values\":%d,\"sim_wall_s\":%.4f}\n", ntraj, ev, G, row - 1,
+               (t1.tv_sec - t0.tv_sec) + 1e-9 * (t1.tv_nsec - t0.tv_nsec));
         return 0;
     }
     if (m.tl) {

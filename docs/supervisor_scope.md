@@ -677,3 +677,64 @@ study/results/board_timing.json):
 
   The last 14 jobs got no whole-job promise: the PC's share had become slower and the check withdrew it.
 - **Lost packets:** a lost UDP request now costs about 40 ms instead of 250 ms.
+
+### 8.7 Growing cells on the direct lanes (2026-12-27)
+
+The board's direct lanes and their C copy hold each rate constant over a time window, so a rate that follows a growing volume is
+replaced by its average (R2). This makes them approximate engines. Until now the supervisor judged them by comparing two separate
+ensembles, whose noise hides an effect this small, and mostly returned exact CPU or GPU results instead.
+
+**The effect is now measured on one set of trajectories** ([window_error.py](../ssafpga/window_error.py)). The C copy computes, for every
+trajectory it simulates, how much more or less likely that trajectory is under the law with the volume of every instant than in the
+lane. This ratio L is a product over the firings and an integral over the waiting times. For any output f, the mean of L f over the
+lane's trajectories is the mean of f under the law itself. That holds exactly, also for coarse windows. L stays near 1, so the
+difference between the two sides has little noise.
+
+| Result | What the supervisor does |
+|---|---|
+| Upper bounds of all requested statistics within the accuracy limit | The lanes join the plans without a second ensemble, alone or together with exact engines. The report states the bounds. |
+| A statistic certainly beyond the limit | The lanes are left out, with the reason. |
+| Not settled in the time allowed (2 s or `pilot_s`), or an output that never moved in the sample | As before: a separate exact ensemble must confirm the result. |
+
+- Requests without an error limit are exact requests. They never use the lanes for such a model.
+- The result stays marked as not exact, and the lanes are never the reference that checks another approximate method.
+- With many events L spreads out. The lanes then use the narrowest windows they can hold (512 in all) instead of 1 % volume change.
+  Such a timeline can exceed one message to the board and is then sent in several.
+- The bounds cover the volume averages, and the rounding and tables of the averaged laws. They do not cover whether a nonlinear law
+  is a [valid description of the noise](rational_lane.md) in the first place.
+
+**Checks.** [window_error_check.py](../study/window_error_check.py) uses windows 20 to 40 times too wide, 409,600 trajectories each:
+
+| Model | Largest gap to an exact solver, weighted | Unweighted | Tests |
+|---|---:|---:|---:|
+| Feed, loss and pairing, exponential growth | 0.8 SE | 35 SE | 12 |
+| The same, linear growth | 1.5 SE | 41 SE | 12 |
+| The same, exponential growth and division | 1.5 SE | 15 SE | 12 |
+| Three nonlinear laws, exponential growth | 2.8 SE | 14 SE | 18 |
+| Three nonlinear laws, growth and division | 2.7 SE | 20 SE | 18 |
+
+The unweighted gaps are large on purpose: they show that the test can see the error it corrects. The 1 % windows of the lanes keep the
+error of every mean below 0.01 standard deviations in these five models.
+
+**On the board** ([growing_board_check.py](../study/growing_board_check.py)), limit 5 % on means and variances. The default weighs time
+and energy equally, and the supervisor then chose the board first in all three cases, also where another engine is faster. Trajectories per second, whole engine calls, median of three:
+
+| Cell | Events per trajectory | Board | GPU | Exact CPU (rssa) | C copy of the lane | Largest gap to rssa, SE |
+|---|---:|---:|---:|---:|---:|---:|
+| Dimerisation, growth and division | 34 | 223,000 | 477,000 | 190,000 | 637,000 | 1.2 |
+| Three nonlinear laws, growth and division | 72 | 241,000 | 190,000 | 126,000 | 420,000 | 1.4 |
+| Feed, loss and pairing, about 100 times more molecules | 26,698 | 61,400 | 10,100 | 6,800 | 5,700 | 1.1 |
+
+The board returns at most 220,000 to 240,000 of these trajectories per second, because its ARM processor handles every record. So it gains when a
+trajectory has many events; for short ones the C copy or the GPU is faster. In the busy cell the skewness and kurtosis could not be
+settled within 5 %, so a request for all four statistics still falls back on a separate exact ensemble.
+
+**A bug fixed here.** If the growing volume appeared only inside a nonlinear law, and in no mass-action rate, commit `a580e7a` treated the
+lanes as exact. Such a model could get averaged rates even for an exact request.
+
+| Requirement | State on the direct lanes, through the supervisor |
+|---|---|
+| R2 growth, division | yes with an error limit, for mass action and laws; no for exact requests; volume laws given as programs not supported |
+| R3 nonlinear laws | yes for the [covered forms](rational_lane.md#laws-of-several-counts), fixed or growing volume |
+| R6 lattices | separate voxel lanes; their splitting error still needs a separate exact ensemble |
+| Completion time known in advance | not for growing cells |

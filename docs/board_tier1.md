@@ -71,7 +71,8 @@ The compiler is ssafpga/lane_w5.py, working from the model IR v2.
 **Error.** For order 0 with a state-independent rate, the window average gives the exact
 integrated hazard. Otherwise the error is second order in the window: about (Δ ln V) × (relative
 change of x per window). With ε = 1 % that is of order 10⁻⁴ relative, below the statistical noise
-of any run here. The check against hybrid.c's exact thinning measures it rather than assuming it.
+of most runs here. The supervisor [measures it](supervisor_scope.md#87-growing-cells-on-the-direct-lanes-2026-12-27) for every model
+rather than assuming it.
 
 **Pause windows.** A window ends with a pause when its boundary is:
 - a division (ARM action DIVIDE: binomial(n, ½) by popcount for each species of the compartment,

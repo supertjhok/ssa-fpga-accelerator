@@ -396,9 +396,12 @@ with seeds and streams), `energy` (measured), `bias_check`, `profile` (the analy
 The supervisor uses one concurrent engine per device. An exact check can run on another device
 at the same time, or reuse the original device after production. When a reaction depends on
 a growing volume, the direct FPGA and its C copy use averaged rates. Such runs require a
-positive tolerance and an independent reference. They cannot validate each other.
+positive tolerance. The supervisor [measures the effect of the averages](supervisor_scope.md#87-growing-cells-on-the-direct-lanes-2026-12-27)
+on the model: `result.profile["window_error"]` gives its status and an upper bound per statistic.
+If the bounds are within the tolerance, no separate check runs and `result.bias_check` is `None`,
+although the result is not exact. Otherwise an independent exact reference is needed.
 
-`result.bias_check` is `None` for an exact-only run. Otherwise `decisions[stat]` follows the
+`result.bias_check` is also `None` for an exact-only run. Otherwise `decisions[stat]` follows the
 same grid-major order as `result.stats[stat]`. At time index `g` and value index `i`, read
 `result.bias_check["decisions"][stat][g * len(result.values) + i]`.
 

@@ -22,6 +22,8 @@ from ssa_model import rate_table as R
 CMAX = R.XMAX
 TOL_TABLE = 1e-5               # a table against g, anywhere in its range
 TOL_LAW = 3e-5                 # the lane's propensity against the law: the table and two roundings to 17 bits
+TOL_VOLUME = 2e-4              # the same for a law that reads a changing volume, whose small counts use fewer bits of the
+                               # table's argument; the supervisor measures what this does to the results (window_error.py)
 _EXACT = 1e-8                  # agreement of two expressions that should be the same function
 
 
@@ -192,6 +194,7 @@ class Law:
     unit: list = field(default_factory=list)        # argument units per count of x_a in the reference state
     tables: list = field(default_factory=list)
     error: float = 0.0
+    tol: float = TOL_LAW
 
     @property
     def args(self) -> list[R.Arg]:
@@ -310,6 +313,8 @@ def _build(code, free, eats, states) -> Law:
     for mode, m, facs in _structures(code, free, eats, ref):
         try:
             law = Law(code, free, mode, m, facs, ref, [fac.ratio(ref) for fac in facs])
+            if any(s[0] != ref[0] for s in states):
+                law.tol = TOL_VOLUME
             sc = [law.scales(s)[1] for s in states]
             norm = law._norm() if mode == 2 else 1.0
             for k, (fac, r0) in enumerate(zip(facs, law.r0)):
@@ -347,7 +352,7 @@ def check(law: Law, eats: dict, state, c, ws) -> None:
         x[i][-1] = 0
     want, got = np.array(np.broadcast_to(smooth(law.code, x, *state)[0], n)), law.lane(x, c, ws)
     want[np.isnan(want)] = 0.0                           # 0 / 0 at an empty count: no engine fires there
-    bad = ~(np.abs(got - want) <= np.maximum(TOL_LAW * want, 1e-25 * np.max(want)))
+    bad = ~(np.abs(got - want) <= np.maximum(law.tol * want, 1e-25 * np.max(want)))
     if bad.any():
         k = int(np.argmax(bad))
         raise NoForm("is not followed by its rate table at counts " + ", ".join(str(int(x[i][k])) for i in law.free))

@@ -39,7 +39,7 @@ It needs 14 DSPs and 34 cycles. A lane has 64 slots, and a slot must be written 
 | Example: transcription (below) | 5.3 × 10⁻⁷ | 66,309 | 7.5 × 10⁻⁸ |
 | Example: repressor decay (below) | 1.3 × 10⁻⁷ | 927 | 8.7 × 10⁻⁸ |
 | Repression, n = 2, K = 40 | 5.3 × 10⁻⁷ | 34,814 | 7.2 × 10⁻⁸ |
-| Activation, n = 2, K = 40 | 8.8 × 10⁻⁸ | 59,904 | 7.6 × 10⁻⁸ |
+| Activation, n = 2, K = 40 | 8.7 × 10⁻⁸ | 59,904 | 7.6 × 10⁻⁸ |
 | Activation, n = 2, K = 5000 | 1.3 × 10⁻⁷ | 3,005 | 8.5 × 10⁻⁸ |
 | Activation, n = 4, K = 40 | 8.9 × 10⁻⁸ | 1,872 | 7.4 × 10⁻⁸ |
 | Activation, n = 4, K = 5000 | 4.2 × 10⁻⁷ | 4,140 | 8.2 × 10⁻⁸ |
@@ -93,8 +93,9 @@ depends on x + r y alone if and only if the ratio of its two derivatives is the 
 in the lane's own arithmetic and compared with the law, in every time window and at zero counts too. The limit is 3 × 10⁻⁵, and
 typical laws reach 10⁻⁷ to 2 × 10⁻⁶. A law that fails is refused with the reason.
 
-**Volumes** are averaged over each time window, as for every growing model on the board. The windows are short enough to
-keep that error within the limit the supervisor sets.
+**Volumes** are averaged over each time window, as for every growing model on the board. A law that reads a changing volume may deviate
+by 2 × 10⁻⁴ from its table instead, because small weighted counts use fewer bits. The supervisor
+[measures what both do to the results](supervisor_scope.md#87-growing-cells-on-the-direct-lanes-2026-12-27).
 
 **Hardware.** The table is a third larger (1,024 entries), and the argument needs four more cycles. The write-back now ends in cycle 63 of
 64, so this pipeline has no spare cycle left. With weight 1 the values equal revision 4's bit for bit.
@@ -107,9 +108,8 @@ keep that error within the limit the supervisor sets.
 Eight lanes fill 99% of the slices and miss 200 MHz, so the image has seven. Models that revision 4 covers stay on its eight lanes.
 
 **Growing cells through the supervisor.** Averaged volumes make the board an approximate engine there. An exact request therefore goes to the
-CPU or the GPU, and a request with an error limit compares the board's result with an exact engine. **In our five trial requests on one small growing cell
-(limits 5% and 20%, 38,400 to 4,000,000 trajectories) that comparison was too small to decide, and the supervisor returned exact CPU or GPU
-trajectories instead.** So the board can run such a model, but the supervisor does not yet make good use of it.
+CPU or the GPU. With an error limit, the supervisor [measures the effect of the averages](supervisor_scope.md#87-growing-cells-on-the-direct-lanes-2026-12-27)
+on this model and uses the board if it stays within the limit. The result then says how large the effect can be.
 
 ## Use
 

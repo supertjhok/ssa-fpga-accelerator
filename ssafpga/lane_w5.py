@@ -606,9 +606,11 @@ def _check(ir: I.ModelIR, times, max_size):
 
 
 def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: LaneConfig | None = None,
-               dseed: int = 0, max_size=(32, 16), barriers=None, tables: int = 0, sums: bool = True) -> tuple[CompiledModel, Timeline, Grid]:
+               dseed: int = 0, max_size=(32, 16), barriers=None, tables: int = 0, sums: bool = True,
+               laws_out: list | None = None) -> tuple[CompiledModel, Timeline, Grid]:
     """barriers (the voxel-slot lane, ssafpga/lane_vx.py): times in (0, T] where every slot must pause with
-    no ARM action (the lane's diffusion runs there), plus a pause at 0: window 0 then has length 0."""
+    no ARM action (the lane's diffusion runs there), plus a pause at 0: window 0 then has length 0.
+    laws_out: a list that receives the text of the laws that the windows average (window_error.py; None if there are none)."""
     cfg = cfg or LaneConfig(count_bits=17)
     times = tuple(times or (T,))
     source = ir
@@ -727,7 +729,7 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
     NW = len(edges)
     if NW > WMAX:
         if eps < 0.05:
-            return compile_tl(source, T, times, min(0.05, eps * 2), cfg, dseed, max_size, barriers, tables, sums)
+            return compile_tl(source, T, times, min(0.05, eps * 2), cfg, dseed, max_size, barriers, tables, sums, laws_out)
         raise Refused(f"{NW} windows (divisions, events and volume steps) exceed the lane's {WMAX}")
 
     psteps = [(0 if ts <= 0 else snap.get(fix(ts), fix(ts)), p) for ts, p in par_steps]
@@ -820,11 +822,60 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
         acts[STATE_PAUSE] = [action]
     reac = [tuple(sorted(r.prop.pattern.items())) for r in reactions]
     net = [sorted((i, d) for i, d in r.net.items() if d) for r in reactions]
+    if laws_out is not None:
+        real = {j: q[1] for j, q in enumerate(laws) if q}           # tabulated: the reaction as the model has it
+        spans = [(edges[w] / one, (edges[w + 1] if w + 1 < NW else T_int) / one, par_at(edges[w])) for w in range(NW)]
+        laws_out.append(_volume_laws([(j, real.get(j, r)) for j, r in enumerate(reactions) if j >= len(laws) or laws[j]], comps, segs, spans))
     cm = CompiledModel(ir.name, list(ir.species), x0, Cw[0], cew[0], reac, net, [0.0] * len(reactions), tabs,
                        [g for q in laws if q for g in q[0].args] if general else [])
     tl = Timeline(Cw, cew, D, pause, [False] * NW, G0=G0, DG=DG, GN=len(inner), WRAP0=0, actions=acts,
                   dseed=dseed, observables=codes, trigger=trigger, ramp=ramp, wt=wt if general else [])
     return cm, tl, Grid(bool(times) and times[0] <= 0, len(inner), initial)
+
+
+def volume_reactions(ir) -> list[int]:
+    """The reactions whose rate reads a volume that changes in time: the lane averages them over windows."""
+    moving = {c.id for c in ir.compartments if c.varies}
+    return [j for j, r in enumerate(ir.reactions) if moving & (
+        {k[2:] for k, e in r.prop.scales.items() if k.startswith("V:") and e} if isinstance(r.prop, I.MassAction)
+        else I.reads(r.prop.code)["V"])]
+
+
+_LAW_OPS = ["n", "c", "p", "V", "+", "-", "*", "/", "^", "neg", "exp", "log", "sin", "cos", "tan", "tanh"]
+
+
+def _volume_laws(reactions, comps, segs, spans) -> str | None:
+    """LAWS.txt of lane_a.c's mode weigh: volumes and parameters of each window, then the laws that read a volume."""
+    moving = {cid for cid, c in comps.items() if c.varies}
+    codes = []
+    for j, r in reactions:
+        if isinstance(r.prop, I.MassAction):
+            code = [["c", r.prop.c]]
+            for i, k in r.prop.pattern.items():
+                code += [["n", i], ["*"]] if k == 1 else [["n", i], ["*"], ["n", i], ["c", 1.0], ["-"], ["*"], ["c", 0.5], ["*"]]
+            for key, e in r.prop.scales.items():
+                code += [["V" if key[0] == "V" else "p", key[2:]], ["c", float(e)], ["^"], ["*"]]
+        else:
+            code = r.prop.code
+        if I.reads(code)["V"] & moving:
+            codes.append((j, code))
+    if not codes:
+        return None
+    cs = sorted(set().union(*(I.reads(c)["V"] for _, c in codes)))
+    ps = sorted(set().union(*(I.reads(c)["p"] for _, c in codes)))
+    out = [f"{len(cs)} {len(ps)} {len(codes)} {len(spans)}"]
+    for a, b, par in spans:
+        row = []
+        for cid in cs:
+            c, base = comps[cid], _seg_at(segs[cid], 0.5 * (a + b))[2]
+            row += [1, _vol(c, a - base), c.law.rate] if c.law.kind == "exponential" else \
+                [0, _vol(c, a - base), c.law.rate if c.law.kind == "linear" else 0]
+        out.append(" ".join(float(v).hex() for v in [*row, *(par[k] for k in ps)]))
+    where = {"n": lambda v: v, "c": lambda v: v, "p": ps.index, "V": cs.index}
+    for j, code in codes:
+        ops = [f"{_LAW_OPS.index(o[0])} {float(where[o[0]](o[1]) if len(o) > 1 else 0).hex()}" for o in code]
+        out.append(f"{j} {len(code)} " + " ".join(ops))
+    return "\n".join(out) + "\n"
 
 
 def _mantissa(c: float, Mc: int) -> tuple[int, int]:

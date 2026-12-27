@@ -533,13 +533,11 @@ def _pilot(eng: E.Engine, p: E.Problem, prefs: Preferences, ev_hint: float | Non
 
 # ---- analysis ---------------------------------------------------------------------------------
 def _windowed_lanes(p: E.Problem) -> list[str]:
-    """Only volume-dependent reactions in varying compartments use W5 rate averaging."""
+    """The direct lanes average the rates that read a changing volume, by mass action or inside a nonlinear law."""
     if not ({"volume_linear", "volume_exponential"} & p.features):
         return []
-    keys = {f"V:{c.id}" for c in p.ir.compartments if c.varies}
-    if any(k in keys and v for r in p.ir.reactions for k, v in getattr(r.prop, "scales", {}).items()):
-        return ["board", "lane_c"]
-    return []
+    from .lane_w5 import volume_reactions
+    return ["board", "lane_c"] if volume_reactions(p.ir) else []
 
 
 def _startup_loss(p: E.Problem) -> tuple[float, str | None]:
@@ -699,6 +697,21 @@ def analyze(p: E.Problem, prefs: Preferences, engines: list[E.Engine], fixed_cud
         del prof["eligible"]["ir_ref"]
         prof["excluded"]["ir_ref"] = "a faster exact engine covers this model"
     elig = {e.name: e for e in engines if e.name in prof["eligible"]}
+    if any(x in elig for x in prof["windowed"]):
+        # measured once per model, output choice and limit; a Session keeps it
+        want = ("window_error", prefs.accuracy, tuple(prefs.stats), tuple(outputs))
+        if want not in cache:
+            from . import window_error
+            names = p.values
+            cache[want] = window_error.measure(p, prefs.accuracy, prefs.stats, None if idx is None else [names.index(x) for x in outputs],
+                                               max(prefs.pilot_s, 2.0), prefs.threads)
+        prof["window_error"] = we = cache[want]
+        p.window_eps = we["eps"]                                    # the lanes run the windows that were measured
+        if we["status"] == "fail":
+            for x in prof["windowed"]:
+                if elig.pop(x, None):
+                    del prof["eligible"][x]
+                    prof["excluded"][x] = "averaging the volume over time windows changes the results by more than the accuracy limit"
     if prefs.stopping:
         # No pilot trajectories outside the cap. A single exact CPU backend
         # serves every look, regardless of timing, logs or realized values.
@@ -1235,24 +1248,29 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int, promises=None) -> 
     learned = _learned(prof["key"])
     st = prefs.stats
     windowed = prof.get("windowed", ())
+    # Lanes whose volume averages were measured to stay within the limit need no second ensemble to check them, and
+    # share an ensemble with exact engines. They are still no reference for an approximate method.
+    we = prof.get("window_error", {})
+    measured = windowed if we.get("status") == "pass" and prefs.accuracy > 0 else ()
     numerical = "rate_rule" in prof.get("features", ())
     exact = [r for r in rates.values() if r.engine in EXACT and r.engine not in windowed
              and not (numerical and r.engine == "ir_ref")]
-    approx = [r for r in rates.values() if r.engine in BIAS_PRIOR or r.engine in windowed]
-    best_cpu_exact = max((r for r in exact if r.device == "cpu"), key=lambda r: r.traj_per_s, default=None)
-    others = [r for r in exact if r.device != "cpu"]
+    approx = [r for r in rates.values() if r.engine in BIAS_PRIOR or (r.engine in windowed and r.engine not in measured)]
     plans = []
     # One engine per device. Numerical ODE engines may share an ensemble,
     # but cannot serve as exact references or claim zero bias.
-    cpus = [r for r in exact if r.device == "cpu"] if prefs.cpu_alternatives else \
-        ([best_cpu_exact] if best_cpu_exact else [])
-    pool = cpus + others
+    def pooled(rs):
+        cpus = [r for r in rs if r.device == "cpu"]
+        if not prefs.cpu_alternatives:
+            cpus = sorted(cpus, key=lambda r: -r.traj_per_s)[:1]
+        return cpus + [r for r in rs if r.device != "cpu"]
+    pool, together = pooled(exact), pooled(exact + [r for r in rates.values() if r.engine in measured])
     if numerical:
         pool = [rates[name] for name in ("ode_cpu", "ir_ref", "ode_gpu")
                 if name in rates and prefs.accuracy > 0]
-        approx = []
-    for k in range(1, len(pool) + 1):
-        for S in combinations(pool, k):
+        together, approx = pool, []
+    for k in range(1, len(together) + 1):
+        for S in combinations(together, k):
             if len({r.device for r in S}) != len(S):
                 continue                                    # one engine per device
             S = _shared(list(S), prefs)
@@ -1260,7 +1278,8 @@ def plan(prof: dict, rates: dict, prefs: Preferences, n: int, promises=None) -> 
             if any(sh.get(r.engine, 0.0) <= 0.0 for r in S):
                 continue                    # an engine with no share: the same plan as a subset, mislabelled
             plans.append(Plan([r.engine for r in S], None, None, n, 0, T, _energy(S, sh, n, T, prefs),
-                              {} if numerical else {s: 0.0 for s in st}, sh))
+                              {} if numerical else {s: we["upper"][s] * sum(sh[r.engine] for r in S if r.engine in measured)
+                                                    if measured else 0.0 for s in st}, sh))
     # Standalone rates are additive only across distinct devices. Sequential checks
     # can still reuse the device after the approximate engine has finished.
     values = prof.get("values") or prof.get("N") or 64
@@ -1793,6 +1812,10 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
     for r in rates.values():
         say(f"  {r.engine:12s} {r.traj_per_s:12.4g} traj/s  fixed {r.fixed_s:5.2f} s  ({r.source})")
     if not plans:
+        for x in prof.get("windowed", ()):
+            if x in rates:
+                prof["excluded"][x] = ("the effect of averaging the volume over time windows was not pinned down within the accuracy "
+                                       "limit, and no exact engine is allowed to check it")
         raise RuntimeError("no engine can run this problem: " + json.dumps(prof["excluded"]))
     best = plans[0]
     if force is not None:
@@ -1991,6 +2014,11 @@ def _run_scoped(p, prefs, seed, plan_only, allow_board, verbose, force, board, r
     if kept and kept["kept"] is False:
         notes.append("The job took longer than promised. It was not cut short: unfinished trajectories tend to be "
                      "those with the most events, and leaving them out would bias the result.")
+    if not best.approx and any(c.engine in prof.get("windowed", ()) for c in chunks):
+        we = prof["window_error"]
+        notes.append("The lanes average the changing volume over short time windows. Effect on these results, measured on "
+                     f"{we['n']:,} trajectories: below " + ", ".join(f"{v:.2g} ({s})" for s, v in we["upper"].items())
+                     + f"; limit {we['limit']:g}, in the units of the accuracy check.")
     if E.rate_tables(p):
         notes.append(LAW_NOTE)
     prov = _provenance(p, chunks, engines)
