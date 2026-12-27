@@ -17,6 +17,8 @@ What it covers (anything else is refused, with the reason):
   They become reactions 0, 1, ... of the lane. Counts that never change are constants. Every table is checked
   against its law at all 2^17 counts, and a reaction may only consume what its law reads (else a count could
   pass zero).
+- with `sums` too (an image of revision 5): laws of the form F g(a x + b y), F a constant, a constant times a
+  count, or a second table, also when a changing volume or parameter scales them (ssafpga/table_laws.py).
 
 Windows end at every division and time event and split each growth segment into steps of at most
 `eps` relative volume change. A window's constant for reaction j is c_j times the window average
@@ -49,7 +51,7 @@ WMAX = 512                     # windows per lane (the table depth)
 OK_FEATURES = {"mass_action", "parameter_scales", "volume_exponential", "volume_linear", "division", "time_event",
                "observables", "state_event", "time_dependent"}
 TABLES, TABLE_LAWS = 6, frozenset({"rational", "general_law"})   # rate tables per lane of a 55A4 image; what they hold
-TABLE_TOL = 1e-5               # largest relative error of a table at any count (an ordinary constant is rounded by 3.8e-6)
+TABLE_TOL = 1e-5               # largest relative error of a table at any count (an ordinary constant is rounded by up to 7.6e-6)
 _GL_X, _GL_W = np.polynomial.legendre.leggauss(8)
 _WHITE = {"+": OP["+"], "-": OP["-"], "*": OP["*"], "/": OP["/"], "neg": OP["neg"], "abs": OP["abs"],
           "floor": OP["floor"], "ceil": OP["ceil"], "<": OP["<"], "<=": OP["<="], ">": OP[">"], ">=": OP[">="],
@@ -242,6 +244,70 @@ def _constant_species(ir) -> dict[int, float]:
     return {i: float(x) for i, x in enumerate(ir.x0) if i not in moved}
 
 
+def _shape_states(ir, T: float, r) -> list:
+    """(volumes, parameters) that reaction r's law can see in [0, T]: at the start and end of every growth
+    segment and after every time event. Values in between lie between these."""
+    rd = I.reads(r.prop.code)
+    comps = {c.id: c for c in ir.compartments}
+    segs = {c: _cycles(comps[c], T) for c in comps}
+    par, steps = dict(ir.parameters), [(0.0, dict(ir.parameters))]
+    for e in sorted((e for e in ir.events if "time" in e.trigger), key=lambda e: e.trigger["time"]):
+        te = float(e.trigger["time"])
+        if te > T:
+            continue
+        vol = {c: _vol(comps[c], te - _seg_at(segs[c], te)[2]) for c in comps}
+        new = {a.id: float(I.run(a.code, [], te, vol, par)) for a in e.assignments if a.target == "parameter"}
+        if new:
+            par.update(new)
+            steps = [(0.0, dict(par))] if te <= 0 else [*steps, (te, dict(par))]
+    times = {0.0, T, *(t for t, _ in steps)}
+    for c in rd["V"]:
+        times |= {t for a, b, _ in segs[c] for t in (a, b)}
+    out = []
+    for t in sorted(times):
+        p = [q for u, q in steps if u <= t][-1]
+        for side in (0, 1):                              # a division: just before and just after
+            v = {}
+            for c in sorted(rd["V"]):
+                ss = segs[c]
+                s = next((s for s in ss if s[0] < t <= s[1]), ss[0]) if side else _seg_at(ss, t)
+                v[c] = _vol(comps[c], t - s[2])
+            s = [v, {k: p[k] for k in sorted(rd["p"])}]
+            if s not in out:
+                out.append(s)
+    return out
+
+
+class _One:
+    """A law of one count whose shape never changes, as revision 4's lanes read it."""
+    def __init__(self, i):
+        from ssa_model.rate_table import Arg
+        self.args = [Arg(i)]
+
+    def window(self, state):
+        from ssa_model.rate_table import W_ONE
+        return 1.0, [(W_ONE, 0)]
+
+
+def _general_law(ir, r, T):
+    """The law on tables of revision 5 (table_laws.Law); Refused with the reason."""
+    from . import table_laws
+    rd, still = I.reads(r.prop.code), _constant_species(ir)
+    who = f"reaction {r.id}: its rate law "
+    if rd["t"] or rd["draw"]:
+        raise Refused(who + "reads the time or a random draw besides counts")
+    if rd["p"] - ir.parameters.keys():
+        raise Refused(who + "reads an unknown parameter")
+    code = [["c", still[o[1]]] if o[0] == "n" and o[1] in still else list(o) for o in r.prop.code]
+    free = sorted(rd["n"] - still.keys())
+    if not free:
+        raise Refused(who + "reads no changing count, but a volume or parameter that changes")
+    try:
+        return table_laws.law(code, free, {s: -d for s, d in r.net.items() if d < 0}, _shape_states(ir, T, r))
+    except table_laws.NoForm as e:
+        raise Refused(who + str(e)) from None
+
+
 def _one_count_law(ir, r):
     """(species, code) of a law of one changing count, everything else folded into constants; species is None
     when the law is a constant. Refused, with the reason, if a table cannot hold it."""
@@ -317,44 +383,88 @@ def _fitted(code_json: str):
     return tab, float((err[live] / want[live]).max()), want[:128].copy()
 
 
-def split_tables(ir, tables: int):
-    """(the IR with its tabulated reactions first, as unit-rate first-order placeholders; their tables)."""
+def split_tables(ir, tables: int, T: float | None = None):
+    """(the IR with its tabulated reactions first, as unit-rate first-order placeholders; their tables; per
+    reaction with tables its law and state, or None for the placeholder behind a law of two tables).
+    T: the end time, for a lane whose tables read weighted sums; None: tables of one count only."""
     if not tables:
-        return ir, []
-    hit, tabs, rest = [], [], []
+        return ir, [], []
+    hit, tabs, rest, laws = [], [], [], []
     for r in ir.reactions:
         if isinstance(r.prop, I.MassAction) or r.prop.kind == "time":
             rest.append(r)
             continue
-        i, code = _one_count_law(ir, r)
-        eats = {s: -d for s, d in r.net.items() if d < 0}
-        for s in eats:
-            if s != i:                                    # nothing would stop its count at zero
-                raise Refused(f"reaction {r.id} consumes {ir.species[s]}, which its rate law does not read")
-        if i is None:
-            c = float(I.run(code, [], 0.0, {}, {}))
-            if not (math.isfinite(c) and c >= 0):
-                raise Refused(f"reaction {r.id}: its rate is negative or not finite")
-            rest.append(replace(r, prop=I.MassAction(c, {})))
+        try:
+            one = _one_table(ir, r)
+        except Refused as first:
+            if T is None:
+                raise
+            try:
+                law = _general_law(ir, r, T)
+            except Refused as e:                          # a law of one fixed count: the first reason says more
+                raise (e if _several(ir, r) else first) from None
+            for k, (g, tab) in enumerate(zip(law.args, law.tables)):
+                hit.append(replace(r, id=r.id if k == 0 else f"{r.id} (second table)",
+                                   prop=I.MassAction(1.0 if k == 0 else 0.0, {g.a: 1}), net=r.net if k == 0 else {}))
+                tabs.append(tab)
+                laws.append((law, r) if k == 0 else None)
             continue
-        fit = _fitted(json.dumps(code))
-        if isinstance(fit, str):
-            raise Refused(f"reaction {r.id}: {fit}")
-        tab, _, low = fit
-        for x in range(min(eats.get(i, 0), 128)):
-            if low[x] != 0:
-                raise Refused(f"reaction {r.id} consumes {ir.species[i]} at count {x or 'zero'}")
-        hit.append(replace(r, prop=I.MassAction(1.0, {i: 1})))
-        tabs.append(tab)
+        if one[0] is None:
+            rest.append(one[1])
+        else:
+            hit.append(one[1])
+            tabs.append(one[0])
+            laws.append((_One(next(iter(one[1].prop.pattern))), r))
     if len(hit) > tables:
-        raise Refused(f"{len(hit)} nonlinear rate laws: the lane has {tables} rate tables")
-    return replace(ir, reactions=hit + rest), tabs
+        raise Refused(f"{len(hit)} rate tables are needed for the nonlinear rate laws: the lane has {tables}")
+    return replace(ir, reactions=hit + rest), tabs, laws
 
 
-def table_error(ir) -> float:
-    """The largest relative error of the model's rate tables over all counts."""
-    laws = [_one_count_law(ir, r) for r in ir.reactions if not isinstance(r.prop, I.MassAction) and r.prop.kind != "time"]
-    return max((_fitted(json.dumps(code))[1] for i, code in laws if i is not None), default=0.0)
+def _several(ir, r) -> bool:
+    """Does the law read something other than one count and constants?"""
+    try:
+        _one_count_law(ir, r)
+    except Refused:
+        return True
+    return False
+
+
+def _one_table(ir, r):
+    """(table, the reaction as a placeholder) of a law of one count; (None, a mass-action reaction) if it is constant."""
+    i, code = _one_count_law(ir, r)
+    eats = {s: -d for s, d in r.net.items() if d < 0}
+    for s in eats:
+        if s != i:                                    # nothing would stop its count at zero
+            raise Refused(f"reaction {r.id} consumes {ir.species[s]}, which its rate law does not read")
+    if i is None:
+        c = float(I.run(code, [], 0.0, {}, {}))
+        if not (math.isfinite(c) and c >= 0):
+            raise Refused(f"reaction {r.id}: its rate is negative or not finite")
+        return None, replace(r, prop=I.MassAction(c, {}))
+    fit = _fitted(json.dumps(code))
+    if isinstance(fit, str):
+        raise Refused(f"reaction {r.id}: {fit}")
+    tab, _, low = fit
+    for x in range(min(eats.get(i, 0), 128)):
+        if low[x] != 0:
+            raise Refused(f"reaction {r.id} consumes {ir.species[i]} at count {x or 'zero'}")
+    return tab, replace(r, prop=I.MassAction(1.0, {i: 1}))
+
+
+def table_error(ir, T: float | None = None) -> float:
+    """The largest relative error of the model's rate tables over all arguments."""
+    out = 0.0
+    for r in ir.reactions:
+        if isinstance(r.prop, I.MassAction) or r.prop.kind == "time":
+            continue
+        try:
+            i, code = _one_count_law(ir, r)
+            out = max(out, 0.0 if i is None else _fitted(json.dumps(code))[1])
+        except Refused:
+            if T is None:
+                raise
+            out = max(out, _general_law(ir, r, T).error)
+    return out
 
 
 def lane_reactions(ir, T):
@@ -447,9 +557,9 @@ def _threshold(ir):
 
 
 # ---- the compiler -------------------------------------------------------------------------------
-def refuse(ir: I.ModelIR, times, max_size=(32, 16), tables: int = 0) -> str | None:
+def refuse(ir: I.ModelIR, times, max_size=(32, 16), tables: int = 0, sums: bool = True) -> str | None:
     try:
-        ir, _ = split_tables(ir, tables)
+        ir, _, _ = split_tables(ir, tables, times[-1] if sums else None)
         _check(ir, times, max_size)
     except Refused as e:
         return str(e)
@@ -496,13 +606,14 @@ def _check(ir: I.ModelIR, times, max_size):
 
 
 def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: LaneConfig | None = None,
-               dseed: int = 0, max_size=(32, 16), barriers=None, tables: int = 0) -> tuple[CompiledModel, Timeline, Grid]:
+               dseed: int = 0, max_size=(32, 16), barriers=None, tables: int = 0, sums: bool = True) -> tuple[CompiledModel, Timeline, Grid]:
     """barriers (the voxel-slot lane, ssafpga/lane_vx.py): times in (0, T] where every slot must pause with
     no ARM action (the lane's diffusion runs there), plus a pause at 0: window 0 then has length 0."""
     cfg = cfg or LaneConfig(count_bits=17)
     times = tuple(times or (T,))
     source = ir
-    ir, tabs = split_tables(ir, tables)
+    ir, tabs, laws = split_tables(ir, tables, T if sums else None)
+    general = any(q and not isinstance(q[0], _One) for q in laws)        # needs weights: a lane of revision 5
     codes, initial, reactions, ramp, trigger, action = _check(ir, times, max_size)
     if (ramp or trigger) and barriers is not None:
         raise Refused("forcing and state events require a direct timeline lane")
@@ -616,7 +727,7 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
     NW = len(edges)
     if NW > WMAX:
         if eps < 0.05:
-            return compile_tl(source, T, times, min(0.05, eps * 2), cfg, dseed, max_size, barriers, tables)
+            return compile_tl(source, T, times, min(0.05, eps * 2), cfg, dseed, max_size, barriers, tables, sums)
         raise Refused(f"{NW} windows (divisions, events and volume steps) exceed the lane's {WMAX}")
 
     psteps = [(0 if ts <= 0 else snap.get(fix(ts), fix(ts)), p) for ts, p in par_steps]
@@ -651,22 +762,51 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
             f *= acc
         return f
 
-    Cw, cew, D, pause, acts = [], [], [], [], {}
+    def shape(law, r: I.Reaction, a: float, b: float, a_int: int):
+        """The law's constant and weights at the window's mean volumes and its parameters."""
+        rd, p = I.reads(r.prop.code), par_at(a_int)
+        vol = {}
+        for cid in sorted(rd["V"]):
+            base = _seg_at(segs[cid], 0.5 * (a + b))[2]
+            vol[cid] = float(sum(0.5 * k * _vol(comps[cid], 0.5 * (b - a) * x + 0.5 * (a + b) - base) for x, k in zip(_GL_X, _GL_W)))
+        key = (r.id, *vol.values(), *(p[k] for k in sorted(rd["p"])))
+        if key not in seen:
+            state = (vol, {k: p[k] for k in rd["p"]})
+            try:
+                seen[key] = law.window(state)
+                if not isinstance(law, _One):
+                    check(law, {s: -d for s, d in r.net.items() if d < 0}, state, *seen[key])
+            except NoForm as e:
+                raise Refused(f"reaction {r.id}: its rate law {e}") from None
+        return seen[key]
+
+    if general:
+        from .table_laws import NoForm, check
+    seen: dict = {}
+    Cw, cew, wt, D, pause, acts = [], [], [], [], [], {}
     for w in range(NW):
         a = edges[w] / one
         b = (edges[w + 1] if w + 1 < NW else T_int) / one
-        C, ce = [], []
-        for r in reactions:
-            c = r.prop.c * factor(r, a, max(a, b), edges[w])
+        C, ce, row = [], [], []
+        for j, r in enumerate(reactions):
+            c, bias = r.prop.c * factor(r, a, max(a, b), edges[w]), 0
+            if j < len(tabs):
+                bias = tabs[j].bias
+                if general and laws[j]:
+                    k, ws = shape(*laws[j], a, max(a, b), edges[w])
+                    c, row = c * k, row + ws
+                    if laws[j][0].args[0].mode == 2:            # the constant is 1, and the lane leaves it out
+                        bias += tabs[j + 1].bias - (cfg.Mc - 1)
             Cj, ej = _mantissa(c, cfg.Mc)
-            if len(C) < len(tabs):
-                ej -= tabs[len(C)].bias
+            if j < len(tabs):
+                ej -= bias
                 if Cj and not -512 <= ej <= 511:
                     raise Refused(f"reaction {r.id}: rate exponent out of range")
             C.append(Cj)
             ce.append(ej)
         Cw.append(C)
         cew.append(ce)
+        wt.append(row)
         D.append(edges[w + 1] - edges[w] if w + 1 < NW else NEVER)
         end = edges[w + 1] if w + 1 < NW else None
         al = (div_at.get(end, []) + ev_int.get(end, [])) if end is not None else []
@@ -680,9 +820,10 @@ def compile_tl(ir: I.ModelIR, T: float, times=None, eps: float = 0.01, cfg: Lane
         acts[STATE_PAUSE] = [action]
     reac = [tuple(sorted(r.prop.pattern.items())) for r in reactions]
     net = [sorted((i, d) for i, d in r.net.items() if d) for r in reactions]
-    cm = CompiledModel(ir.name, list(ir.species), x0, Cw[0], cew[0], reac, net, [0.0] * len(reactions), tabs)
+    cm = CompiledModel(ir.name, list(ir.species), x0, Cw[0], cew[0], reac, net, [0.0] * len(reactions), tabs,
+                       [g for q in laws if q for g in q[0].args] if general else [])
     tl = Timeline(Cw, cew, D, pause, [False] * NW, G0=G0, DG=DG, GN=len(inner), WRAP0=0, actions=acts,
-                  dseed=dseed, observables=codes, trigger=trigger, ramp=ramp)
+                  dseed=dseed, observables=codes, trigger=trigger, ramp=ramp, wt=wt if general else [])
     return cm, tl, Grid(bool(times) and times[0] <= 0, len(inner), initial)
 
 

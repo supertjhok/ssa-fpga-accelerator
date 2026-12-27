@@ -92,6 +92,40 @@ module round_sig24 #(parameter int IW = 48) (
     end
 endmodule
 
+// round_sig24 with the number of kept bits chosen by a static input: 17 (r17) or 24
+module round_sig_sel #(parameter int IW = 34) (
+    input  wire              clk,
+    input  wire              r17,
+    input  wire  [IW-1:0]    v,
+    output logic [23:0]      m,
+    output logic [6:0]       s
+);
+    import ssa_fn::*;
+    logic [IW-1:0] v1;
+    logic [6:0]    s1, s2;
+    logic [24:0]   q2;
+    wire  [6:0]    bl = 7'(bitlen64(64'(v)));
+    wire  [6:0]    keep = r17 ? 7'd17 : 7'd24;
+    wire  [24:0]   up = (q2 + 25'd1) >> 1;         // q2 < 2^25, or < 2^18 with r17
+    wire           carry = r17 ? &q2[17:0] : &q2;
+    always_ff @(posedge clk) begin
+        v1 <= v;
+        s1 <= (bl > keep) ? bl - keep : 7'd0;
+        q2 <= (s1 == 0) ? {1'b0, v1[23:0]} : 25'(v1 >> (s1 - 7'd1));
+        s2 <= s1;
+        if (s2 == 0) begin
+            m <= q2[23:0];
+            s <= 7'd0;
+        end else if (carry) begin
+            m <= r17 ? 24'h010000 : 24'h800000;
+            s <= s2 + 7'd1;
+        end else begin
+            m <= up[23:0];
+            s <= s2;
+        end
+    end
+endmodule
+
 // SegPoly of stage1 funcunit (k = 8 segments bits, degree 2, D = 24, G = 4), coefficient ROM from
 // lane_model_pkg: SEL 0 = -ln(1+x) table (NL_*), SEL 1 = 1/(1+x) table (RC_*).
 //   s = X >> (XIN-8); t = (X >> (XIN-32)) & (2^24-1)

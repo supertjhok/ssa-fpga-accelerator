@@ -1,4 +1,4 @@
-"""Timeline mode (docs/board_tier1.md): the C copy (stage1/c/lane_a.c, LANE_A 4–7) must reproduce the
+"""Timeline mode (docs/board_tier1.md): the C copy (stage1/c/lane_a.c, LANE_A 4–8) must reproduce the
 Python specification (ssa_model.lane_a.simulate_tl) record for record: kind, index, time,
 statistics, absorbed flag and counts, over several trajectories back to back on each stream (a
 refilled slot), including the ARM's actions at pauses (ssa_model.arm_w5, include/ssa_w5.h)."""
@@ -189,7 +189,35 @@ def case_laws():
                           G0=_fix(0.01, T), DG=_fix(0.01, T), GN=4)
 
 
-RATE_CASES = {"repressor": case_repressor, "laws": case_laws, "totals": case_totals}      # need 3, 4, 6 rate tables
+def case_sums():
+    """Revision 5: tables of weighted sums, times a third count or a second table, with weights that change per
+    window as a growing volume's do. A changing enzyme, competitive inhibition, two Hill terms, a crowded source."""
+    from ssa_model import rate_table
+    from ssa_model.rate_table import W_ONE, Arg
+    fits = [rate_table.fit(lambda u: 1 / (400 + u), 1024, True), rate_table.fit(lambda u: 1 / (90 + u), 1024, True),
+            rate_table.fit(lambda u: 1 / (1 + (u / 700) ** 3), 1024, True), rate_table.fit(lambda u: u * u / (2e4 + u * u), 1024, True),
+            rate_table.fit(lambda u: 50 / (1 + u / 8), 1024)]
+    # 0 S E, 1 enzyme, 2 inhibitor, 3 product
+    rx = [(9.0, ((0, 1),), [(0, -1), (3, 1)]), (4e3, ((0, 1),), [(0, -1), (3, 1)]), (1.0, ((3, 1),), [(1, 1)]),
+          (0.0, ((0, 1),), []), (40.0, ((1, 1),), [(2, 1)]), (3e3, (), [(0, 1)]), (0.7, ((1, 1),), [(1, -1)]),
+          (0.4, ((2, 1),), [(2, -1)]), (0.05, ((3, 1),), [(3, -127)])]
+    m = _network([3000, 40, 11, 90000], rx, [lambda x: 1.0] * 5)
+    for j, tab in enumerate(fits):
+        m.ce[j] += m.tables[j].bias - tab.bias - (fits[j + 1].bias if j == 2 else 0)
+    m.ce[2] = 10 - fits[2].bias - fits[3].bias             # mode 2 leaves the constant out: about 1024 x 0.15 per unit time
+    m.tables = fits
+    m.args = [Arg(0, -1, 1, 1), Arg(0, 2, 1, 0), Arg(3, 1, 2), Arg(0), Arg(1, 2)]
+    T = 0.3
+    C2, ce2 = _scaled(m, [0.8, 0.8, 1, 1, 1.25, 1.25, 1, 1, 1])
+    w = lambda f, g=0.0: (round(f * W_ONE), round(g * W_ONE))  # noqa: E731
+    return m, T, Timeline([list(m.C), C2], [list(m.ce), ce2], [_fix(0.13, T), NEVER], [False] * 2, [False] * 2,
+                          G0=_fix(0.1, T), DG=_fix(0.1, T), GN=2,
+                          wt=[[w(7.3), w(3.1, 12.9), w(0.013, 1.7), w(1.0), w(1.0, 1.0)],
+                              [w(5.84), w(2.48, 10.32), w(0.0104, 1.36), w(0.8), w(1.0, 1.0)]])
+
+
+# need 3, 4, 6 and 5 rate tables; the last one of revision 5
+RATE_CASES = {"repressor": case_repressor, "laws": case_laws, "totals": case_totals, "sums": case_sums}
 W5B_CASES = {"rise": case_ramp, "fall": lambda: case_ramp(True), "edge": case_edge,
              "threshold": case_trigger, "below": lambda: case_trigger(True)}
 

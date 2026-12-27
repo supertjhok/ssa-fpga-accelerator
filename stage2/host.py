@@ -42,6 +42,7 @@ REC_FINAL, REC_GRID, REC_PAUSE = 0, 1, 2
 # voxel-slot lanes (docs/voxel_lane.md; GEOM2 bits 31:16 name them)
 A_STG_V, A_VX_RA, A_VX_ST, A_VX_DCYC, A_VX_DRAWS, A_VX_R = 0x0A0, 0x0A4, 0x090, 0x091, 0x092, 0x094
 OP_VX_CFG, OP_VX_SET = 11, 12
+OP_SET_TWT = 14                                        # their weights, per window (images of revision 5)
 OP_SET_TAB = 13                                        # rate tables (docs/rational_lane.md)
 VX_NB, VX_LM, VX_SM, VX_TP, VX_TA, VX_RL, VX_WK = range(7)  # VX_CFG targets
 
@@ -182,6 +183,47 @@ def load_tables(p: Program, m: CompiledModel, lanes: int, which=None) -> None:
             p.w(A_CMD, (OP_SET_TAB << 28) | (j << 24) | a)
 
 
+def load_weights(p: Program, m: CompiledModel, tl, lanes: int) -> None:
+    """The weights of every window's rate-table arguments (images of revision 5): 1.0 of the one reactant if the
+    model names none. Entries of STG_D are written only when they change."""
+    p.w(A_SEL, lanes)
+    rows = tl.wt if m.args else [[(1 << 20, 0)] * len(m.tables)] * len(tl.D)
+    last: dict[int, int] = {}
+    for w, row in enumerate(rows):
+        p.w(A_STG_W, w)
+        for j, (wa, wb) in enumerate(row):
+            for i, wd in enumerate(words(wa | wb << 24, 2)):
+                if last.get(i) != wd:
+                    p.w(A_STG_D + i, wd)
+                    last[i] = wd
+            p.w(A_CMD, (OP_SET_TWT << 28) | (j << 24))
+
+
+def table_programs(m: CompiledModel, tl, lanes: int, weights: bool, encode, limit: int) -> list[Program]:
+    """Programs that load the rate tables, and the weights if the lanes have them, each at most `limit` words long.
+    They wait for the lanes to be idle first."""
+    def start():
+        p = Program()
+        p.w(A_RUN, 0)
+        p.poll(A_IDLE, lanes, lanes)
+        return p
+    out, j = [], 0
+    while j < len(m.tables):
+        k = len(m.tables)
+        while True:
+            p = start()
+            load_tables(p, m, lanes, range(j, k))
+            if len(encode(p.ops)) <= limit or k == j + 1:
+                break
+            k -= 1
+        out.append(p)
+        j = k
+    if weights and m.tables:
+        load_weights(p := start(), m, tl, lanes)
+        out.append(p)
+    return out
+
+
 def load_timeline(p: Program, g: Geometry, m: CompiledModel, tl, cfg: LaneConfig, T_end: float, lanes: int,
                   tables: bool = True) -> None:
     """A timeline-mode model (ssa_model.lane_a.Timeline) to the lanes in the mask: the constants of
@@ -191,6 +233,8 @@ def load_timeline(p: Program, g: Geometry, m: CompiledModel, tl, cfg: LaneConfig
     t = lane_tables(m, g.M, g.N)
     if tables:
         load_tables(p, m, lanes)
+        if m.tables:
+            load_weights(p, m, tl, lanes)
     NW = len(tl.D)
     if NW > 512:
         raise ValueError(f"{NW} windows: the lane holds 512")
@@ -202,7 +246,11 @@ def load_timeline(p: Program, g: Geometry, m: CompiledModel, tl, cfg: LaneConfig
             ce = tl.ce[w][j] if j < len(tl.ce[w]) else 0
             p.w(A_STG_C, ((ce & 0x3FF) << g.MC) | C)
             if w == 0:
-                p.w(A_STG_RC, (int(j < len(m.tables)) << 18) | (t["rb"][j] << 10) | (t["ra"][j] << 2) | t["rt"][j])
+                rc = (int(j < len(m.tables)) << 18) | (t["rb"][j] << 10) | (t["ra"][j] << 2) | t["rt"][j]
+                if j < len(m.args):
+                    q = m.args[j]
+                    rc = q.mode << 27 | max(q.m, 0) << 19 | 1 << 18 | max(q.b, 0) << 10 | q.a << 2 | t["rt"][j]
+                p.w(A_STG_RC, rc)
             p.cmd(OP_SET_REACT, j)
         D = tl.D[w]
         p.w(A_STG_DL, D & 0xFFFFFFFF)

@@ -39,7 +39,7 @@ DRAM-backed image. EGFR on the DRAM-backed image: 19.4 trajectories/s, 776 mJ.
 These are plain mass-action networks (R1). Growth, rational rate laws and lattices (R2, R3, R6) are in
 [board_energy.md](board_energy.md). For exact requests on the dividing cell (R2) the supervisor offers the CPU and
 the GPU only, because the board averages the volume over windows. Rational laws (R3) run on the CPU and the GPU,
-and since 2026-12-26, where each reads one changing species count, on the board's [rate-table image](rational_lane.md#in-the-supervisor).
+and since 2026-12-26, if they have one of the [covered forms](rational_lane.md#in-the-supervisor), on the board's rate-table images.
 
 ## Do the engines agree?
 

@@ -281,8 +281,9 @@ def errors():
     _, rows = attempts(c2, t2, cfg, fine, 21, 256)
     seen = np.unique(np.array([[int(v) for v in r.split()[-3:]] for r in rows]))
     hill = lambda K, n, act: (lambda x: (x ** n if act else K ** n) / (K ** n + x ** n))  # noqa: E731
-    from ssafpga.lane_w5 import _table_law
-    own = [_table_law(p.ir, r)[1] for r in p.ir.reactions if isinstance(r.prop, I.Program)]
+    from ssafpga.lane_w5 import _one_count_law
+    own = [(lambda x, code=_one_count_law(p.ir, r)[1]: I.run(code, [x], 0.0, {}, {}))
+           for r in p.ir.reactions if isinstance(r.prop, I.Program)]
     laws = {f"example: {k}": (cm.tables[j], own[j]) for k, j in (("transcription, total count", 0), ("decay, total count", 3))}
     laws["repression n=2 K=40"] = (rate_table.fit(hill(40.0, 2, False)), hill(40.0, 2, False))
     for name, f in {"activation n=2 K=40": hill(40.0, 2, True), "activation n=2 K=5000": hill(5000.0, 2, True),

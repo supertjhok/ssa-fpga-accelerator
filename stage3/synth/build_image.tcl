@@ -16,7 +16,7 @@
 # Sixth argument 1 selects a resident W7 array, 2 the DDR selector, 3 DDR proposals, 4 autonomous repair, 5 HP0, 6 PL DDR3, 7 pipelined PL DDR3, 8 continuous issue, 9 overlapped cold searches with repair spill, 10 concurrent repair prefetch, 11 paired cold selection, 12 four-way cold selection, 13 pipelined repair and eight-way cold selection, 14 two-clock repair with stall counters, 15 32-token repair prefetch, 16 compact records and grouped selection, 17 fault capture and gated memories, 18 full 12-bit species, 19 sparse bounds, 20 overlapped repair with per-block counters, 21 parallel repair with exact zero bypass, 22 thinning, 23 addressed PL DDR writes, 24 incremental selector and population restoration, 25 speculative draw forwarding and early repair reads.
 # Seventh argument 1 enables pairwise descriptor and dependency sharing on W7 x5.
 # Eighth argument 1 enables autonomous service on the paired five-lane array.
-# Ninth argument: rate tables per direct lane (docs/rational_lane.md); the image is then revision 4.
+# Ninth argument: rate tables per direct lane (docs/rational_lane.md); the image is then revision 5.
 set design_b [lindex $argv 5]
 if {$design_b eq ""} {set design_b 0}
 if {$design_b ni {0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25}} {error "Unknown W7 architecture"}
@@ -46,7 +46,7 @@ set tables [lindex $argv 8]
 if {$tables eq ""} {set tables 0}
 if {$tables} {
     if {!$use_net || $design_b || $vxmask} { error "Rate tables need direct lanes and the 10G top" }
-    set revision 4
+    set revision 5
 }
 set image_id [format "32'h55A%d%02X%02X" $revision $lanes $mm]
 if {$design_b} { set image_id "32'h55B30101" }

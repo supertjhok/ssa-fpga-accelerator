@@ -9,7 +9,7 @@ Two kinds of promise:
 observed    Any plan. From m earlier runs of the same job the k-th smallest time, k = ceil((m + 1) p), is met
             by the next run with probability p or more, if conditions have not changed. With k > m there is
             no promise: 99 % needs 99 runs, 99.9 % needs 999.
-calculated  One refill job on the board's direct lanes. A slot starts one event every 64 clocks and a lane
+calculated  One refill job on the board's direct lanes, of mass action or with rate tables. A slot starts one event every 64 clocks and a lane
             stops with its last slot; the ARM then folds the records still waiting. So the engine's time follows
             from the events of every trajectory. A pilot of single trajectories (the lane's C copy) gives their
             distribution, and simulating the lanes' refill and the record queue gives the job's. The PC's and
@@ -35,7 +35,9 @@ SLOTS, HZ = 64, 200e6
 GUARD_S = 25e-6              # the board's time beyond the model: at most 17 us up to MAX_LOAD
                              # (study/board_timing_check.py formula)
 TAIL = 0.05                  # share of the pilot replaced by the fitted tail
-IMAGES = {0x55A10910}        # images whose time was checked against the model
+SHAPE_GUARD = 0.05           # added to the fitted tail's shape: without it thin tails were missed up to 8 times
+                             # as often as promised (study/promise_tail.py)
+IMAGES = {0x55A10910, 0x55A40810, 0x55A50710}        # images whose time was checked against the model
 MAX_LOAD = 0.75              # largest record rate / drain rate accepted; near 1 the model was 80 us short
 MIN_PILOT, PILOT = 4000, 16000
 ENGINE_MISS = 0.1            # share of the allowed misses given to the lanes; the rest to the PC and network
@@ -91,7 +93,8 @@ def job_times(turns: np.ndarray, record_s: float) -> np.ndarray:
 
 def fit_tail(x: np.ndarray) -> tuple[np.ndarray, float, float, float]:
     """Sorted sample, threshold, and generalized Pareto scale and shape (probability-weighted moments).
-    The slowest of all slots depends on events rarer than a pilot contains."""
+    The slowest of all slots depends on events rarer than a pilot contains, and most tails are heavier there than
+    the fit to the pilot's top 5 % says; SHAPE_GUARD allows for that."""
     x = np.sort(x)
     k = max(20, int(TAIL * len(x)))
     u = float(x[-k - 1])
@@ -101,7 +104,7 @@ def fit_tail(x: np.ndarray) -> tuple[np.ndarray, float, float, float]:
     if a0 <= 0 or a0 - 2 * a1 <= 1e-12 * a0:
         return x, u, 0.0, 0.0
     shape = float(np.clip(2 - a0 / (a0 - 2 * a1), -0.5, 0.3))
-    return x, u, a0 * (1 - shape), shape
+    return x, u, a0 * (1 - shape), shape + SHAPE_GUARD
 
 
 def draw(fit, size, rng) -> np.ndarray:
@@ -289,7 +292,7 @@ class Book:
         if plan.engines != ["board"] or type(self.engines["board"]) is not E.Board:
             return no("only a job on the board's direct lanes alone can be calculated")
         b = self.engines["board"]
-        if not b._old(self.p):
+        if not b._old(self.p) and not E.one_stop(self.p):
             return no("timeline mode changes when a slot stops")
         if sig["image"] not in IMAGES:
             return no(f"image {sig['image']:08X} has not been checked against the timing model")
@@ -313,12 +316,14 @@ class Book:
 
     def _overheads(self, sig, engine_s: float) -> list[float]:
         """wall_s - drain_s of earlier single board jobs, of any network, on this image and server. It grows
-        with the values read back and with the wait between status reads, so only jobs with at least as much
-        of both count (up to 10 % less waiting)."""
+        with the values read back, the rate tables sent and the wait between status reads, so only jobs with at
+        least as much of each count (up to 10 % less waiting)."""
+        from .engines import Board
+        tables = Board._laws(self.p)
         same = {k: sig[k] for k in ("image", "server", "session", "first")}
         return [r["wall_s"] - r["engine_s"] for r in self.past()
                 if r.get("direct") and all(r["job"].get(k) == v for k, v in same.items())
-                and r["values"] >= len(self.p.values) and _lag(r["engine_s"]) >= 0.9 * _lag(engine_s)]
+                and r["values"] >= len(self.p.values) and r.get("tables", 0) >= tables and _lag(r["engine_s"]) >= 0.9 * _lag(engine_s)]
 
     def _engine_times(self, b) -> tuple[np.ndarray | None, int, str]:
         """Simulated times of the lanes for this job, the pilot's size, or the reason there are none."""
@@ -356,7 +361,10 @@ class Book:
         if len(chunks) == 1 and chunks[0].info.get("drain_s"):
             i = chunks[0].info
             out.update(engine_s=i["drain_s"], values=len(self.p.values),
-                       direct=i.get("path") == "10G" and "refill" in i and i.get("mode") != "timeline")
+                       direct=i.get("path") == "10G" and "refill" in i and (i.get("mode") != "timeline" or bool(i.get("one_stop"))))
+            if i.get("tables"):
+                from .engines import Board
+                out["tables"] = Board._laws(self.p)
         return out
 
     def outcome(self, pr: Promise | None, wall_s: float, engine_s: float | None) -> dict | None:
@@ -375,19 +383,18 @@ def pilot_events(p, need: int, want: int, budget_s: float, seed: int, threads: i
                  events: float | None = None) -> tuple[np.ndarray | None, str]:
     """Events of single trajectories from the lane's C copy: `want` of them if the time budget allows,
     at least `need`, or the reason there are none. events: the expected number per trajectory, if known."""
-    from .simulate import _run
+    from .engines import LaneC
     if events and events / 5e6 > budget_s:                    # one trajectory alone would exceed the budget
         return None, f"one trajectory of about {events:.2g} events exceeds the pilot's budget of {budget_s:g} s"
     ev, n, t0 = [], max(1, threads), perf_counter()
     while len(ev) < want:
         t1, first = perf_counter(), len(ev)
         try:
-            out, _ = _run(p.model, p.T, n, seed, first, threads, "traj", 17, timeout=max(0.1, budget_s - (t1 - t0)))
+            ev += LaneC().events(p, n, seed, first, threads, max(0.1, budget_s - (t1 - t0)))
         except subprocess.TimeoutExpired:
             if len(ev) >= need:
                 break
             return None, f"a pilot of {need} single trajectories does not fit its budget of {budget_s:g} s"
-        ev += [int(line.split(None, 2)[1]) for line in out.splitlines()]
         if len(ev) != first + n:
             return None, f"the pilot returned {len(ev) - first} trajectories of {n}"
         now = perf_counter()

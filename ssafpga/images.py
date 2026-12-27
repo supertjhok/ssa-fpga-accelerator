@@ -87,7 +87,7 @@ RELEASES = {
     "img_9x16x16_net": 0x55A10910, "img_7x24x16_net": 0x55A10718, "img_5x32x16_net": 0x55A10520,
     "img_8x16x16_w5b_net": 0x55A30810, "img_6x24x16_w5b_net": 0x55A30618, "img_5x32x16_w5b_net": 0x55A30520,
     # Rate tables for nonlinear laws (docs/rational_lane.md). The supervisor picks it for models that need them.
-    "img_8x16x16_rt6_net": 0x55A40810,
+    "img_8x16x16_rt6_net": 0x55A40810, "img_7x16x16_ws6_net": 0x55A50710,
     "img_vx4x16x16_net": 0x55A10410, "img_vx4x16x16_refined_net": 0x55A20410,
 }
 FILES = ("ssa_zc706.bit", "ssa_zc706_ps7_init.tcl", "image_id.txt", "ssajob.elf", "ssajob.version")

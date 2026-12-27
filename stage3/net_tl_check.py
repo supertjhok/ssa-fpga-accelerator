@@ -69,7 +69,20 @@ def _with_laws(kind):
     return cm, 2.0, tl
 
 
-LAW_CASES = RATE_CASES | {f"laws_{k}": (lambda k=k: _with_laws(k)) for k in ("dose", "ramp", "threshold", "division")}
+def _sums(kind):
+    """The weighted-sum models of tests/test_table_laws.py: a changing enzyme and inhibitor; a growing, dividing cell."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import test_table_laws as t
+
+    from ssafpga.lane_w5 import TABLES, compile_tl
+    m = t.enzymes() if kind == "enzymes" else t.growing()
+    cm, tl, _ = compile_tl(m, 3.0, (1.0, 2.0, 3.0) if kind == "growing" else (1.5, 3.0), cfg=LaneConfig(count_bits=17), tables=TABLES)
+    assert cm.args
+    return cm, 3.0, tl
+
+
+LAW_CASES = RATE_CASES | {f"laws_{k}": (lambda k=k: _with_laws(k)) for k in ("dose", "ramp", "threshold", "division")} | {
+    f"sums_{k}": (lambda k=k: _sums(k)) for k in ("enzymes", "growing")}
 
 
 def parse_out(words: list[int]):
@@ -128,13 +141,10 @@ def program(name: str, g: host.Geometry, cfg: LaneConfig, L: int, used: int, ref
     return p, specs
 
 
-def send_tables(m, L, link):
+def send_tables(m, tl, L, link):
     """The model's rate tables, in jobs of their own (six can exceed one program)."""
-    for j in range(0, len(m.tables), 5):
-        p = host.Program()
-        p.w(host.A_RUN, 0)
-        p.poll(host.A_IDLE, (1 << L) - 1, (1 << L) - 1)
-        host.load_tables(p, m, (1 << L) - 1, range(j, j + 5))
+    weights = link.info()["image_id"] >> 16 == 0x55A5
+    for p in host.table_programs(m, tl, (1 << L) - 1, weights, net.encode, net.PROG_MAX_W):
         r = net.run_job(link, net.encode(p.ops))
         if r.status != net.ST_DONE:
             raise RuntimeError(f"loading the rate tables failed: {r.err}")
@@ -142,7 +152,7 @@ def send_tables(m, L, link):
 
 def check_copy(name, g, cfg, L, link, used) -> list[str]:
     p, specs = program(name, g, cfg, L, used, 0, 0)
-    send_tables(specs[0]["m"], L, link)
+    send_tables(specs[0]["m"], specs[0]["tl"], L, link)
     r = net.run_job(link, net.encode(p.ops), nsp=len(specs[0]["m"].x0), cb=g.CB, batches=1)
     if r.status != net.ST_DONE:
         return [f"copy job error {r.err}"]
@@ -179,7 +189,7 @@ def check_copy(name, g, cfg, L, link, used) -> list[str]:
 
 def check_moments(name, g, cfg, L, link, refill, batches, observables=False) -> list[str]:
     p, specs = program(name, g, cfg, L, L, refill, 2, observables)
-    send_tables(specs[0]["m"], L, link)
+    send_tables(specs[0]["m"], specs[0]["tl"], L, link)
     m, tl = specs[0]["m"], specs[0]["tl"]
     nsp = len(m.x0)
     width = nsp + len(tl.observables)
@@ -373,6 +383,72 @@ def check_laws(info):
     return [] if worst < 5 and abs(prob.sum() - 1) < 1e-9 else ["the means do not follow the master equation"]
 
 
+def check_sums(info=None, engine="board"):
+    """Tables of weighted sums (revision 5) through the board engine: a growing cell in which an enzyme made at a rate of
+    two nonlinear factors converts a substrate, whose loss is inhibited by the product. Means against the master
+    equation of the three species, integrated numerically with the volume's exact value at every step.
+    engine="lane_c" checks the C copy instead (no board needed)."""
+    from scipy.integrate import solve_ivp
+
+    from ssafpga import Model, engines as E
+    from ssafpga.lane_w5 import I
+
+    n, v, c = (lambda i: ["n", i]), ["V", "cell"], (lambda x: ["c", x])  # noqa: E731
+    mul, add, div = ["*"], ["+"], ["/"]
+    convert = [c(2.5), n(1), mul, n(0), mul, c(10.0), v, mul, n(0), add, div]                        # 2.5 E S / (10 V + S)
+    lose = [c(12.0), n(0), mul, c(8.0), v, mul, c(1.0), n(2), c(3.0), v, mul, div, add, mul, n(0), add, div]
+    make = [c(6.0), n(0), mul, c(6.0), v, mul, n(0), add, div, c(1.0), n(2), c(4.0), v, mul, div, c(2.0), ["^"], add, div]
+    ma = I.MassAction
+    rx = [I.Reaction("convert", {0: -1, 2: 1}, I.Program("rational", convert), "cell"), I.Reaction("lose", {0: -1}, I.Program("rational", lose), "cell"),
+          I.Reaction("make", {1: 1}, I.Program("rational", make), "cell"), I.Reaction("feed", {0: 1}, ma(8.0, {}, {"V:cell": 1.0}), "cell"),
+          I.Reaction("e-", {1: -1}, ma(0.8, {1: 1}), "cell"), I.Reaction("p-", {2: -1}, ma(1.0, {2: 1}), "cell")]
+    ir = I.ModelIR("weighted_sum_check", ["S", "E", "P"], [6, 3, 2], rx, ["cell"] * 3,
+                   [I.Compartment("cell", 1.0, I.VolumeLaw("exponential", 0.35))],
+                   observables=[I.Observable("SE", [n(0), n(1), mul]), I.Observable("PP", [n(2), n(2), mul])])
+    model, grid = Model(None, ROOT / "weighted_sum_check.xml", ir), (1.0, 2.0, 3.0)
+    p, board = E.Problem(model, grid[-1], times=grid), E.Board()
+    if engine == "board" and (info["image_id"] != board.image_id(p) or not board.probe(p)):
+        return ["could not confirm the weighted-sum image and v5 job server"]
+    size = 131072
+    if engine == "board":
+        run = board.run(p, size, 73)
+    else:
+        run = E.LaneC().run(p, size, 73, threads=12)
+    size, means = run.n, run.mom.mean.reshape(3, 5)
+    s, e, q = np.meshgrid(np.arange(90.), np.arange(24.), np.arange(26.), indexing="ij")
+
+    def rhs(t, y):
+        y, V = y.reshape(s.shape), math.exp(0.35 * t)
+        out = np.zeros_like(y)
+
+        def move(rate, ds, de, dp):
+            f = rate * y
+            out[...] -= f                                         # what leaves the grid is lost, and checked below
+            src = tuple(slice(max(0, -d), min(m, m - d)) for d, m in zip((ds, de, dp), y.shape))
+            dst = tuple(slice(max(0, d), min(m, m + d)) for d, m in zip((ds, de, dp), y.shape))
+            out[dst] += f[src]
+        move(2.5 * e * s / (10 * V + s), -1, 0, 1)
+        move(12 * s / (8 * V * (1 + q / (3 * V)) + s), -1, 0, 0)
+        move(6 * s / (6 * V + s) / (1 + (q / (4 * V)) ** 2), 0, 1, 0)
+        move(8 * V, 1, 0, 0)
+        move(0.8 * e, 0, -1, 0)
+        move(1.0 * q, 0, 0, -1)
+        return out.ravel()
+    y0 = np.zeros(s.shape)
+    y0[6, 3, 2] = 1.0
+    sol = solve_ivp(rhs, (0, 3), y0.ravel(), t_eval=grid, rtol=1e-8, atol=1e-12)
+    values, worst = np.stack([a.ravel() for a in (s, e, q, s * e, q * q)], 1), 0.0
+    for k, t in enumerate(grid):
+        prob = sol.y[:, k]
+        mu = prob @ values
+        z = (means[k] - mu) / np.sqrt(prob @ (values - mu) ** 2 / size)
+        worst = max(worst, float(np.nan_to_num(np.abs(z), nan=np.inf).max()))
+    lost = abs(prob.sum() - 1)
+    print(f"weighted sums in a growing cell, {engine}: {size} trajectories, five means at three times, worst gap "
+          f"{worst:.2f} SE from the master equation (probability outside its grid {lost:.1e})")
+    return [] if worst < 5 and lost < 1e-6 else ["the means do not follow the master equation"]
+
+
 def main() -> int:
     global NW
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -396,8 +472,8 @@ def main() -> int:
         ap.error("--observables requires ssajob version 5 or later")
     print("board:", {k: (hex(v) if k == "image_id" else v) for k, v in info.items()})
     L, M = info["lanes"], info["M"]
-    if set(a.cases).intersection(W5B_CASES) and info["image_id"] not in (0x55A30000 | L << 8 | M, 0x55A40000 | L << 8 | M):
-        ap.error("ramp and threshold cases require a revision 3 or 4 direct-lane image")
+    if set(a.cases).intersection(W5B_CASES) and info["image_id"] not in (0x55A30000 | L << 8 | M, 0x55A40000 | L << 8 | M, 0x55A50000 | L << 8 | M):
+        ap.error("ramp and threshold cases require a revision 3, 4 or 5 direct-lane image")
     g = host.Geometry(M, 16)
     NW = g.rec_words
     cfg = LaneConfig(count_bits=g.CB)
@@ -411,8 +487,8 @@ def main() -> int:
         fails += bool(bad)
         print("  PASS" if not bad else "  FAIL")
     print(f"{len(a.cases) - fails}/{len(a.cases)} cases pass")
-    if a.observables and info["image_id"] >> 16 == 0x55A4:
-        bad = check_laws(info)
+    if a.observables and info["image_id"] >> 16 in (0x55A4, 0x55A5):
+        bad = check_laws(info) if info["image_id"] >> 16 == 0x55A4 else check_sums(info)
         for b in bad:
             print("  FAIL", b)
         fails += bool(bad)

@@ -232,6 +232,49 @@ def test_other_refusals(tmp_path, monkeypatch):
     assert "has not been checked" in why()
 
 
+def nonlinear(**k):
+    """One Michaelis-Menten conversion, on a lane with rate tables."""
+    import sys
+    sys.path.insert(0, str(ROOT / "compiler"))
+    import ir as I
+    law = [["c", 5000.0], ["n", 0], ["*"], ["c", 300.0], ["n", 0], ["+"], ["/"]]
+    rx = [I.Reaction("in", {0: 1}, I.MassAction(2000.0, {}), "c"), I.Reaction("mm", {0: -1, 1: 1}, I.Program("rational", law), "c"),
+          I.Reaction("out", {1: -1}, I.MassAction(4.0, {1: 1}), "c")]
+    ir = I.ModelIR("mm", ["S", "P"], [100, 0], rx, ["c", "c"], [I.Compartment("c", 1.0)], **k)
+    return Model(None, ROOT / "mm.net", ir)
+
+
+@lane
+def test_rate_table_models_with_one_stop_are_calculated(tmp_path, monkeypatch):
+    b = book(tmp_path, monkeypatch, live=(0x55A40810, 5), events=2400.)
+    monkeypatch.setattr(E.Board, "_direct_image", lambda self, p: (tmp_path, 0x55A40810, 8))
+    b.p = E.Problem(nonlinear(), .5)
+    q = b(one("board"))
+    ev = np.array(E.LaneC().events(b.p, 4000, 11, threads=4))
+    assert "needs 111 earlier board jobs" in q.reason and q.samples >= 4000
+    assert 64 * ev.max() / 200e6 < q.engine_s < 2 * 64 * 1.2 * ev.max() / 200e6            # 585 on 512 slots: up to two rounds
+    for p in (E.Problem(nonlinear(), .5, times=(.25, .5)), ):
+        b.p = p
+        assert not E.one_stop(p) and "timeline mode changes" in b(one("board")).reason
+    b.p = E.Problem(nonlinear(), .5)
+    rec = lambda **k: dict(direct=True, values=2, wall_s=.2, engine_s=.001, job=dict(image=1, server=5, session=False, first=False), **k)
+    sig = dict(image=1, server=5, session=False, first=False)
+    b._past = [rec(tables=1), rec(), rec(tables=3)]
+    assert len(b._overheads(sig, .001)) == 2                                               # not from a job that sent fewer tables
+
+
+def test_promises_from_a_pilot_are_kept_often_enough():
+    """Thin tails, where a fit to the pilot alone is too short (study/promise_tail.py)."""
+    from scipy import stats
+    miss = []
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        pilot = np.ceil(stats.gamma(12, scale=1e4).rvs(16000, random_state=rng))
+        t = P.simulate(pilot, 8, 64, 0.0, seed=seed, jobs=4000, resamples=40, threads=4)
+        miss.append(1 - (1 - stats.gamma(12, scale=1e4).sf(np.quantile(t, .99) * P.HZ / P.SLOTS)) ** 512)
+    assert np.mean(miss) < .01
+
+
 # ---- plans ------------------------------------------------------------------------------------------------
 
 def test_plans_without_probability_never_ask():

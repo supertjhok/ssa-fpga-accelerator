@@ -19,10 +19,13 @@ def hill(k, n, act=False):
 
 def test_addresses_cover_every_count_once():
     for x in [*range(300), 1023, 1024, 65535, 65536, R.XMAX]:
-        a, t = R.address(x)
+        a, t = R.address(x << R.TB)
         x0, n = R.segment(a)
-        assert x0 <= x < x0 + n and t == (x - x0) * 1024 // n
-    assert R.address(R.XMAX)[0] == R.DEPTH - 1
+        assert x0 <= x < x0 + n and t == (x - x0) * 16384 // n
+        a, t = R.address((x << R.TB) + 12345)                         # between counts
+        x0, n = R.segment(a)
+        assert x0 <= x < x0 + n and t == ((x - x0 << R.TB) + 12345) // n
+    assert R.address(R.XMAX << R.TB)[0] == R.DEPTH - 1 and R.address((1 << 35) - 1) == (R.FULL - 1, (1 << R.TB) - 1)
 
 
 @pytest.mark.parametrize("f, tol", [(hill(40, 2), 6e-7), (hill(1000, 4), 3e-6), (hill(5000, 3.5, True), 4e-7),
@@ -62,10 +65,11 @@ def test_compile_puts_tables_first():
 def test_refusals():
     assert "rational" in refuse(model(), (1.0,))                                     # an image without tables
     two = [["n", 0], ["n", 1], ["*"], ["c", 1.0], ["n", 1], ["+"], ["/"]]              # reads two counts
-    assert refuse(model(two), (1.0,), tables=4)
+    assert refuse(model(two), (1.0,), tables=4, sums=False)                          # tables of one count
+    assert refuse(model(two), (1.0,), tables=4) is None                              # of weighted sums
     assert refuse(model(), (1.0,), tables=4) is None
     extra = [I.Reaction(f"l{k}", {0: 1}, model().reactions[2].prop, "c") for k in range(4)]
-    with pytest.raises(Refused, match="4 rate tables"):
+    with pytest.raises(Refused, match="lane has 4"):
         compile_tl(model(extra=extra), 1.0, tables=4)
     eats = I.Reaction("eats", {1: -1}, model().reactions[2].prop, "c")                  # rate > 0 at count 0
     assert "count zero" in refuse(model(extra=[eats]), (1.0,), tables=4)
@@ -118,7 +122,8 @@ def test_constant_counts_are_constants():
     a, b = (compile_tl(one(x, {0: -1}), 1.0, tables=6)[0].tables[0] for x in (es, MM))
     assert (a.values() == b.values()).all()
     moves = I.Reaction("e", {1: 1}, I.MassAction(1.0, {}), "c")
-    assert "several changing counts (a, b)" in refuse(one(es, {0: -1}, [moves]), (1.0,), tables=6)
+    assert "several changing counts (a, b)" in refuse(one(es, {0: -1}, [moves]), (1.0,), tables=6, sums=False)
+    assert refuse(one(es, {0: -1}, [moves]), (1.0,), tables=6) is None
     fixed = compile_tl(one([["n", 1], ["c", 2.0], ["/"]], {0: 1}), 1.0, tables=6)[0]             # reads only the constant count
     assert not fixed.tables and fixed.C[1] * 2.0 ** fixed.ce[1] == pytest.approx(2.5, rel=1e-5)
 
@@ -129,10 +134,11 @@ def test_refusals_name_the_reason():
     m = one(par, {0: -1}, parameters={"k": 30.0})
     assert refuse(m, (1.0,), tables=6) is None
     m.events = ev
-    assert "a parameter that an event changes" in refuse(m, (1.0,), tables=6)
+    assert "a parameter that an event changes" in refuse(m, (1.0,), tables=6, sums=False)
     vol = one([*MM, ["V", "c"], ["*"]], {0: -1})
     vol.compartments[0].law = I.VolumeLaw("exponential", 0.3)
-    assert "a volume that changes" in refuse(vol, (1.0,), tables=6)
+    assert "a volume that changes" in refuse(vol, (1.0,), tables=6, sums=False)
+    assert refuse(m, (1.0,), tables=6) is None and refuse(vol, (1.0,), tables=6) is None
     m = one([*MM, ["t"], ["*"]], {0: -1})
     assert "reads the time" in refuse(m, (1.0,), tables=6)
 
@@ -157,7 +163,7 @@ def test_board_uses_the_rate_table_image(monkeypatch, tmp_path):
     plain.ir.reactions[0] = I.Reaction("in", {0: 1}, I.MassAction(1.0, {}), "c")
     assert E.rate_tables(plain) == 0                                                     # keeps the 9-lane image
     many = [I.Reaction(f"l{k}", {1: 1}, I.Program("rational", MM), "c") for k in range(6)]
-    assert "7 nonlinear rate laws" in b.capable(problem(one(MM, {0: -1}, many)))
+    assert "7 rate tables" in b.capable(problem(one(MM, {0: -1}, many)))
     wide = [I.Reaction(f"l{k}", {1: 1}, I.MassAction(1.0, {}), "c") for k in range(15)]
     assert "16 x 16" in b.capable(problem(one(MM, {0: -1}, wide)))
 

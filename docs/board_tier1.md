@@ -96,7 +96,7 @@ last window wraps to WRAP0. Otherwise windows are absolute in time:
 - species assignments evaluated by a whitelist evaluator: n c p V t + − × / neg abs floor ceil,
   comparisons, and/or/not, pw. These are IEEE basic operations only, so the ARM and the PC agree
   bit for bit. Parameter assignments must not read species;
-- no state events, no random draws, no compartment assignments, no rate-law programs except laws of one species count on the [rate-table image](rational_lane.md) (R3, §6).
+- no state events, no random draws, no compartment assignments, no rate-law programs except on the [rate-table images](rational_lane.md): laws of one species count, and many of several (R3, §6).
 
 ## 3. Randomness of the ARM actions
 
@@ -190,7 +190,7 @@ n ≤ 4. It reuses the lane's 24-bit significand formats and a segmented-polynom
 Its LUT and DSP cost is set against the lane's 0.9 k LUT per reaction slot. The decision follows
 from the number: either a few rational slots per lane, or R3 stays on the CPU and GPU.
 
-**Since 2026-12-26** a lane can read laws of one species count from [rate tables](rational_lane.md) instead of this unit.
+**Since 2026-12-26** a lane can read laws of one species count, and many laws of several, from [rate tables](rational_lane.md) instead of this unit.
 
 ## 7. Checks
 

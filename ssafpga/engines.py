@@ -62,12 +62,26 @@ BOARD_IMAGES = {(16, 16): 9, (24, 16): 7, (32, 16): 5}         # lane size -> la
 
 
 TABLE_IMAGE = ("img_8x16x16_rt6_net", 0x55A40810, 8, (16, 16))       # lanes with rate tables (docs/rational_lane.md)
+SUM_IMAGE = ("img_7x16x16_ws6_net", 0x55A50710, 7, (16, 16))         # tables of weighted sums of two counts
 
 
 def rate_tables(p) -> int:
     """Rate tables per lane that p's nonlinear laws need the lane to have (0: mass action only)."""
     from .lane_w5 import TABLE_LAWS, TABLES
     return TABLES if p.ir is not None and TABLE_LAWS & p.features else 0
+
+
+def one_stop(p) -> bool:
+    """A model with rate tables whose slots stop only at T, as in plain refill mode: one output time, fixed
+    volumes, no events, forcing or observables."""
+    return bool(rate_tables(p)) and len(p.times) == 1 and not p.ir.events and not p.ir.observables and \
+        "time_dependent" not in p.features and not any(c.varies for c in p.ir.compartments)
+
+
+def table_image(p) -> tuple:
+    """The image for p's nonlinear laws: tables of one count if they do, else tables of weighted sums."""
+    from .lane_w5 import refuse
+    return TABLE_IMAGE if refuse(p.ir, p.times, TABLE_IMAGE[3], rate_tables(p), sums=False) is None else SUM_IMAGE
 
 
 BATCHES = 32                   # jackknife groups per chunk (SSA_MOMENT_BATCHES): >= 20 keeps the
@@ -258,7 +272,7 @@ class Engine:
 class LaneC(Engine):
     """The lane's bit-exact C copy (stage1/c/lane_a.c). Plain models at one time run as before;
     everything else in timeline mode (docs/board_tier1.md, ssafpga/lane_w5.py): the output grid,
-    growth and division, time events, parameter changes, nonlinear laws of one count (rate tables), exactly
+    growth and division, time events, parameter changes, nonlinear laws of the forms in docs/rational_lane.md (rate tables), exactly
     what the board's lanes run."""
     name, device, method, exact, uses_streams = "lane_c", "cpu", "direct method (lane C copy)", True, True
     fixed_s = 0.1
@@ -300,6 +314,28 @@ class LaneC(Engine):
         flags = {k: d[k] for k in ("stalls", "truncated_to_zero", "negative", "overflow")}
         return Chunk(self.name, n, seed, first, _parts(d), float(d["events"]),
                      time.perf_counter() - t0, dict(flags=flags))
+
+    def events(self, p, n, seed, first=0, threads=20, timeout=None) -> list[int]:
+        """Events of n single trajectories, one per stream, of a model whose slots stop only at T."""
+        if self._old(p):
+            from .simulate import _run
+            out, _ = _run(p.model, p.T, n, seed, first, threads, "traj", 17, timeout=timeout)
+            return [int(line.split(None, 2)[1]) for line in out.splitlines()]
+        from .lane_w5 import compile_tl
+        from ssa_model.lane_a import LaneConfig, export_text_tl
+        cfg = LaneConfig(count_bits=17)
+        cm, tl, _ = compile_tl(p.ir, p.T, p.times, eps=self.eps, cfg=cfg, tables=rate_tables(p))
+        path, counts = _tmp(export_text_tl(cm, cfg, tl, p.T)), _tmp("1 " * n)
+        try:
+            r = subprocess.run([str(config.lane_exe()), path, str(seed), str(first), str(n), "recs", counts, str(threads)],
+                               capture_output=True, text=True, env=_env(), timeout=timeout)
+        finally:
+            Path(path).unlink()
+            Path(counts).unlink()
+        if r.returncode != 0:
+            raise RuntimeError(f"lane_a.exe failed: {r.stderr[-2000:]}")
+        rows = (line.split(None, 5) for line in r.stdout.splitlines())
+        return [int(v[4]) for v in rows if v[1] == "0"]
 
     def _run_tl(self, p, n, seed, first, threads, timeout):
         from .lane_w5 import compile_tl
@@ -1036,7 +1072,7 @@ class Board(Engine):
         from .model import IMAGES
         if rate_tables(p):
             from .lane_w5 import refuse
-            size = TABLE_IMAGE[3]
+            size = table_image(p)[3]
             return None if refuse(p.ir, p.times, size, rate_tables(p)) else size
         M, N = len(p.ir.reactions), len(p.ir.species)
         if "time_dependent" in p.features:
@@ -1057,7 +1093,7 @@ class Board(Engine):
         if why or self._old(p) or p.ir is None:
             return why
         from .lane_w5 import refuse
-        why = refuse(p.ir, p.times, TABLE_IMAGE[3], rate_tables(p)) if rate_tables(p) else refuse(p.ir, p.times)
+        why = refuse(p.ir, p.times, table_image(p)[3], rate_tables(p)) if rate_tables(p) else refuse(p.ir, p.times)
         if why:
             return why
         if self.tl_batches(p) < 8:
@@ -1078,7 +1114,7 @@ class Board(Engine):
         root = config.ROOT / "stage3" / "build"
         full = BOARD_IMAGES[size]
         if rate_tables(p):
-            name, code, lanes, _ = TABLE_IMAGE
+            name, code, lanes, _ = table_image(p)
             try:
                 img = images.installed(root / name)
                 ok = (img / "ssa_zc706_ps7_init.tcl").is_file() and (img / "ssa_zc706.bit").is_file() and \
@@ -1184,7 +1220,7 @@ class Board(Engine):
         img = config.ROOT / "stage3" / "build" / "img_{}x{}x{}".format(BOARD_IMAGES[size], *size)
         if not self._old(p) and not self.net_image(p):
             if rate_tables(p):
-                return f"nonlinear rate laws need the rate-table image {TABLE_IMAGE[0]} (docs/fpga_images.md)"
+                return f"nonlinear rate laws need the rate-table image {table_image(p)[0]} (docs/fpga_images.md)"
             if self._needs_rev3(p):
                 return f"ramps and thresholds require a revision 3 direct image ({img.name}_net) and ssajob.elf"
             return f"timeline mode runs over the 10G path: no image {img.name}_net (or no ssajob.elf)"
@@ -1309,11 +1345,7 @@ class Board(Engine):
         used = (1 << L) - 1
         # rate tables first, in jobs of their own and on every call: nothing tells whether the lanes still hold them
         t1 = time.perf_counter()
-        for j in range(0, len(cm.tables), 5):
-            q = host.Program()
-            q.w(host.A_RUN, 0)
-            q.poll(host.A_IDLE, used, used)
-            host.load_tables(q, cm, used, range(j, j + 5))
+        for q in host.table_programs(cm, tl, used, bool(cm.args), net.encode, net.PROG_MAX_W):
             r = net.run_job(Board.link, net.encode(q.ops), timeout=timeout or 3600.0)
             if r.status != net.ST_DONE:
                 raise RuntimeError(f"loading the rate tables failed: error {r.err[0]} at program word {r.err[1]}")
@@ -1353,7 +1385,7 @@ class Board(Engine):
                      dict(path="10G", mode="timeline", programmed=programmed, streams=64 * L, refill=refill,
                           windows=len(tl.D), batches=B, drain_s=r.drain_s, job_s=r.job_s, wall_s=r.wall_s,
                           flagged=r.flagged, udp=r.udp,
-                          **(dict(tables=len(cm.tables), tables_s=tables_s) if cm.tables else {})))
+                          **(dict(tables=len(cm.tables), tables_s=tables_s, one_stop=one_stop(p)) if cm.tables else {})))
 
     def streams(self, p) -> int:
         return 64 * self.lanes(p)

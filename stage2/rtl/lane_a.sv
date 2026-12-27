@@ -55,8 +55,12 @@ module lane_a
     input  wire  [7:0]       cfg_rb [M],
     input  wire  [6:0]       cfg_ft,
     input  wire  [63:0]      cfg_tint,
-    // NFT > 0 only (tie to 0 otherwise): reaction j reads its table at the count of cfg_ra[j]
+    // NFT > 0 only (tie to 0 otherwise): reaction j reads its table at wa x[cfg_ra[j]] + wb x[cfg_rb[j]], with
+    // the window's weights, and multiplies it by (cfg_tm[j]) 0: C_j, 1: C_j x[cfg_rm[j]], 2: table j + 1
     input  wire  [M-1:0]     cfg_tab,
+    input  wire  [1:0]       cfg_tm [M],
+    input  wire  [7:0]       cfg_rm [M],
+    input  wire              tw_we,            // weights of table tb_j in window ct_wa <- tb_d[47:0] {wb, wa}
     input  wire              tb_we,            // table entry (only while the pipeline is empty)
     input  wire  [3:0]       tb_j,
     input  wire  [9:0]       tb_a,
@@ -136,7 +140,7 @@ module lane_a
     localparam int T_OP  = CONFIG ? 3 : 2;    // count-product operands (CONFIG: one more stage to select them)
     localparam int T_HP  = T_OP + LM;         // count product
     localparam int T_H   = T_HP + 1;          // h_j
-    localparam int RX    = NFT > 0 ? 3 : 0;   // a rate table takes 3 cycles more than a count product
+    localparam int RX    = NFT > 0 ? 7 : 0;   // a weighted sum and its rate table take 7 cycles more than a count product
     localparam int T_HM  = T_H + RL + RX;     // h_j rounded
     localparam int T_P   = T_HM + LM;         // P_j = C_j * hm_j
     localparam int T_E1  = T_P + 1;           // e_j
@@ -228,14 +232,17 @@ module lane_a
 
     // ---- rate constants of the slot's window: c_now at T_HM, ce_now at T_P ------------------------
     logic [MC-1:0]      c_now  [M];
+    logic [MC-1:0]      c_early [M];          // reactions with a table: at T_RD + 2
     logic signed [9:0]  ce_now [M];
     if (CONFIG) begin : g_ctab
         // one block RAM per reaction (512 windows x {ce, C}): read with the slot's window two cycles
         // before the multiply (address, then the RAM's output register); written only while idle
         logic [8:0] w_rd;
         dly #(.W(9), .N(T_HM - 2 - T_RD)) d_w (.clk(clk), .d(w1), .q(w_rd));
-        wire [8:0] ct_a = ct_we ? ct_wa : w_rd;
         for (genvar j = 0; j < M; j++) begin : g_r
+            // a reaction with a table needs its constant early, for C_j x_m: read at once, valid at T_RD + 2
+            localparam bit EARLY = j < NFT;
+            wire [8:0] ct_a = ct_we ? ct_wa : EARLY ? w1 : w_rd;
             (* ram_style = "block" *) logic [MC+9:0] ctab [512];
             logic [MC+9:0] cq0, cq1;
             always_ff @(posedge clk) begin
@@ -243,11 +250,13 @@ module lane_a
                 cq0 <= ctab[ct_a];
                 cq1 <= cq0;
             end
-            assign c_now[j] = cq1[MC-1:0];
-            dly #(.W(10), .N(T_P - T_HM)) d_ce (.clk(clk), .d(cq1[MC+9:MC]), .q(ce_now[j]));
+            assign c_early[j] = cq1[MC-1:0];
+            dly #(.W(MC), .N(EARLY ? T_HM - T_RD - 2 : 0)) d_c (.clk(clk), .d(cq1[MC-1:0]), .q(c_now[j]));
+            dly #(.W(10), .N(EARLY ? T_P - T_RD - 2 : T_P - T_HM)) d_ce (.clk(clk), .d(cq1[MC+9:MC]), .q(ce_now[j]));
         end
     end else begin : g_cfix
         for (genvar j = 0; j < M; j++) begin : g_r
+            assign c_early[j] = cfg_c[j];
             assign c_now[j] = cfg_c[j];
             assign ce_now[j] = cfg_ce[j];
         end
@@ -300,13 +309,19 @@ module lane_a
     // count itself (CB <= 24 bits, so rounding leaves it unchanged), order 2 forms the count
     // product on one DSP and rounds it.
     logic [PW-1:0] Pv  [M];
-    logic [6:0]    s_p [M];
+    logic [8:0]    s_p [M];
     if (CONFIG) begin : g_cfg
         // every reaction gets the order-2 datapath; its type and operands are run-time inputs
         localparam int SB = (N > 1) ? $clog2(N) : 1;
         logic [CB-1:0] xs [N];
         for (genvar i = 0; i < N; i++) begin : g_xs
             assign xs[i] = x1[i*CB +: CB];
+        end
+        logic [23:0] tab_m [M + 1];                            // table values at T_HM, for the reaction before
+        logic [6:0]  tab_s [M + 1];
+        for (genvar j = (NFT > 0 ? NFT : M); j <= M; j++) begin : g_none
+            assign tab_m[j] = '0;
+            assign tab_s[j] = '0;
         end
         for (genvar j = 0; j < M; j++) begin : g_prop
             logic [CB-1:0] xa, xb; logic [1:0] rt_a;
@@ -315,6 +330,69 @@ module lane_a
                 xb <= xs[cfg_rb[j][SB-1:0]];
                 rt_a <= cfg_rt[j];
             end
+            if (j < NFT) begin : g_table
+                // cfg_tab, cfg_tm and cfg_r* are static while the lane runs
+                wire prod = cfg_tab[j] && cfg_tm[j] == 2'd1;
+                // the weights are read with the slot's window and meet the counts at the multipliers
+                (* ram_style = "block" *) logic [47:0] wtab [512];
+                logic [47:0] wq;
+                // (separate addresses: with a shared one Vivado ties the write enable of a spare port high, which
+                // stage2/check_ram_we.tcl refuses)
+                always_ff @(posedge clk) begin
+                    if (tw_we && tb_j == 4'(j)) wtab[ct_wa] <= tb_d[47:0];
+                    wq <= wtab[w1];
+                end
+                logic signed [42:0] pa, pb;
+                logic [34:0] u;
+                mulp #(.A(25), .B(18), .STAGES(3)) u_pa (.clk(clk), .a($signed({1'b0, wq[23:0]})),
+                    .b($signed({1'b0, xa})), .p(pa));
+                mulp #(.A(25), .B(18), .STAGES(3)) u_pb (.clk(clk), .a($signed({1'b0, wq[47:24]})),
+                    .b($signed({1'b0, xb})), .p(pb));
+                always_ff @(posedge clk) u <= 35'((pa[40:0] + pb[40:0]) >> 6);        // wa + wb <= 2^24: below 2^41
+                logic [23:0] fm; logic [6:0] fs;
+                rate_table u_tab (.clk(clk), .u(u), .we(tb_we && tb_j == 4'(j)), .wa(tb_a), .wd(tb_d), .m(fm), .s(fs));
+                assign tab_m[j] = fm;
+                assign tab_s[j] = fs;
+                // the count product, or C_j x_m, one cycle later than in a reaction without a table
+                logic [CB-1:0] xm, xa2, xb2;
+                wire [MC-1:0] c_e2 = c_early[j];               // valid at T_RD + 2, as xa2
+                logic signed [CB:0] opa, opb;
+                always_ff @(posedge clk) begin
+                    xm <= xs[cfg_rm[j][SB-1:0]];
+                    xa2 <= prod ? xm : xa;
+                    xb2 <= xb;
+                    if (prod) begin
+                        opa <= $signed({1'b0, xa2});
+                        opb <= $signed({1'b0, c_e2});
+                    end else begin
+                        opa <= (cfg_rt[j] == 0) ? (CB+1)'(1) : $signed({1'b0, xa2});
+                        case (cfg_rt[j])
+                            0, 1: opb <= (CB+1)'(1);
+                            2:    opb <= $signed({1'b0, xb2});
+                            default: opb <= $signed({1'b0, xa2}) - 1;
+                        endcase
+                    end
+                end
+                logic signed [2*CB+1:0] hp;
+                mulp #(.A(CB + 1), .B(CB + 1), .STAGES(LM)) u_h (.clk(clk), .a(opa), .b(opb), .p(hp));
+                logic [HW-1:0] h;
+                always_ff @(posedge clk) h <= (!prod && cfg_rt[j] == 3) ? HW'(hp >>> 1) : HW'(hp);
+                logic [23:0] hm0, hm1; logic [6:0] hs0, hs1;
+                round_sig_sel #(.IW(HW)) u_rh (.clk(clk), .r17(prod), .v(h), .m(hm0), .s(hs0));
+                dly #(.W(31), .N(RX - 1)) d_hm (.clk(clk), .d({hs0, hm0}), .q({hs1, hm1}));
+                // P_j = F_j * (table value or count product)
+                wire next = cfg_tab[j] && cfg_tm[j] == 2'd2;
+                wire [MC-1:0] fac = next ? tab_m[j+1][23:7] : prod ? hm1[MC-1:0] : c_now[j];
+                wire [23:0]   hm  = cfg_tab[j] ? fm : hm1;
+                logic signed [MC+25:0] p;
+                mulp #(.A(MC + 1), .B(25), .STAGES(LM)) u_p (.clk(clk), .a($signed({1'b0, fac})),
+                    .b($signed({1'b0, hm})), .p(p));
+                assign Pv[j] = p[PW-1:0];
+                logic [8:0] s_t;
+                always_ff @(posedge clk)
+                    s_t <= !cfg_tab[j] ? 9'(hs1) : 9'(fs) + (next ? 9'(tab_s[j+1]) + 9'd7 : prod ? 9'(hs1) : 9'd0);
+                dly #(.W(9), .N(T_P - T_HM - 1)) d_s (.clk(clk), .d(s_t), .q(s_p[j]));
+            end else begin : g_mass
             logic signed [CB:0] opa, opb; logic [1:0] rt_b;
             always_ff @(posedge clk) begin                     // T_OP: form them
                 opa <= (rt_a == 0) ? (CB+1)'(1) : $signed({1'b0, xa});
@@ -338,24 +416,13 @@ module lane_a
                 dly #(.W(24), .N(RL)) d_h (.clk(clk), .d(24'(h)), .q(hm0));
                 assign hs0 = 7'd0;
             end
-            if (NFT == 0) begin : g_plain
-                assign hm = hm0;
-                assign hs = hs0;
-            end else if (j >= NFT) begin : g_late                // wait for the tables of the others
-                dly #(.W(31), .N(RX)) d_hm (.clk(clk), .d({hs0, hm0}), .q({hs, hm}));
-            end else begin : g_table
-                // cfg_tab is static while the lane runs
-                logic [23:0] hm1, fm; logic [6:0] hs1, fs;
-                dly #(.W(31), .N(RX)) d_hm (.clk(clk), .d({hs0, hm0}), .q({hs1, hm1}));
-                rate_table u_tab (.clk(clk), .x(xa), .we(tb_we && tb_j == 4'(j)), .wa(tb_a), .wd(tb_d), .m(fm), .s(fs));
-                assign hm = cfg_tab[j] ? fm : hm1;
-                assign hs = cfg_tab[j] ? fs : hs1;
-            end
+            dly #(.W(31), .N(RX)) d_hm (.clk(clk), .d({hs0, hm0}), .q({hs, hm}));     // wait for the tables of the others
             logic signed [MC+25:0] p;
             mulp #(.A(MC + 1), .B(25), .STAGES(LM)) u_p (.clk(clk), .a($signed({1'b0, c_now[j]})),
                 .b($signed({1'b0, hm})), .p(p));
             assign Pv[j] = p[PW-1:0];
-            dly #(.W(7), .N(T_P - T_HM)) d_s (.clk(clk), .d(hs), .q(s_p[j]));
+            dly #(.W(9), .N(T_P - T_HM)) d_s (.clk(clk), .d(9'(hs)), .q(s_p[j]));
+            end
         end
     end else begin : g_fixed
     // Specialised per reaction type at elaboration: order 0 needs no multiplier, order 1 uses the
@@ -368,13 +435,13 @@ module lane_a
             logic [PW-1:0] p_r;
             always_ff @(posedge clk) p_r <= PW'(cfg_c[j]);
             assign Pv[j] = p_r;
-            assign s_p[j] = 7'd0;
+            assign s_p[j] = '0;
         end else if (RT[j] == 1) begin : g_o1
             logic signed [MC+CB+1:0] p;
             mulp #(.A(MC + 1), .B(CB + 1), .STAGES(LM)) u_p (.clk(clk), .a($signed({1'b0, cfg_c[j]})),
                 .b($signed({1'b0, x_hm[RA[j]*CB +: CB]})), .p(p));
             assign Pv[j] = PW'(p[MC+CB-1:0]);
-            assign s_p[j] = 7'd0;
+            assign s_p[j] = '0;
         end else begin : g_o2
             logic signed [CB:0] opa, opb;
             always_ff @(posedge clk) begin
@@ -397,7 +464,7 @@ module lane_a
             mulp #(.A(MC + 1), .B(25), .STAGES(LM)) u_p (.clk(clk), .a($signed({1'b0, cfg_c[j]})),
                 .b($signed({1'b0, hm})), .p(p));
             assign Pv[j] = p[PW-1:0];
-            dly #(.W(7), .N(T_P - T_HM)) d_s (.clk(clk), .d(hs), .q(s_p[j]));
+            dly #(.W(9), .N(T_P - T_HM)) d_s (.clk(clk), .d(9'(hs)), .q(s_p[j]));
         end
     end
     end

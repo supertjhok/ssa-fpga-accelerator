@@ -648,7 +648,7 @@ next run with probability p or more if conditions have not changed. 99 % needs 9
 - A slot starts one event every 64 clocks, and the ARM folds the records in the order they arrive. So the
   engine's time follows from the events of every trajectory.
 - A pilot of at least 4,000 single trajectories, and more than n, gives their distribution. The top 5 % is replaced by a
-  fitted tail. Simulated jobs, 20,000 at ordinary sizes, then give the time at p, plus 25 µs.
+  fitted tail with a margin ([why](rational_lane.md#completion-time)). Simulated jobs, 20,000 at ordinary sizes, then give the time at p, plus 25 µs.
 - The PC's and network's share is observed on earlier board jobs, of any network. It gets 90 % of the allowed misses,
   so 99 % needs 111 logged board jobs.
 
@@ -656,7 +656,7 @@ next run with probability p or more if conditions have not changed. 99 % needs 9
 |---|---|---|
 | Plain mass action, one output time | yes | yes, on image 55A10910 |
 | Growth, division and time-varying volumes (R2) | yes | no: timeline mode changes when a slot stops |
-| Nonlinear rate laws (R3) | yes, on every engine that runs them, the board's [rate tables](rational_lane.md#in-the-supervisor) included | no |
+| Nonlinear rate laws (R3) | yes, on every engine that runs them, the board's [rate tables](rational_lane.md#in-the-supervisor) included | yes, for one output time, fixed volumes and no events, on images 55A40810 and 55A50710 |
 | Spatial models (R6) | yes | no |
 | Accuracy check, stopping rule, several devices or calls | yes | no |
 | Records above 0.75 of the ARM's drain rate | yes | no |

@@ -13801,5 +13801,60 @@
     "board_coarse": false
    }
   ]
+ },
+ "table_error": {
+  "example: transcription, total count": {
+   "all_counts": 5.26434039582746e-07,
+   "at_count": 66309,
+   "counts_0_to_127": 7.491943132542644e-08,
+   "visited": 5.044965374345622e-07,
+   "visited_min": 0,
+   "visited_max": 9127,
+   "visited_distinct": 8043
+  },
+  "example: decay, total count": {
+   "all_counts": 1.2828982032253577e-07,
+   "at_count": 927,
+   "counts_0_to_127": 8.711383037152132e-08,
+   "visited": 1.2828982032253577e-07,
+   "visited_min": 0,
+   "visited_max": 9127,
+   "visited_distinct": 8043
+  },
+  "repression n=2 K=40": {
+   "all_counts": 5.32201538172572e-07,
+   "at_count": 34814,
+   "counts_0_to_127": 7.171183824539185e-08
+  },
+  "activation n=2 K=40": {
+   "all_counts": 8.824205921520445e-08,
+   "at_count": 59904,
+   "counts_0_to_127": 7.579422689474313e-08
+  },
+  "activation n=2 K=5000": {
+   "all_counts": 1.3378078622672263e-07,
+   "at_count": 3005,
+   "counts_0_to_127": 8.511895477347764e-08
+  },
+  "activation n=4 K=40": {
+   "all_counts": 8.924773564622512e-08,
+   "at_count": 1872,
+   "counts_0_to_127": 7.418317315988077e-08
+  },
+  "activation n=4 K=5000": {
+   "all_counts": 4.2068272443351873e-07,
+   "at_count": 4140,
+   "counts_0_to_127": 8.195340894801006e-08
+  },
+  "Michaelis-Menten K=40": {
+   "all_counts": 9.148504021005976e-08,
+   "at_count": 113655,
+   "counts_0_to_127": 7.794453549259117e-08
+  },
+  "Michaelis-Menten K=5000": {
+   "all_counts": 1.245982146347302e-07,
+   "at_count": 13693,
+   "counts_0_to_127": 7.260475576309489e-08
+  }
  }
 }

@@ -73,6 +73,9 @@ module lane_slice
     logic [1:0]         rt_r [M];
     logic [7:0]         ra_r [M], rb_r [M];
     logic [M-1:0]       tab_r;
+    logic [1:0]         tm_r [M];                  // what multiplies the table's value, and the species of mode 1
+    logic [7:0]         rm_r [M];
+    logic               tw_we;                     // rate-table weights of window STG_W
     logic               tb_we;                     // rate-table entry write
     logic [3:0]         tb_j;
     logic [9:0]         tb_a;
@@ -117,6 +120,7 @@ module lane_slice
         ct_we <= 1'b0;
         dt_we <= 1'b0;
         tb_we <= 1'b0;
+        tw_we <= 1'b0;
         rs_req <= 1'b0;
         vw_we <= 1'b0;
         // set in the cycle the command is taken (as err), so a read of RSP right after it sees it
@@ -173,6 +177,8 @@ module lane_slice
                             ra_r[j] <= stg_rc[9:2];
                             rb_r[j] <= stg_rc[17:10];
                             tab_r[j] <= stg_rc[18];
+                            rm_r[j] <= stg_rc[26:19];
+                            tm_r[j] <= stg_rc[28:27];
                         end
                 end
                 OP_SET_TIME:    begin ft_r <= stg_ft; tint_r <= stg_t; end
@@ -185,6 +191,7 @@ module lane_slice
                     {ramp_r, gn_r} <= stg_gn;
                     {trigger_r, wrap_r} <= stg_wrap;
                 end
+                OP_SET_TWT:     begin tw_we <= 1'b1; tb_j <= b_wdata[27:24]; end
                 OP_SET_TAB:     begin tb_we <= 1'b1; tb_j <= b_wdata[27:24]; tb_a <= b_wdata[9:0]; end
                 OP_VX_CFG:      begin vw_we <= 1'b1; vw_tgt <= b_wdata[26:24]; vw_wa <= b_wdata[13:0]; end
                 OP_VX_SET:      begin
@@ -253,7 +260,7 @@ module lane_slice
             .r_ra(vra_r), .r_rd(vr_rd), .vx_bar, .vx_dcycles, .vx_draws, .vx_err);
     end else begin : g_lane
         lane_a #(.NFT(NFT)) u_lane (
-            .cfg_tab(tab_r), .tb_we, .tb_j, .tb_a, .tb_d(72'(stg_d)),
+            .cfg_tab(tab_r), .cfg_tm(tm_r), .cfg_rm(rm_r), .tw_we, .tb_we, .tb_j, .tb_a, .tb_d(72'(stg_d)),
             .cfg_trigger(trigger_r), .cfg_ramp(ramp_r),
             .clk, .run(run_me), .gate, .rf_mode, .rf_x0, .rf_set, .rf_n(stg_n), .rf_left,
             .rec_valid, .rec_slot, .rec_absorbed, .rec_x, .rec_t, .rec_stats,

@@ -48,6 +48,8 @@ from .xoroshiro import Stream, stream_state, stream_states
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stage0"))
 import bngnet  # noqa: E402
 
+from . import rate_table  # noqa: E402
+
 
 @dataclass
 class LaneConfig:
@@ -77,6 +79,9 @@ class CompiledModel:
     # reactions 0 .. len(tables) - 1 read a rate table of their one reactant's count (rate_table.py;
     # timeline mode of a lane built with that many table slots)
     tables: list = field(default_factory=list)
+    # rate_table.Arg per table, with weights per window in Timeline.wt (lanes of revision 5); empty: every table
+    # reads its reaction's one reactant with weight 1
+    args: list = field(default_factory=list)
 
     @classmethod
     def from_network(cls, nw: "bngnet.Network", Mc: int) -> "CompiledModel":
@@ -120,12 +125,24 @@ def round_sig(h: int, bits: int) -> int:
     return ((h + (1 << (s - 1))) >> s) << s
 
 
-def propensity_h(model: CompiledModel, j: int, x: list[int], Hm: int) -> int:
-    """h_j(x) as the multiplier takes it: the rate table's m 2^s, or the rounded count product."""
-    if j < len(model.tables):
+def propensity(model: CompiledModel, j: int, x: list[int], C: int, Hm: int, wt=None) -> int:
+    """P_j before its exponent ce_j: the constant times the rounded count product, or the rate table's rule
+    (rate_table.py). wt: the window's weights, (wa, wb) per table."""
+    if j >= len(model.tables):
+        return C * round_sig(_h(model.reac[j], x), Hm)
+    if not model.args:
         m, s = model.tables[j](x[model.reac[j][0][0]])
-        return m << s
-    return round_sig(_h(model.reac[j], x), Hm)
+        return C * m << s
+
+    def read(k):
+        g = model.args[k]
+        return model.tables[k].at(rate_table.argument(*wt[k], x[g.a], x[g.b] if g.b >= 0 else 0))
+    g = model.args[j]
+    m, s = read(j)
+    if g.mode == 2:
+        m2, s2 = read(j + 1)
+        return (m2 >> 7) * m << s + s2 + 7
+    return (round_sig(C * x[g.m], 17) if g.mode else C) * m << s
 
 
 def _h(reac: tuple, x: list[int]) -> int:
@@ -335,6 +352,7 @@ class Timeline:
     observables: list = field(default_factory=list)  # ARM codes in output order
     trigger: tuple[int, int, bool] | None = None    # species, cut, below (else >=)
     ramp: tuple[int, bool] | None = None             # reaction, falling (else rising)
+    wt: list = field(default_factory=list)           # [w][table] = (wa, wb), with CompiledModel.args
 
     @classmethod
     def single(cls, model: CompiledModel, G0: int = NEVER, DG: int = 0, GN: int = 0) -> "Timeline":
@@ -415,7 +433,7 @@ def tl_slot(model: CompiledModel, cfg: LaneConfig, tl: Timeline, stream: Stream,
     while True:
         s_att = (stream.s0, stream.s1)
         C, ce = tl.C[w], tl.ce[w]
-        P = [C[j] * propensity_h(model, j, x, cfg.Hm) for j in range(M)]
+        P = [propensity(model, j, x, C[j], cfg.Hm, tl.wt[w] if tl.wt else None) for j in range(M)]
         E = Emin = None
         for j in range(M):
             if P[j] > 0:
@@ -524,8 +542,9 @@ def export_text_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: f
     LANE_A 6 also appends the trigger and ramp fields to the TL header.
     LANE_A 7 is LANE_A 6 followed by the rate tables of reactions 0 .. n - 1: n and the entries per
     table, then per entry c0 c1 c2 s.
+    LANE_A 8 is LANE_A 7 followed by a b mode m of each table and, per window, wa wb of each table.
     """
-    version = 7 if model.tables else 6 if tl.trigger or tl.ramp else 5 if tl.observables else 4
+    version = 8 if model.args else 7 if model.tables else 6 if tl.trigger or tl.ramp else 5 if tl.observables else 4
     base = export_text(model, cfg, T_end).replace("LANE_A 3", f"LANE_A {version}", 1)
     out = [base.rstrip("\n"), f"TL {tl.G0} {tl.DG} {tl.GN} {tl.WRAP0} {len(tl.D)} {tl.dseed}"]
     if version >= 6:
@@ -556,6 +575,9 @@ def export_text_tl(model: CompiledModel, cfg: LaneConfig, tl: Timeline, T_end: f
     if version >= 7:
         out.append(f"{len(model.tables)} {len(model.tables[0].rows)}")
         out += [" ".join(map(str, r)) for tab in model.tables for r in tab.rows]
+    if version >= 8:
+        out += [f"{g.a} {g.b} {g.mode} {g.m}" for g in model.args]
+        out += [" ".join(f"{a} {b}" for a, b in row) for row in tl.wt]
     return "\n".join(out) + "\n"
 
 

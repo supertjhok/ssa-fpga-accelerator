@@ -57,21 +57,21 @@ typedef struct {
     int64_t cut;
     int ntab;                       /* LANE_A 7: reactions 0 .. ntab - 1 read rate tables */
     int32_t *tab;                   /* [reaction][entry][c0 c1 c2 s] (ssa_model/rate_table.py) */
+    int *targ;                      /* LANE_A 8: a b mode m of each table (rate_table.Arg), else NULL */
+    uint32_t *wwt;                  /* LANE_A 8: [w][table][wa wb] */
 } Model;
 
-#define TAB_DEPTH 768
-/* f(x) = *m * 2^(*s) (rate_table.py RateTable.__call__) */
-static inline uint64_t rate_table(const int32_t *tab, uint64_t x, int *s) {
-    uint32_t a = (uint32_t)x; int64_t t = 0;
-    if (x >= 64) {
-        int u = 57 - __builtin_clzll(x);
-        a = (uint32_t)((u + 1) << 6 | ((x >> u) & 63));
-        t = (int64_t)(x & ((1ull << u) - 1)) << (10 - u);
-    }
-    const int32_t *r = tab + 4 * a;
-    int64_t acc = r[1] + ((r[2] * t) >> 9);
+#define TAB_DEPTH 1024
+/* f(u) = m * 2^(*s), u with 14 fraction bits (rate_table.py RateTable.at) */
+static inline uint64_t rate_table(const int32_t *tab, uint64_t u, int *s) {
+    uint64_t v = u >> 14;
+    int o = v >= 64 ? 57 - __builtin_clzll(v) : 0;
+    uint32_t a = v >= 64 ? (uint32_t)((o + 1) << 6 | ((v >> o) & 63)) : (uint32_t)v;
+    int64_t t = (int64_t)((u >> o) & 16383);
+    const int32_t *r = tab + 4 * (size_t)(a & (TAB_DEPTH - 1));
+    int64_t acc = r[1] + ((r[2] * t) >> 13);
     *s = r[3];
-    return (uint64_t)(((int64_t)r[0] * 1024 + acc * t) >> 11);
+    return (uint64_t)(((int64_t)r[0] * 16384 + acc * t) >> 15);
 }
 
 
@@ -168,12 +168,29 @@ static void load_observables(FILE *f, Model *m, int ver) {
     if (!w5_obs_valid(m->obs, (uint32_t)words, m->N)) die("invalid observable program");
 }
 
-static void load_tables(FILE *f, Model *m) {
+static void load_tables(FILE *f, Model *m, int ver) {
     int64_t n = read_i64(f), depth = read_i64(f);
-    if (n < 1 || n > m->M || depth != TAB_DEPTH || m->count_bits != 17) die("invalid rate tables");
+    if (n < 1 || n > m->M || (depth != 768 && depth != TAB_DEPTH) || m->count_bits != 17) die("invalid rate tables");
     m->ntab = (int)n;
-    m->tab = malloc(sizeof(int32_t) * 4 * TAB_DEPTH * n);
-    for (int64_t i = 0; i < 4 * TAB_DEPTH * n; ++i) m->tab[i] = (int32_t)read_i64(f);
+    m->tab = calloc(4 * TAB_DEPTH * n, sizeof(int32_t));
+    for (int64_t j = 0; j < n; ++j)
+        for (int64_t i = 0; i < 4 * depth; ++i) m->tab[4 * TAB_DEPTH * j + i] = (int32_t)read_i64(f);
+    if (ver >= 8) {
+        m->targ = malloc(sizeof(int) * 4 * n);
+        for (int j = 0; j < 4 * n; ++j) m->targ[j] = (int)read_i64(f);
+        for (int j = 0; j < n; ++j) {
+            const int *g = m->targ + 4 * j;
+            if (g[0] < 0 || g[0] >= m->N || g[1] < -1 || g[1] >= m->N || g[2] < 0 || g[2] > 2 ||
+                (g[2] == 1 && (g[3] < 0 || g[3] >= m->N)) || (g[2] == 2 && j + 1 >= n)) die("invalid rate table arguments");
+        }
+        m->wwt = malloc(sizeof(uint32_t) * 2 * (size_t)n * m->NW);
+        for (int64_t i = 0; i < 2 * n * m->NW; i += 2) {
+            int64_t a = read_i64(f), b = read_i64(f);
+            if (a < 0 || b < 0 || a + b > 1 << 24) die("invalid rate table weights");
+            m->wwt[i] = (uint32_t)a; m->wwt[i + 1] = (uint32_t)b;
+        }
+        return;
+    }
     for (int j = 0; j < m->ntab; ++j)
         if (m->nr[j] != 1 || m->rn[2 * j] != 1) die("a rate table reads one species");
 }
@@ -182,8 +199,8 @@ static Model load(const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) die("cannot open model");
     char tag[32]; int ver;
-    if (fscanf(f, "%31s %d", tag, &ver) != 2 || strcmp(tag, "LANE_A") || ver < 3 || ver > 7)
-        die("not a LANE_A 3 to 7 file");
+    if (fscanf(f, "%31s %d", tag, &ver) != 2 || strcmp(tag, "LANE_A") || ver < 3 || ver > 8)
+        die("not a LANE_A 3 to 8 file");
     Model m;
     memset(&m, 0, sizeof m);
     m.W = (int)read_i64(f); m.Mc = (int)read_i64(f); m.count_bits = (int)read_i64(f); m.Ft = (int)read_i64(f);
@@ -213,7 +230,7 @@ static Model load(const char *path) {
     }
     if (ver >= 4) load_tl(f, &m, ver);
     if (ver >= 5) load_observables(f, &m, ver);
-    if (ver >= 7) load_tables(f, &m);
+    if (ver >= 7) load_tables(f, &m, ver);
     fclose(f);
     if (m.W + (64 - __builtin_clzll((uint64_t)m.M)) > 64) die("A0 could overflow 64 bits (M * 2^W)");
     return m;
@@ -359,6 +376,15 @@ static inline int trigger_true(const Model *m, const int64_t *x) {
     return m->trigger >= 0 && ((x[m->trigger] >= m->cut) ^ m->below);
 }
 
+/* table j at its two counts with window w's weights */
+static inline uint64_t table_at(const Model *m, int w, int j, const int64_t *x, int *s) {
+    const int *g = m->targ + 4 * j;
+    const uint32_t *q = m->wwt + 2 * ((size_t)w * m->ntab + j);
+    uint64_t u = (uint64_t)q[0] * ((uint64_t)x[g[0]] & 0x1FFFF);
+    if (g[1] >= 0) u += (uint64_t)q[1] * ((uint64_t)x[g[1]] & 0x1FFFF);
+    return rate_table(m->tab + (size_t)4 * TAB_DEPTH * j, u >> 6, s);
+}
+
 static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out, u128 *P, uint64_t *A) {
     const int M = m->M, W = m->W, FL = m->ln1p.F, FR = m->inv1p.F;
     const int64_t cmax = (m->count_bits >= 63) ? INT64_MAX : (((int64_t)1 << m->count_bits) - 1);
@@ -380,9 +406,21 @@ static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out
         }
         for (int j = 0; j < M; ++j) {
             u128 h;
-            if (j < m->ntab) {
+            int64_t Cj = C[j];
+            if (j < m->ntab && m->targ) {
+                int s, s2;
+                h = table_at(m, w, j, x, &s);
+                if (m->targ[4 * j + 2] == 1) {        /* C x_m to 17 bits: at most 34 before */
+                    uint64_t v = (uint64_t)Cj * ((uint64_t)x[m->targ[4 * j + 3]] & 0x1FFFF);
+                    Cj = (int64_t)(uint64_t)round_sig(v, 17);
+                } else if (m->targ[4 * j + 2] == 2) {
+                    Cj = (int64_t)(table_at(m, w, j + 1, x, &s2) >> 7);
+                    s += s2 + 7;
+                }
+                ce_tab[j] += s;
+            } else if (j < m->ntab) {
                 int s;
-                h = rate_table(m->tab + (size_t)4 * TAB_DEPTH * j, (uint64_t)x[m->rs[2 * j]] & 0x1FFFF, &s);
+                h = rate_table(m->tab + (size_t)4 * TAB_DEPTH * j, ((uint64_t)x[m->rs[2 * j]] & 0x1FFFF) << 14, &s);
                 ce_tab[j] += s;
             }
             else if (m->nr[j] == 0) h = 1;
@@ -393,7 +431,7 @@ static void simulate_tl(const Model *m, Rng *r, W5Rng *ds, int64_t *x, Recs *out
             }
             if (m->nr[j] && x[m->rs[2 * j]] < 0) h = 0;
             h = round_sig(h, m->Hm);
-            P[j] = (u128)(uint64_t)C[j] * h;
+            P[j] = (u128)(uint64_t)Cj * h;
             if (P[j]) {
                 int e = bitlen128(P[j]) + ce[j];
                 if (!haveE || e > E) E = e;

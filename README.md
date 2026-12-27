@@ -68,7 +68,7 @@ tested against them.
 | FPGA image | Largest network | Parallel work |
 |---|---|---|
 | [Direct lanes](docs/board_tier1.md) | 16, 24 or 32 reactions × 16 species | 9, 7 or 5 lanes of 64 trajectories; 8, 6 or 5 lanes in the version with affine sources and count thresholds |
-| [Rate tables](docs/rational_lane.md) | 16 reactions × 16 species, up to 6 of them with nonlinear laws of one species count | 8 lanes of 64 trajectories |
+| [Rate tables](docs/rational_lane.md) | 16 reactions × 16 species, up to 6 of them with nonlinear laws | 8 lanes of 64 trajectories; 7 in the version for laws of several species counts |
 | [Spatial](docs/voxel_lane.md) | 16 reactions × 16 species in each grid cell | 4 lanes |
 | [Resident](docs/w7_design_b.md#autonomous-five-lane-service) | 4,096 reactions, 512 species | 5 lanes, up to 320 trajectories |
 | [DRAM-backed](docs/w7_ddr_parallel.md) | 61,440 reactions, 4,096 species | 16 trajectories |

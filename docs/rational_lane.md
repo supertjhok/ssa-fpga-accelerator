@@ -2,13 +2,14 @@
 
 A reaction slot of a direct lane ([lane_a](../stage2/rtl/lane_a.sv)) computes its propensity by mass action. In an
 image built with **rate tables**, the first few slots of every lane can instead read their propensity from a table
-of one species count. The lane still makes one attempt per clock.
+of one species count, or of a weighted sum of two. The lane still makes one attempt per clock. There are two revisions:
 
-- **What it covers:** any nonnegative law f(x) of **one** count, times a rate that may change in time. Examples are
-  Hill activation and repression (the exponent need not be an integer), Michaelis-Menten and substrate inhibition.
-- **What it does not cover:**
-  - laws of two or more changing counts, such as k E S / (K + S) with E variable, or competitive inhibition;
-  - laws whose shape changes in time (a growing volume inside the law, or a constant that an event changes);
+- **Revision 4** (`img_8x16x16_rt6_net`): any nonnegative law f(x) of **one** count, times a rate that may change in time. Examples
+  are Hill activation and repression (the exponent need not be an integer), Michaelis-Menten and substrate inhibition.
+- **Revision 5** (`img_7x16x16_ws6_net`): also many laws of **several** counts, and laws inside which a volume grows or an event
+  changes a parameter. See [Laws of several counts](#laws-of-several-counts).
+- **What neither covers:**
+  - laws of other forms, such as uncompetitive inhibition (listed in that section);
   - more nonlinear laws than the image has tables per lane;
   - very steep laws above 127 counts (see Limits).
 - **Parameters are data.** The host computes the table contents and loads them with the model. No synthesis is needed.
@@ -22,7 +23,7 @@ It needs 14 DSPs and 34 cycles. A lane has 64 slots, and a slot must be written 
 ## Specification
 
 [rate_table.py](../stage1/ssa_model/rate_table.py) is the specification. [rate_table.sv](../stage2/rtl/rate_table.sv) and
-[lane_a.c](../stage1/c/lane_a.c) (`LANE_A 7` files) reproduce it bit for bit.
+[lane_a.c](../stage1/c/lane_a.c) (`LANE_A 7` and `LANE_A 8` files) reproduce it bit for bit.
 
 - **Address.** Counts have 17 bits. Counts below 64 address their own entry. Above that, each octave has 64 segments.
   So every count up to 127 has its own entry, and larger counts are interpolated. 768 entries in all.
@@ -49,10 +50,66 @@ At small counts an activation law is itself small, but each entry has its own ex
 same; at count 0 it is exactly zero. In the example the repressors visited counts from 0 to 9,127 (256 trajectories
 sampled every 0.1 min), where the largest errors are 5.0 × 10⁻⁷ and 1.3 × 10⁻⁷.
 
-For comparison, the lane rounds an ordinary rate constant to 17 bits, a relative error of up to 3.8 × 10⁻⁶.
+For comparison, the lane rounds an ordinary rate constant to 17 bits, a relative error of up to 7.6 × 10⁻⁶.
 
 **Limits.** Above 127 counts, an entry holds a change of at most 1/8 across its segment. The compiler refuses a steeper law
 and names the count. Repression with n = 5 was accepted, n = 8 was refused.
+
+## Laws of several counts
+
+A lane of revision 5 computes the propensity of a slot with a table as
+
+    F · g(a x + b y)
+
+| Part | What it can be |
+|---|---|
+| g | the table: any law of one argument, as above |
+| x, y | two species counts (or one, with b = 0) |
+| a, b | weights of 24 bits, **one pair per time window** |
+| F | a constant of the window; or that constant times a third count; or the value of a second table, of another count or sum |
+
+The weights carry a growing volume or a changed parameter. For example, E S / (K V + S) depends on S and V only through S/V, so a
+window multiplies S by a weight instead of loading a new table.
+
+| Law | Form | Tables |
+|---|---|---:|
+| k E S / (K + S), E changing | F = k E, g of S | 1 |
+| Competitive inhibition, k S / (K (1 + I/Kᵢ) + S) | F ∝ S, g of S + (K/Kᵢ) I | 1 |
+| Two substrates sharing an enzyme, k S / (K + S + r Q) | F ∝ S, g of S + r Q | 1 |
+| Activation by one species times repression by another | two tables | 2 |
+| Any of these, or a Hill law, in a growing and dividing cell | weights follow the volume | same |
+| Hill law whose K an event changes | weights change with the window | 1 |
+
+**Not covered** (these run on the CPU or the GPU):
+
+- uncompetitive and mixed inhibition, S / (K + S (1 + I/Kᵢ)): no single weighted sum describes it;
+- three changing counts of which one appears both as a factor and in the sum, such as E S / (K + S + r I) with E, S and I changing;
+- two nonlinear factors whose common rate changes in time;
+- laws that read the time, and laws with cases or rounding that read several counts;
+- laws whose reaction consumes a species that the law does not need.
+
+**How a law is recognised** ([table_laws.py](../ssafpga/table_laws.py)). Not from how it is written, but from its exact derivatives: a law
+depends on x + r y alone if and only if the ratio of its two derivatives is the same r everywhere. Whatever is found is then computed
+in the lane's own arithmetic and compared with the law, in every time window and at zero counts too. The limit is 3 × 10⁻⁵, and
+typical laws reach 10⁻⁷ to 2 × 10⁻⁶. A law that fails is refused with the reason.
+
+**Volumes** are averaged over each time window, as for every growing model on the board. The windows are short enough to
+keep that error within the limit the supervisor sets.
+
+**Hardware.** The table is a third larger (1,024 entries), and the argument needs four more cycles. The write-back now ends in cycle 63 of
+64, so this pipeline has no spare cycle left. With weight 1 the values equal revision 4's bit for bit.
+
+| Image, routed at 200 MHz | LUT | FF | DSP | Block RAM tiles | WNS |
+|---|---:|---:|---:|---:|---:|
+| 7 lanes, 6 tables each (used) | 177,113 (81%) | 158,682 (36%) | 567 (63%) | 409 (75%) | +0.046 ns |
+| 8 lanes, 6 tables each (fails) | 201,936 (92%) | 180,947 (41%) | 648 (72%) | 456 (84%) | −0.099 ns |
+
+Eight lanes fill 99% of the slices and miss 200 MHz, so the image has seven. Models that revision 4 covers stay on its eight lanes.
+
+**Growing cells through the supervisor.** Averaged volumes make the board an approximate engine there. An exact request therefore goes to the
+CPU or the GPU, and a request with an error limit compares the board's result with an exact engine. **In our five trial requests on one small growing cell
+(limits 5% and 20%, 38,400 to 4,000,000 trajectories) that comparison was too small to decide, and the supervisor returned exact CPU or GPU
+trajectories instead.** So the board can run such a model, but the supervisor does not yet make good use of it.
 
 ## Use
 
@@ -61,20 +118,23 @@ moves those reactions to slots 0, 1, … The host loads entries with command 13 
 Build an image with a fourth field, the tables per lane:
 
 ```
-sh stage3/synth/run_net_builds.sh img_8x16x16_rt6_net:8:16:6
+sh stage3/synth/run_net_builds.sh img_7x16x16_ws6_net:7:16:6
 ```
 
-Its identity is `55A4LLMM` (revision 4, lanes, reactions); such images have six tables per lane.
-The 8-lane image is among the [saved images](fpga_images.md#direct-and-spatial-images) as `img_8x16x16_rt6_net`, with job server v5:
+Its identity is `55A5LLMM` (revision 5, lanes, reactions), or `55A4LLMM` for revision 4; such images have six tables per lane. The present
+sources build revision 5. Revision 4 builds from commit `9878023`. Both are among the
+[saved images](fpga_images.md#direct-and-spatial-images), with job server v5. This loads revision 4 for the example below:
 
 ```
 python study/rational_lane.py load        # JTAG; the board is shared
 ```
 
-| Image, routed at 200 MHz | LUT | FF | DSP | Block RAM tiles | WNS |
+| Revision 4, routed at 200 MHz | LUT | FF | DSP | Block RAM tiles | WNS |
 |---|---:|---:|---:|---:|---:|
 | 8 lanes, 6 tables each | 190,606 (87%) | 175,650 (40%) | 552 (61%) | 408 (75%) | +0.100 ns |
-| One table (difference of 4- and 6-table lanes) | about 260 | about 250 | 2 | 2 | | Lanes built without tables are unchanged.
+| One table (difference of 4- and 6-table lanes) | about 260 | about 250 | 2 | 2 | |
+
+Lanes built without tables are unchanged.
 
 ## In the supervisor
 
@@ -83,11 +143,14 @@ to load the image, if another one is running) and picks by time and energy as fo
 
 **A model qualifies if** it fits 16 reactions and 16 species and has at most six nonlinear laws, each of which
 
-- reads **one count that changes**. Counts that never change, such as a fixed amount of enzyme, are constants;
-- does not read the time, a growing volume, or a parameter that an event changes;
-- belongs to a reaction that consumes nothing but that species, and is zero when there is too little of it. Otherwise a count could
-  pass zero;
-- is followed by its table to within 10⁻⁵ at **every** count from 0 to 131,071. A law that jumps above 127 counts fails this.
+- has one of the forms of [revision 5](#laws-of-several-counts). Counts that never change, such as a fixed amount of enzyme, are constants.
+  If all laws read one count and nothing in them changes in time, the supervisor uses revision 4;
+- does not read the time;
+- is zero when there is too little of a species that its reaction consumes. Otherwise a count could pass zero;
+- is followed by its table to within 10⁻⁵ at **every** count from 0 to 131,071 (for several counts, to within 3 × 10⁻⁵ at a grid of
+  counts). A law that jumps above 127 counts fails this.
+
+A law of two tables counts twice towards the six.
 
 Everything else a direct lane does can be in the same model: an output grid, observables, doses and parameter steps in the other
 reactions, one linear ramp, one count threshold, growth and division. A model that does not qualify runs on the CPU or the GPU, and
@@ -96,7 +159,7 @@ the report gives the reason, with the reaction's name.
 **What the report says about noise.** Every engine samples a law as written, so their agreement does not test the law. A result with
 nonlinear laws carries a note that points to the section below.
 
-**Checks on the board** (`net_tl_check.py`, job server v5):
+**Checks on the board, revision 4** (`net_tl_check.py`, job server v5):
 
 | Check | Result |
 |---|---|
@@ -110,6 +173,22 @@ nonlinear laws carries a note that points to the section below.
 python stage3/net_tl_check.py --image <image folder> --observables \
     --cases repressor laws totals laws_dose laws_ramp laws_threshold laws_division
 ```
+
+**Checks on the board, revision 5** (the same script, and [table_timing_check.py](../study/table_timing_check.py)):
+
+| Check | Result |
+|---|---|
+| Three networks with weighted sums (one of them growing), the revision 4 cases, nine mass-action timelines | 19 of 19 cases: records identical to the C copy's, moments equal to rounding |
+| Growing cell with three laws, one of them of two factors, 131,075 trajectories, against the master equation (board engine called directly) | largest gap 1.56 standard errors of 15 means |
+| Model with a changing enzyme, competitive inhibition and a two-factor law, 200,004 trajectories, against the C copy with another seed | largest \|z\| 1.78 of 3 means |
+| A model of each revision in one process | the supervisor loaded each model's image itself |
+
+Speed on the changing-enzyme model of the third row, 12,600 events per trajectory, whole engine calls, 3 rounds within 4%. Energy was not measured on this image.
+
+| | Board, 7 lanes | GPU (`dm_gpu`) | CPU (`rssa_cpu`, 20 threads) |
+|---|---:|---:|---:|
+| Trajectories per second | 107,000 | 26,200 | 19,100 |
+| Events per second | 1.35 × 10⁹ | 0.33 × 10⁹ | 0.24 × 10⁹ |
 
 Six tables add about 35 ms to a board call. They are sent every time, because nothing tells whether the lanes still hold them.
 
@@ -212,6 +291,25 @@ clocks. The number of attempts is random, so the time of a job depends on its se
 python study/rational_lane.py pilot 20000       # C copy, seed 900002, streams 0 to 19999
 python study/rational_lane.py timing            # board: seeds 100000 to 100999 once each, then 1,000 repeats of seed 200000
 ```
+
+The supervisor does this itself for a deadline with a probability ([calculated completion
+times](supervisor_scope.md)), if the model has one output time, fixed volumes and no events. A pilot predicts the longest of many
+trajectories poorly: with known distributions, times quoted at 99 % were missed in up to 4.7% of jobs, and at 99.9 % in up to 0.8%. The
+fitted tail therefore has a margin, which brings both within their limits in every case tried
+([promise_tail.py](../study/promise_tail.py)). The price is a time above the exact one: by 1% to 59% at 99 % and 1% to 101% at 99.9 %,
+least for narrow distributions and most for the widest.
+
+**On the board** (`table_timing_check.py promise`): 1,000 jobs with new seeds on each image, deadlines at 99 %. A job gets a time for the whole call
+once enough earlier jobs are logged.
+
+| | Repressilator, revision 4 | Three laws, revision 5 |
+|---|---:|---:|
+| Trajectories per job | 520 | 1,029 |
+| Whole calls over their time | 6 of 878 (0.7%) | 7 of 849 (0.8%) |
+| Board's own time, promised at 99 % / longest seen | 23.9 / 22.5 ms | 12.26 / 12.15 ms |
+| Whole call, median / 99 % / longest | 69 / 105 / 154 ms | 65 / 109 / 157 ms |
+
+The PC and the network take most of a call and cause every miss. In both cases the board's own time stayed within its limit in all 1,000 jobs.
 
 ## On the board
 
